@@ -43,6 +43,7 @@ pub fn viewport_content(index: u8, active: bool) -> impl Scene {
                 padding: UiRect::axes(px(12), px(11)),
             }
             ViewportSlot(index)
+            on(super::drop_scene_asset)
             Children [ @axis_gizmo() ]
         ]
     }

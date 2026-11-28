@@ -34,9 +34,12 @@ use bevy::{
         theme::{SemanticToken, ThemeProps, UiTheme},
     },
     input_focus::tab_navigation::TabGroup,
+    picking::events::PointerDragDrop,
     prelude::*,
+    ui::{UiGlobalTransform, widget::ViewportNode},
 };
 
+use crate::scene_instance::SceneAsset;
 use style::colors;
 
 pub(crate) use asset_browser::register_asset_inspection_source;
@@ -49,6 +52,57 @@ pub mod tokens {
 
     /// Placeholder text in search and filter fields.
     pub const PLACEHOLDER: ThemeToken = ThemeToken::new_static("editor.text.placeholder");
+}
+
+/// Picking delivers the same drop event to rows, empty tree space, and viewport slots.
+fn drop_scene_asset(
+    mut drop: On<PointerDragDrop>,
+    sources: Query<&SceneAsset>,
+    rows: Query<&hierarchy::RowEntity>,
+    viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
+    mut commands: Commands,
+) {
+    if drop.button != PointerButton::Primary {
+        return;
+    }
+    let Ok(asset) = sources.get(drop.dropped) else {
+        return;
+    };
+    drop.propagate(false);
+    let parent = rows.get(drop.entity).ok().map(|row| row.0);
+    let mut position = Vec3::ZERO;
+    if let Ok((viewport, node, transform)) = viewports.get(drop.entity) {
+        let Some((camera, camera_transform)) = viewport.camera.and_then(|id| cameras.get(id).ok())
+        else {
+            return;
+        };
+        let Some(size) = camera.logical_viewport_size() else {
+            return;
+        };
+        let scale = node.inverse_scale_factor();
+        let top_left = (transform.translation - node.size() * 0.5) * scale;
+        let local = (drop.pointer.position - top_left) / (node.size() * scale) * size;
+        let Ok(ray) = camera.viewport_to_world(camera_transform, local) else {
+            return;
+        };
+        let distance = ray
+            .intersect_plane(Vec3::ZERO, InfinitePlane3d::new(Vec3::Y))
+            .unwrap_or(10.0);
+        position = ray.get_point(distance);
+    }
+    let asset = asset.clone();
+    commands.queue(move |world: &mut World| {
+        if let Err(err) = asset.instantiate(world, parent, position) {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("Cannot instantiate scene")
+                .set_description(err.to_string())
+                .show();
+        } else if let Some(parent) = parent {
+            world.resource_mut::<SceneTreeState>().expand(parent);
+        }
+    });
 }
 
 pub struct EditorUiPlugin;

@@ -86,6 +86,7 @@ pub fn scene_tree_content() -> impl Scene {
             }
             ScrollArea
             SceneTreeRows
+            on(super::drop_scene_asset)
         ]
     }
 }
@@ -124,6 +125,12 @@ pub struct SceneTreeState {
     rows: Vec<Row>,
     /// The last rebuild showed "No matches" (the filter hid every row).
     no_matches: bool,
+}
+
+impl SceneTreeState {
+    pub(super) fn expand(&mut self, entity: Entity) {
+        self.collapsed.remove(&entity);
+    }
 }
 
 /// A row drag in progress.
@@ -380,7 +387,7 @@ pub(super) fn sync_scene_tree(
 
 /// Identifies the entity a row (or a button in it) acts on.
 #[derive(Component, Clone, Copy)]
-struct RowEntity(Entity);
+pub(super) struct RowEntity(pub(super) Entity);
 
 impl Default for RowEntity {
     fn default() -> Self {
@@ -481,6 +488,7 @@ fn row_scene(row: &Row) -> impl Scene + use<> {
         BorderColor { top: border, bottom: border, left: border, right: border }
         target
         TreeRow
+        on(super::drop_scene_asset)
         on(select_row)
         on(start_row_drag)
         on(drag_row)
@@ -1108,7 +1116,7 @@ fn drop_entities(
     match parent {
         Some(parent) => {
             // Show where the entities went.
-            state.collapsed.remove(&parent);
+            state.expand(parent);
             commands.entity(parent).insert_children(index, entities);
         }
         None => {

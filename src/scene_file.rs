@@ -38,6 +38,11 @@ pub struct SceneFilePlugin;
 impl Plugin for SceneFilePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SceneDocument>();
+        app.add_systems(
+            SpawnScene,
+            crate::scene_instance::stop_recursive_instances
+                .before(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
+        );
     }
 }
 
@@ -96,7 +101,7 @@ impl FileAction {
                     return Ok(());
                 }
                 if let Some(path) = &path {
-                    open(world, &fs::read(path)?)?;
+                    open(world, path)?;
                 }
                 remove_entities(world, &entities);
                 world.resource_mut::<Selection>().clear();
@@ -118,7 +123,7 @@ impl FileAction {
                 }) else {
                     return Ok(());
                 };
-                let data = serialize(world, &entities)?;
+                let data = serialize(world, &entities, &path)?;
                 let mut temp =
                     tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
                 temp.write_all(data.as_bytes())?;
@@ -160,8 +165,9 @@ fn remove_entities(world: &mut World, entities: &EntityHashSet) {
 fn serialize(
     world: &World,
     entities: &EntityHashSet,
+    destination: &Path,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let registry = world.resource::<AppTypeRegistry>().read();
+    let registry = world.resource::<AppTypeRegistry>();
     // Instance content is spawned again from the asset when the root is loaded.
     let instances = world.resource::<WorldInstanceSpawner>();
     let generated: EntityHashSet = entities
@@ -170,7 +176,7 @@ fn serialize(
         .flat_map(|instance| instances.iter_instance_entities(**instance))
         .collect();
     let authored: EntityHashSet = entities.difference(&generated).copied().collect();
-    let mut scene = DynamicWorldBuilder::from_world(world, &registry)
+    let mut scene = DynamicWorldBuilder::from_world(world, &registry.read())
         .deny_component::<Children>()
         .deny_component::<ChildOf>()
         .deny_component::<GlobalTransform>()
@@ -182,6 +188,12 @@ fn serialize(
         .deny_component::<CascadesVisibleEntities>()
         .extract_entities(authored.iter().copied())
         .build();
+    crate::scene_instance::validate_links(
+        world,
+        Some(destination),
+        crate::scene_instance::links(&scene),
+    )?;
+    let registry = registry.read();
     let order: HashMap<_, _> = world
         .resource::<SceneTreeState>()
         .root_order
@@ -228,12 +240,15 @@ fn serialize(
     Ok(scene.serialize(&registry)?)
 }
 
-fn open(world: &mut World, bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-    let registry = world.resource::<AppTypeRegistry>().clone();
+pub(crate) fn decode(
+    world: &World,
+    bytes: &[u8],
+) -> Result<DynamicWorld, Box<dyn std::error::Error>> {
+    let registry = world.resource::<AppTypeRegistry>().read();
     let mut server = world.resource::<AssetServer>().clone();
     let mut de = ron::de::Deserializer::from_bytes(bytes)?;
     let scene = WorldDeserializer {
-        type_registry: &registry.read(),
+        type_registry: &registry,
         load_from_path: &mut server,
     }
     .deserialize(&mut de)
@@ -242,7 +257,28 @@ fn open(world: &mut World, bytes: &[u8]) -> Result<(), Box<dyn std::error::Error
     if !scene.resources.is_empty() {
         return Err("Editor scenes cannot replace application resources".into());
     }
+    // The asynchronous instance spawner expects every entry to be insertable and
+    // panics on non-component types. Reject these before handing it the file.
+    for component in scene.entities.iter().flat_map(|entity| &entity.components) {
+        if !component.get_represented_type_info().is_some_and(|info| {
+            registry
+                .get_type_data::<ReflectComponent>(info.type_id())
+                .is_some()
+        }) {
+            return Err(format!(
+                "{} is not a registered scene component",
+                component.reflect_type_path()
+            )
+            .into());
+        }
+    }
     validate_hierarchy(&scene)?;
+    Ok(scene)
+}
+
+fn open(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let scene = decode(world, &fs::read(path)?)?;
+    crate::scene_instance::validate_links(world, Some(path), crate::scene_instance::links(&scene))?;
     let mut map = EntityHashMap::default();
     if let Err(err) = scene.write_to_world(world, &mut map) {
         remove_entities(world, &map.values().copied().collect());
@@ -310,6 +346,86 @@ mod tests {
     use crate::editing::EditorOnly;
 
     #[test]
+    fn linked_scenes_allow_shared_children_and_reject_cycles_before_replacing_a_document() {
+        use crate::{project::register_asset_source, scene_instance::SceneAsset};
+        use bevy::world_serialization::{DynamicEntity, WorldSerializationPlugin};
+
+        let project = tempfile::tempdir().unwrap();
+        let folder = project.path().join("assets");
+        fs::create_dir(&folder).unwrap();
+        let mut app = App::new();
+        register_asset_source(&mut app, project.path());
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+        ))
+        .init_resource::<SceneDocument>()
+        .init_resource::<SceneTreeState>()
+        .init_resource::<Selection>()
+        .insert_resource(ProjectRoot(project.path().into()));
+        let world = app.world_mut();
+        let write = |filename: &str, dependencies: &[&str]| {
+            let mut scene = DynamicWorld::default();
+            for (i, path) in dependencies.iter().enumerate() {
+                let handle = world
+                    .resource::<AssetServer>()
+                    .load(format!("project://{path}"));
+                scene.entities.push(DynamicEntity {
+                    entity: Entity::from_bits(i as u64 + 1),
+                    components: vec![
+                        Box::new(Transform::default()),
+                        Box::new(DynamicWorldRoot(handle)),
+                    ],
+                });
+            }
+            let data = scene
+                .serialize(&world.resource::<AppTypeRegistry>().read())
+                .unwrap();
+            fs::write(folder.join(filename), data).unwrap();
+        };
+        write("leaf.scn.ron", &[]);
+        write("branch.scn.ron", &["leaf.scn.ron", "leaf.scn.ron"]);
+        write("cycle.scn.ron", &["branch.scn.ron"]);
+        let asset = SceneAsset::Dynamic("project://branch.scn.ron".into());
+        let parent = world.spawn(Transform::default()).id();
+        let position = Vec3::new(1., 2., 3.);
+        asset.instantiate(world, Some(parent), position).unwrap();
+        let instance = world.resource::<Selection>().primary().unwrap();
+        assert_eq!(world.get::<ChildOf>(instance).unwrap().parent(), parent);
+        assert_eq!(
+            world.get::<Transform>(instance).unwrap().translation,
+            position
+        );
+        let entities = scene_entities(world);
+        let leaf = folder.join("leaf.scn.ron");
+        assert!(
+            serialize(world, &entities, &leaf)
+                .unwrap_err()
+                .to_string()
+                .contains("Recursive")
+        );
+        world.resource_mut::<SceneDocument>().0 = Some(leaf.clone());
+        assert!(asset.instantiate(world, None, position).is_err());
+        assert!(
+            SceneAsset::Dynamic("project://leaf.scn.ron".into())
+                .instantiate(world, None, position)
+                .is_err()
+        );
+        assert_eq!(world.resource::<Selection>().primary(), Some(instance));
+        // Now create an already-cyclic graph on disk: branch -> leaf -> branch.
+        fs::copy(folder.join("cycle.scn.ron"), leaf).unwrap();
+        let cycle = folder.join("cycle.scn.ron");
+        assert!(
+            open(world, &cycle)
+                .unwrap_err()
+                .to_string()
+                .contains("Recursive")
+        );
+        assert_eq!(scene_entities(world), entities);
+    }
+
+    #[test]
     fn scene_round_trip_remaps_children_and_keeps_editor_entities() {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
@@ -324,10 +440,14 @@ mod tests {
             .id();
         let ui = world.spawn(Node::default()).id();
         let old = scene_entities(world);
-        let data = serialize(world, &old).unwrap();
-        assert!(open(world, b"incomplete file").is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("roundtrip.scn.ron");
+        let data = serialize(world, &old, &path).unwrap();
+        fs::write(&path, b"incomplete file").unwrap();
+        assert!(open(world, &path).is_err());
         assert!(world.get_entity(root).is_ok());
-        open(world, data.as_bytes()).unwrap();
+        fs::write(&path, data).unwrap();
+        open(world, &path).unwrap();
         remove_entities(world, &old);
         assert!(world.get_entity(ui).is_ok());
         assert!(world.get_entity(editor).is_ok());

@@ -11,6 +11,7 @@ use std::{
 use bevy::{
     asset::AssetPath,
     input_focus::tab_navigation::TabIndex,
+    picking::events::PointerState,
     prelude::*,
     text::EditableText,
     ui_widgets::{Activate, Button, ScrollArea},
@@ -24,6 +25,7 @@ use super::{
     style::{HoverBackground, colors, icon_sq, ink, label},
     widgets::search_field,
 };
+use crate::scene_instance::SceneAsset;
 
 pub(super) struct AssetBrowserPlugin;
 
@@ -33,7 +35,70 @@ impl Plugin for AssetBrowserPlugin {
             .init_resource::<Catalog>()
             .init_asset::<AssetDetails>()
             .init_asset_loader::<DetailsLoader>()
-            .add_systems(Update, (refresh_catalog, read_filter, sync_browser).chain());
+            .add_systems(Startup, scene_drag_preview.spawn())
+            .add_systems(
+                Update,
+                (
+                    refresh_catalog,
+                    read_filter,
+                    sync_browser.run_if(browser_can_rebuild),
+                )
+                    .chain(),
+            )
+            .add_systems(Update, update_scene_drag_preview);
+    }
+}
+
+/// Inspection and catalog results arrive asynchronously. Keep the pressed source
+/// entity alive until picking has delivered its drop.
+fn browser_can_rebuild(state: Res<PointerState>, assets: Query<(), With<SceneAsset>>) -> bool {
+    !state.pointer_buttons.values().any(|button| {
+        button
+            .pressing
+            .keys()
+            .chain(button.dragging.keys())
+            .any(|e| assets.contains(*e))
+    })
+}
+
+#[derive(Component, Clone, Default)]
+struct SceneDragPreview;
+
+fn scene_drag_preview() -> impl Scene {
+    bsn! {
+        SceneDragPreview
+        @label("", ink::E6)
+        Node {
+            position_type: PositionType::Absolute, display: Display::None,
+            padding: UiRect::axes(px(7), px(4)), border_radius: BorderRadius::all(px(4)),
+        }
+        BackgroundColor(colors::ITEM_BG_ACTIVE)
+        GlobalZIndex(i32::MAX)
+        Pickable::IGNORE
+    }
+}
+
+fn update_scene_drag_preview(
+    state: Res<PointerState>,
+    assets: Query<&SceneAsset>,
+    preview: Single<(&mut Node, &mut Text), With<SceneDragPreview>>,
+) {
+    let (mut node, mut text) = preview.into_inner();
+    let drag = state
+        .pointer_buttons
+        .iter()
+        .filter(|((_, button), _)| *button == PointerButton::Primary)
+        .flat_map(|(_, button)| &button.dragging)
+        .find_map(|(e, drag)| Some((assets.get(*e).ok()?, drag.latest_pos)));
+    if let Some((asset, position)) = drag {
+        node.display = Display::Flex;
+        node.left = px(position.x + 12.);
+        node.top = px(position.y + 12.);
+        if text.0 != asset.name() {
+            text.0 = asset.name().to_owned();
+        }
+    } else if node.display != Display::None {
+        node.display = Display::None;
     }
 }
 
@@ -415,7 +480,13 @@ fn tree_rows(
                 tree_rows(folder, state, catalog, inspections, depth + 1, scenes);
             } else if let Some(details) = details {
                 for (name, kind) in &details.labels {
-                    scenes.push(Box::new(label_row(depth + 1, format!("#{name}"), kind)));
+                    let asset = scene_label(file, name, kind);
+                    scenes.push(Box::new(label_row(
+                        depth + 1,
+                        format!("#{name}"),
+                        kind,
+                        asset,
+                    )));
                 }
             }
         }
@@ -488,8 +559,24 @@ fn tree_row(
     }
 }
 
-fn label_row(depth: usize, name: String, kind: &'static str) -> impl Scene {
+fn scene_label(file: Option<&AssetPath<'static>>, name: &str, kind: &str) -> Option<SceneAsset> {
+    let path = file?.clone().with_label(name.to_owned());
+    (kind == "WorldAsset").then_some(SceneAsset::World(path))
+}
+
+fn label_row(
+    depth: usize,
+    name: String,
+    kind: &'static str,
+    asset: Option<SceneAsset>,
+) -> impl Scene {
     let left = depth as f32 * 16.0 + 46.0;
+    let picking = if asset.is_some() {
+        Pickable::default()
+    } else {
+        Pickable::IGNORE
+    };
+    let source = asset.map(|asset| bsn! { asset });
     bsn! {
         Node {
             min_height: px(24),
@@ -498,7 +585,8 @@ fn label_row(depth: usize, name: String, kind: &'static str) -> impl Scene {
             align_items: AlignItems::Center,
             column_gap: px(5),
         }
-        Pickable::IGNORE
+        picking
+        @{source}
         Children [
             @label(name, ink::E6)
             TextLayout { linebreak: LineBreak::WordOrCharacter }
@@ -550,7 +638,8 @@ fn folder_tiles(
                     let child = tile(
                         format!("#{name}"),
                         labeled_asset_icon(kind),
-                        None,
+                        scene_label(file, name, kind)
+                            .map(|asset| Box::new(bsn! { asset }) as Box<dyn Scene>),
                         None,
                         Some(kind),
                     );
@@ -579,6 +668,12 @@ fn folder_button(folder: Folder, toggle: bool) -> impl Scene {
 fn entry_button(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
     match &entry.kind {
         EntryKind::Folder(folder) => Some(Box::new(folder_button(folder.clone(), false))),
+        EntryKind::File(path)
+            if entry.name.ends_with(".scn.ron") || entry.name.ends_with(".scn") =>
+        {
+            let asset = SceneAsset::Dynamic(path.clone());
+            Some(Box::new(bsn! { asset }))
+        }
         EntryKind::File(path) if expandable => {
             let action = ToggleFile(path.clone());
             Some(Box::new(bsn! {

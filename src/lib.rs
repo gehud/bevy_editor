@@ -10,6 +10,7 @@ mod editor_camera;
 mod grid;
 mod project;
 mod scene_file;
+mod scene_instance;
 mod ui;
 
 use std::path::PathBuf;
