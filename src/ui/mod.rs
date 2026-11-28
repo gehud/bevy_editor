@@ -40,11 +40,11 @@ use bevy::{
     ui::{UiGlobalTransform, widget::ViewportNode},
 };
 
-use crate::scene_instance::SceneAsset;
+use crate::{scene_edit::RootOrder, scene_instance::SceneAsset};
+use hierarchy::SceneTreeState;
 use style::colors;
 
 pub(crate) use asset_browser::register_asset_inspection_source;
-pub(crate) use hierarchy::SceneTreeState;
 pub(crate) use style::colors as editor_colors;
 pub use viewport::{ViewportSlot, register_demo_assets, spawn_demo_scene};
 
@@ -117,8 +117,6 @@ impl Plugin for EditorUiPlugin {
             .insert_resource(layout)
             .init_resource::<window_frame::WindowMaximized>()
             .init_resource::<hierarchy::SceneTreeState>()
-            .add_observer(hierarchy::record_spawn_order)
-            .add_observer(hierarchy::forget_spawn_order)
             .init_resource::<inspector::InspectorState>()
             .add_systems(
                 Startup,
@@ -142,6 +140,7 @@ impl Plugin for EditorUiPlugin {
                         hierarchy::scene_tree_shortcuts,
                         hierarchy::cancel_lost_drag,
                         hierarchy::read_scene_tree_filter,
+                        RootOrder::sync,
                         hierarchy::sync_scene_tree,
                         hierarchy::init_rename_fields,
                     )

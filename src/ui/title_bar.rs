@@ -214,7 +214,7 @@ pub(super) fn update_scene_tabs(
         .tabs
         .iter()
         .map(|tab| {
-            let title = tab
+            let mut title = tab
                 .path
                 .as_deref()
                 .and_then(std::path::Path::file_name)
@@ -222,6 +222,9 @@ pub(super) fn update_scene_tabs(
                     || "Untitled".to_owned(),
                     |name| name.to_string_lossy().into_owned(),
                 );
+            if tab.history.is_dirty() {
+                title.insert_str(0, "* ");
+            }
             scene_tab(SceneTab(tab.id), title, tab.id == active)
         })
         .collect::<Vec<_>>();

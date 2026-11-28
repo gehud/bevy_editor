@@ -9,6 +9,7 @@ pub mod editing;
 mod editor_camera;
 mod grid;
 mod project;
+mod scene_edit;
 mod scene_file;
 mod scene_instance;
 mod scene_selection;

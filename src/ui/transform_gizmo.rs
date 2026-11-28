@@ -12,11 +12,13 @@ use bevy::{
     transform::TransformSystems,
     ui::{UiGlobalTransform, UiSystems, widget::ViewportNode},
     ui_widgets::Button,
+    window::WindowFocused,
 };
 
 use crate::{
     editing::{SceneFilter, Selection},
     editor_camera::viewport_ray,
+    scene_edit::TransformPreview,
 };
 
 use super::{
@@ -102,7 +104,10 @@ struct SnapStep;
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<Tools>()
-        .add_systems(Update, end_lost_drag)
+        .add_systems(
+            Update,
+            finish_drag.before(super::hierarchy::scene_tree_shortcuts),
+        )
         .add_systems(
             PostUpdate,
             (position_handles, update_toolbar)
@@ -128,12 +133,19 @@ pub(super) fn tool_button(tool: Tool, icon: impl Scene) -> impl Scene {
     }
 }
 
-fn pick_tool(click: On<PointerClick>, buttons: Query<&Tool>, mut tools: ResMut<Tools>) {
+fn pick_tool(
+    click: On<PointerClick>,
+    buttons: Query<&Tool>,
+    mut tools: ResMut<Tools>,
+    mut commands: Commands,
+) {
     if click.button == PointerButton::Primary
         && let Ok(&tool) = buttons.get(click.entity)
     {
         tools.tool = tool;
-        tools.drag = None;
+        if tools.drag.take().is_some() {
+            commands.queue(|world: &mut World| TransformPreview::finish(world, false));
+        }
     }
 }
 
@@ -416,6 +428,7 @@ fn begin_drag(
     targets: Query<(&Transform, &GlobalTransform, Option<&ChildOf>), SceneFilter>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut tools: ResMut<Tools>,
+    mut commands: Commands,
 ) {
     if press.button != PointerButton::Primary
         || mouse.any_pressed([MouseButton::Right, MouseButton::Middle])
@@ -477,14 +490,17 @@ fn begin_drag(
             offset: screen.0,
         },
     };
+    let parent = parent.map(ChildOf::parent);
     tools.drag = Some(Drag {
         target,
         handle: press.entity,
-        parent: parent.map(ChildOf::parent),
+        parent,
         initial,
         pointer,
         kind,
     });
+    commands
+        .queue(move |world: &mut World| TransformPreview::begin(world, target, initial, parent));
 }
 
 fn axis_position(ray: Ray3d, origin: Vec3, axis: Vec3, plane: Dir3) -> Option<f32> {
@@ -501,7 +517,7 @@ fn drag_handle(
     viewports: Viewports,
     cameras: Cameras,
     globals: Query<&GlobalTransform>,
-    mut targets: Query<(&mut Transform, Option<&ChildOf>), SceneFilter>,
+    mut commands: Commands,
 ) {
     if event.button != PointerButton::Primary {
         return;
@@ -526,12 +542,6 @@ fn drag_handle(
     {
         return;
     }
-    let Ok((mut transform, parent)) = targets.get_mut(drag.target) else {
-        return;
-    };
-    if parent.map(ChildOf::parent) != drag.parent {
-        return;
-    }
     let parent = drag
         .parent
         .and_then(|parent| globals.get(parent).ok())
@@ -539,6 +549,7 @@ fn drag_handle(
         .unwrap_or_default();
     let pointer = event.pointer.position;
     let displacement = pointer - drag.pointer;
+    let mut transform = drag.initial;
     match drag.kind {
         DragKind::Move {
             origin,
@@ -593,6 +604,8 @@ fn drag_handle(
             }
         }
     }
+    commands
+        .queue(move |world: &mut World| TransformPreview::update(world, drag.target, transform));
 }
 
 fn ring_direction(ray: Ray3d, origin: Vec3, axis: Dir3) -> Option<Vec3> {
@@ -608,8 +621,26 @@ fn snap(value: f32, step: f32, enabled: bool) -> f32 {
     }
 }
 
-fn end_lost_drag(mouse: Res<ButtonInput<MouseButton>>, mut tools: ResMut<Tools>) {
-    if tools.drag.is_some() && !mouse.pressed(MouseButton::Left) {
+fn finish_drag(
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut window_focus: MessageReader<WindowFocused>,
+    selection: Res<Selection>,
+    handles: Query<(), With<HandleSegment>>,
+    mut tools: ResMut<Tools>,
+    mut commands: Commands,
+) {
+    let focus_lost = window_focus.read().any(|event| !event.focused);
+    let Some(drag) = tools.drag else {
+        return;
+    };
+    let cancel = keys.just_pressed(KeyCode::Escape)
+        || focus_lost
+        || selection.primary() != Some(drag.target)
+        || !handles.contains(drag.handle);
+    if cancel || !mouse.pressed(MouseButton::Left) {
         tools.drag = None;
+        let commit = !cancel && mouse.just_released(MouseButton::Left);
+        commands.queue(move |world: &mut World| TransformPreview::finish(world, commit));
     }
 }

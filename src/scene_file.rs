@@ -35,7 +35,7 @@ use serde::de::DeserializeSeed;
 use crate::{
     ProjectRoot,
     editing::{EditorOnly, SceneFilter, Selection},
-    ui::SceneTreeState,
+    scene_edit::{RootOrder, SceneHistory, TransformPreview},
 };
 
 pub struct SceneFilePlugin;
@@ -44,14 +44,19 @@ impl Plugin for SceneFilePlugin {
     fn build(&self, app: &mut App) {
         app.world_mut()
             .register_disabling_component::<InactiveScene>();
-        app.init_resource::<SceneDocuments>().add_systems(
-            SpawnScene,
-            (
-                crate::scene_instance::stop_recursive_instances
-                    .before(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
-                suspend_instance_children.after(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
-            ),
-        );
+        app.init_resource::<SceneDocuments>()
+            .init_resource::<RootOrder>()
+            .add_observer(RootOrder::record_spawn)
+            .add_observer(RootOrder::forget_spawn)
+            .add_systems(
+                SpawnScene,
+                (
+                    crate::scene_instance::stop_recursive_instances
+                        .before(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
+                    suspend_instance_children
+                        .after(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
+                ),
+            );
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(
                 ExtractSchedule,
@@ -62,7 +67,7 @@ impl Plugin for SceneFilePlugin {
 }
 
 #[derive(Component)]
-struct InactiveScene(u64);
+pub(crate) struct InactiveScene(u64);
 
 type NewlyInactive = (Added<InactiveScene>, Allow<Disabled>);
 
@@ -87,6 +92,7 @@ fn remove_inactive_lights(
 pub(crate) struct SceneDocument {
     pub id: u64,
     pub path: Option<PathBuf>,
+    pub history: SceneHistory,
     selection: Selection,
     root_order: Vec<Entity>,
 }
@@ -109,14 +115,27 @@ impl Default for SceneDocuments {
 }
 
 impl SceneDocuments {
+    pub fn active_history_mut(&mut self) -> &mut SceneHistory {
+        &mut self.tabs[self.active].history
+    }
+
     pub fn current_path(&self) -> Option<&Path> {
         self.tabs[self.active].path.as_deref()
     }
 }
 
 fn suspend_active(world: &mut World, entities: &EntityHashSet) {
+    TransformPreview::finish(world, false);
+    let roots = entities
+        .iter()
+        .copied()
+        .filter(|&entity| {
+            world.get::<ChildOf>(entity).is_none() && world.get::<Disabled>(entity).is_none()
+        })
+        .collect::<Vec<_>>();
+    world.resource_mut::<RootOrder>().update(roots);
     let selection = std::mem::take(&mut *world.resource_mut::<Selection>());
-    let root_order = std::mem::take(&mut world.resource_mut::<SceneTreeState>().root_order);
+    let root_order = std::mem::take(&mut world.resource_mut::<RootOrder>().entities);
     let mut documents = world.resource_mut::<SceneDocuments>();
     let active = documents.active;
     let tab = &mut documents.tabs[active];
@@ -191,7 +210,7 @@ fn resume(world: &mut World, index: usize) {
         }
     }
     *world.resource_mut::<Selection>() = selection;
-    world.resource_mut::<SceneTreeState>().root_order = root_order;
+    world.resource_mut::<RootOrder>().entities = root_order;
 }
 
 pub(crate) fn select_tab(world: &mut World, id: u64) {
@@ -275,9 +294,10 @@ fn try_open_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error
         return Ok(());
     }
     let entities = scene_entities(world);
-    open(world, &path)?;
+    let roots = open(world, &path)?;
     suspend_active(world, &entities);
     add_tab(world, Some(path));
+    world.resource_mut::<RootOrder>().entities = roots;
     Ok(())
 }
 
@@ -357,6 +377,8 @@ impl FileAction {
                     return Err("This scene is already open in another tab".into());
                 }
                 let entities = scene_entities(world);
+                TransformPreview::finish(world, false);
+                RootOrder::refresh(world);
                 let data = serialize(world, &entities, &path)?;
                 let mut temp =
                     tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
@@ -366,6 +388,7 @@ impl FileAction {
                 let mut documents = world.resource_mut::<SceneDocuments>();
                 let active = documents.active;
                 documents.tabs[active].path = Some(path.canonicalize().unwrap_or(path));
+                documents.active_history_mut().mark_saved();
             }
         }
         Ok(())
@@ -430,8 +453,8 @@ fn serialize(
     )?;
     let registry = registry.read();
     let order: HashMap<_, _> = world
-        .resource::<SceneTreeState>()
-        .root_order
+        .resource::<RootOrder>()
+        .entities
         .iter()
         .enumerate()
         .map(|(i, e)| (*e, i))
@@ -511,7 +534,7 @@ pub(crate) fn decode(
     Ok(scene)
 }
 
-fn open(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn open(world: &mut World, path: &Path) -> Result<Vec<Entity>, Box<dyn std::error::Error>> {
     let scene = decode(world, &fs::read(path)?)?;
     crate::scene_instance::validate_links(world, Some(path), crate::scene_instance::links(&scene))?;
     let mut map = EntityHashMap::default();
@@ -519,7 +542,19 @@ fn open(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Error>
         remove_entities(world, &map.values().copied().collect());
         return Err(err.into());
     }
-    Ok(())
+    Ok(scene
+        .entities
+        .iter()
+        .filter_map(|entry| {
+            let entity = *map.get(&entry.entity)?;
+            (world.get::<Transform>(entity).is_some()
+                && world.get::<ChildOf>(entity).is_none()
+                && world.get::<Node>(entity).is_none()
+                && world.get::<EditorOnly>(entity).is_none()
+                && world.get::<Disabled>(entity).is_none())
+            .then_some(entity)
+        })
+        .collect())
 }
 
 /// Bevy restores both sides of relationships without running hierarchy hooks. Reject
@@ -596,7 +631,7 @@ mod tests {
             WorldSerializationPlugin,
         ))
         .init_resource::<SceneDocuments>()
-        .init_resource::<SceneTreeState>()
+        .init_resource::<RootOrder>()
         .init_resource::<Selection>()
         .insert_resource(ProjectRoot(project.path().into()));
         let world = app.world_mut();
@@ -665,14 +700,14 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), SceneFilePlugin))
             .init_resource::<WorldInstanceSpawner>()
-            .init_resource::<SceneTreeState>()
+            .init_resource::<RootOrder>()
             .init_resource::<Selection>();
         let world = app.world_mut();
         let root = world
             .spawn((Name::new("Original"), Transform::default()))
             .id();
         world.resource_mut::<Selection>().select(root);
-        world.resource_mut::<SceneTreeState>().root_order.push(root);
+        world.resource_mut::<RootOrder>().entities.push(root);
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("scene.scn.ron");
         let saved = serialize(world, &EntityHashSet::from_iter([root]), &path).unwrap();
@@ -695,14 +730,25 @@ mod tests {
             EntityHashSet::from_iter([root, late_child])
         );
         assert_eq!(world.resource::<Selection>().primary(), Some(root));
-        assert_eq!(world.resource::<SceneTreeState>().root_order, vec![root]);
+        assert_eq!(world.resource::<RootOrder>().entities, vec![root]);
         assert_eq!(world.get::<Name>(root).unwrap().as_str(), "Original");
+        crate::scene_edit::SceneEdit::Rename(vec![root], "Renamed".into()).commit(world);
+        TransformPreview::begin(world, root, Transform::IDENTITY, None);
+        TransformPreview::update(world, root, Transform::from_xyz(1., 2., 3.));
 
         try_open_tab(world, &path).unwrap();
+        assert_eq!(world.get::<Transform>(root), Some(&Transform::IDENTITY));
         assert_eq!(world.resource::<SceneDocuments>().tabs.len(), 2);
         assert_eq!(scene_entities(world), EntityHashSet::from_iter([opened]));
         assert_eq!(world.resource::<Selection>().primary(), Some(opened));
         assert_eq!(world.get::<Name>(opened).unwrap().as_str(), "Opened");
+        crate::scene_edit::step_history(world, false);
+        assert_eq!(world.get::<Name>(opened).unwrap().as_str(), "Opened");
+        assert_eq!(world.get::<Name>(root).unwrap().as_str(), "Renamed");
+        select_tab(world, 0);
+        crate::scene_edit::step_history(world, false);
+        assert_eq!(world.get::<Name>(root).unwrap().as_str(), "Original");
+        try_open_tab(world, &path).unwrap();
 
         fs::write(&path, "incomplete scene").unwrap();
         let invalid = folder.path().join("invalid.scn.ron");
@@ -717,7 +763,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_resource::<WorldInstanceSpawner>()
-            .init_resource::<SceneTreeState>();
+            .init_resource::<RootOrder>();
         let world = app.world_mut();
         let root = world.spawn((Name::new("Root"), Transform::default())).id();
         let transform = Transform::from_xyz(3., 4., 5.);
@@ -726,6 +772,10 @@ mod tests {
             .spawn((EditorOnly, Transform::default(), ChildOf(root)))
             .id();
         let ui = world.spawn(Node::default()).id();
+        let second_root = world
+            .spawn((Name::new("Second root"), Transform::default()))
+            .id();
+        world.resource_mut::<RootOrder>().entities = vec![second_root, root];
         let old = scene_entities(world);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("roundtrip.scn.ron");
@@ -734,12 +784,17 @@ mod tests {
         assert!(open(world, &path).is_err());
         assert!(world.get_entity(root).is_ok());
         fs::write(&path, data).unwrap();
-        open(world, &path).unwrap();
+        let roots = open(world, &path).unwrap();
+        let names: Vec<_> = roots
+            .iter()
+            .map(|&entity| world.get::<Name>(entity).unwrap().as_str())
+            .collect();
+        assert_eq!(names, ["Second root", "Root"]);
         remove_entities(world, &old);
         assert!(world.get_entity(ui).is_ok());
         assert!(world.get_entity(editor).is_ok());
         assert!(world.get::<ChildOf>(editor).is_none());
-        assert_eq!(scene_entities(world).len(), 2);
+        assert_eq!(scene_entities(world).len(), 3);
         let (parent, name, actual) = world
             .query::<(&ChildOf, &Name, &Transform)>()
             .single(world)

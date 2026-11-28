@@ -32,7 +32,7 @@ use bevy::{
     input_focus::{AutoFocus, FocusLost, FocusedInput, InputFocus},
     light::{DirectionalLight, PointLight, SpotLight},
     picking::events::{PointerClick, PointerDrag, PointerDragEnd, PointerDragStart},
-    platform::collections::{HashMap, HashSet},
+    platform::collections::HashSet,
     prelude::*,
     text::{EditableText, TextEdit},
     ui::UiGlobalTransform,
@@ -44,7 +44,10 @@ use super::{
     style::{HoverBackground, Weight, colors, icon_sq, ink, text},
     widgets::{filter_bar, wide_button},
 };
-use crate::editing::{SceneFilter, Selection};
+use crate::{
+    editing::{SceneFilter, Selection},
+    scene_edit::{HierarchyDrop, RootOrder, SceneEdit, step_history},
+};
 
 /// Indentation per hierarchy level, in pixels.
 const INDENT: f32 = 8.0;
@@ -104,8 +107,6 @@ pub(super) struct SceneTreeFilter;
 pub struct SceneTreeState {
     /// Entities whose children are hidden (everything else is expanded).
     collapsed: HashSet<Entity>,
-    /// Order of the root entities, which have no `Children` list to keep one. New roots go last.
-    pub(crate) root_order: Vec<Entity>,
     /// The entity whose name is being edited.
     renaming: Option<Entity>,
     /// The row of the last plain or Ctrl click: where a Shift+click range starts.
@@ -113,10 +114,6 @@ pub struct SceneTreeState {
     /// The last plain click and when it happened (in real seconds), to detect double-clicks.
     /// (Rows are rebuilt on selection changes, so picking's own click count doesn't work here.)
     last_click: Option<(Entity, f64)>,
-    /// When each entity got its `Transform` (a counter), to list new roots in spawn order:
-    /// entity ids are reused, so their order says nothing about when an entity appeared.
-    spawn_order: HashMap<Entity, u64>,
-    next_spawn: u64,
     /// The row being dragged, if any.
     drag: Option<RowDrag>,
     /// The filter text, trimmed and lowercased; empty shows the whole tree.
@@ -143,20 +140,7 @@ struct RowDrag {
     /// [`DRAG_THRESHOLD`].
     entities: Vec<Entity>,
     /// Where they would land.
-    target: Option<DropTarget>,
-}
-
-/// Where dragged entities land.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum DropTarget {
-    /// Right before this entity, under the same parent.
-    Before(Entity),
-    /// Right after this entity, under the same parent.
-    After(Entity),
-    /// Into `parent`, as its first or last child.
-    Into { parent: Entity, first: bool },
-    /// At the end of the root list.
-    RootEnd,
+    target: Option<HierarchyDrop>,
 }
 
 /// What a row reads from its entity.
@@ -211,17 +195,6 @@ fn display_name(entity: Entity, name: Option<&Name>) -> String {
     name.map_or_else(|| format!("Entity {entity}"), |n| n.as_str().to_owned())
 }
 
-/// Records when an entity gets a `Transform` (see [`SceneTreeState::spawn_order`]).
-pub(super) fn record_spawn_order(add: On<Add<Transform>>, mut state: ResMut<SceneTreeState>) {
-    state.next_spawn += 1;
-    let order = state.next_spawn;
-    state.spawn_order.insert(add.entity, order);
-}
-
-pub(super) fn forget_spawn_order(remove: On<Remove<Transform>>, mut state: ResMut<SceneTreeState>) {
-    state.spawn_order.remove(&remove.entity);
-}
-
 /// Copies the Scene Tree filter field's text into [`SceneTreeState::filter`].
 pub(super) fn read_scene_tree_filter(
     inputs: Query<(Entity, &EditableText), Changed<EditableText>>,
@@ -247,7 +220,7 @@ pub(super) fn read_scene_tree_filter(
 pub(super) fn sync_scene_tree(
     mut commands: Commands,
     container: Single<Entity, With<SceneTreeRows>>,
-    roots: Query<Entity, (SceneFilter, Without<ChildOf>)>,
+    root_order: Res<RootOrder>,
     scene: Query<RowData, SceneFilter>,
     tree_rows: Query<(), With<TreeRow>>,
     parents: Query<&ChildOf>,
@@ -263,14 +236,6 @@ pub(super) fn sync_scene_tree(
         }
         state.drag = None;
     }
-
-    // Known roots keep their order; new roots go last, in spawn order.
-    let current: HashSet<Entity> = roots.iter().collect();
-    state.root_order.retain(|root| current.contains(root));
-    let known: HashSet<Entity> = state.root_order.iter().copied().collect();
-    let mut new_roots: Vec<Entity> = current.into_iter().filter(|e| !known.contains(e)).collect();
-    new_roots.sort_by_key(|e| (state.spawn_order.get(e).copied().unwrap_or(u64::MAX), *e));
-    state.root_order.extend(new_roots);
 
     // With a filter, only matches and their ancestors are shown, all expanded.
     let filtering = !state.filter.is_empty();
@@ -291,7 +256,7 @@ pub(super) fn sync_scene_tree(
     let is_shown = |entity: &Entity| !filtering || shown.contains(entity);
 
     let mut rows = Vec::new();
-    let mut stack: Vec<(Entity, usize)> = (state.root_order.iter().rev())
+    let mut stack: Vec<(Entity, usize)> = (root_order.entities.iter().rev())
         .filter(|e| is_shown(e))
         .map(|e| (*e, 0))
         .collect();
@@ -612,19 +577,17 @@ fn toggle_expanded(
 fn toggle_visibility(
     mut click: On<PointerClick>,
     toggles: Query<&RowEntity, With<VisibilityToggle>>,
-    mut visibilities: Query<&mut Visibility>,
+    mut commands: Commands,
 ) {
     let Ok(RowEntity(entity)) = toggles.get(click.entity) else {
         return;
     };
     click.propagate(false);
-    if click.button == PointerButton::Primary
-        && let Ok(mut visibility) = visibilities.get_mut(*entity)
-    {
-        *visibility = match *visibility {
-            Visibility::Hidden => Visibility::Inherited,
-            _ => Visibility::Hidden,
-        };
+    if click.button == PointerButton::Primary {
+        let edit = SceneEdit::ToggleVisibility(*entity);
+        commands.queue(move |world: &mut World| {
+            edit.commit(world);
+        });
     }
 }
 
@@ -662,7 +625,7 @@ fn topmost(entities: &[Entity], parents: &Query<&ChildOf>) -> Vec<Entity> {
         .collect()
 }
 
-/// Keyboard shortcuts: Delete removes the selection, F2 renames it.
+/// Scene Tree and document history shortcuts.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 pub(super) fn scene_tree_shortcuts(
     keys: Res<ButtonInput<KeyCode>>,
@@ -679,6 +642,16 @@ pub(super) fn scene_tree_shortcuts(
         .get()
         .is_some_and(|entity| text_inputs.contains(entity))
     {
+        return;
+    }
+    let modifier = if cfg!(target_os = "macos") {
+        keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight])
+    } else {
+        keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
+    };
+    if modifier && keys.just_pressed(KeyCode::KeyZ) {
+        let redo = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        commands.queue(move |world: &mut World| step_history(world, redo));
         return;
     }
     if keys.just_pressed(KeyCode::Delete) {
@@ -784,11 +757,10 @@ impl Rename<'_, '_> {
         } else {
             vec![*target]
         };
-        for entity in targets {
-            self.commands
-                .entity(entity)
-                .try_insert(Name::new(name.to_owned()));
-        }
+        let edit = SceneEdit::Rename(targets, name.to_owned());
+        self.commands.queue(move |world: &mut World| {
+            edit.commit(world);
+        });
     }
 }
 
@@ -935,13 +907,13 @@ fn drag_row(
         let local = (pointer.y - rect.min.y) / rect.height();
         if local < 0.25 {
             Some((
-                DropTarget::Before(entity),
+                HierarchyDrop::Before(entity),
                 Indicator::Line(rect.min.x, rect.min.y - ROW_GAP / 2.0),
             ))
         } else if local > 0.75 {
             // Below an expanded parent is where its first child goes.
             if row.is_some_and(|row| row.has_children && row.expanded) {
-                let target = DropTarget::Into {
+                let target = HierarchyDrop::Into {
                     parent: entity,
                     first: true,
                 };
@@ -951,12 +923,12 @@ fn drag_row(
                 ))
             } else {
                 Some((
-                    DropTarget::After(entity),
+                    HierarchyDrop::After(entity),
                     Indicator::Line(rect.min.x, rect.max.y + ROW_GAP / 2.0),
                 ))
             }
         } else {
-            let target = DropTarget::Into {
+            let target = HierarchyDrop::Into {
                 parent: entity,
                 first: false,
             };
@@ -967,7 +939,7 @@ fn drag_row(
         let y = rows
             .last()
             .map_or(area.min.y, |(_, rect)| rect.max.y + ROW_GAP / 2.0);
-        Some((DropTarget::RootEnd, Indicator::Line(area.min.x, y)))
+        Some((HierarchyDrop::RootEnd, Indicator::Line(area.min.x, y)))
     };
     let hit = hit.filter(|(target, _)| drop_allowed(*target, &row_drag.entities, &parents));
 
@@ -1006,7 +978,7 @@ enum Indicator {
 }
 
 /// Entities can't be dropped next to or into themselves or their descendants.
-fn drop_allowed(target: DropTarget, dragged: &[Entity], parents: &Query<&ChildOf>) -> bool {
+fn drop_allowed(target: HierarchyDrop, dragged: &[Entity], parents: &Query<&ChildOf>) -> bool {
     let inside_dragged = |entity: Entity| {
         dragged.contains(&entity)
             || parents
@@ -1014,9 +986,9 @@ fn drop_allowed(target: DropTarget, dragged: &[Entity], parents: &Query<&ChildOf
                 .any(|ancestor| dragged.contains(&ancestor))
     };
     match target {
-        DropTarget::Before(entity) | DropTarget::After(entity) => !inside_dragged(entity),
-        DropTarget::Into { parent, .. } => !inside_dragged(parent),
-        DropTarget::RootEnd => true,
+        HierarchyDrop::Before(entity) | HierarchyDrop::After(entity) => !inside_dragged(entity),
+        HierarchyDrop::Into { parent, .. } => !inside_dragged(parent),
+        HierarchyDrop::RootEnd => true,
     }
 }
 
@@ -1025,9 +997,6 @@ fn end_row_drag(
     mut commands: Commands,
     mut state: ResMut<SceneTreeState>,
     mut indicator: Single<&mut Node, With<DropIndicator>>,
-    parents: Query<&ChildOf>,
-    children: Query<&Children>,
-    transforms: Query<&GlobalTransform>,
 ) {
     if state.drag.as_ref().is_none_or(|d| d.row != drag.entity) {
         return;
@@ -1041,93 +1010,13 @@ fn end_row_drag(
     }) = state.drag.take()
         && !entities.is_empty()
     {
-        drop_entities(
-            &mut commands,
-            &mut state,
-            target,
-            &entities,
-            &parents,
-            &children,
-            &transforms,
-        );
-    }
-}
-
-/// Moves `entities` (none an ancestor of another, in tree order) to `target`, keeping their
-/// world transforms.
-fn drop_entities(
-    commands: &mut Commands,
-    state: &mut SceneTreeState,
-    target: DropTarget,
-    entities: &[Entity],
-    parents: &Query<&ChildOf>,
-    children: &Query<&Children>,
-    transforms: &Query<&GlobalTransform>,
-) {
-    let siblings_of = |parent: Option<Entity>| -> Vec<Entity> {
-        match parent {
-            Some(parent) => children.get(parent).map(|c| c.to_vec()).unwrap_or_default(),
-            None => state.root_order.clone(),
-        }
-    };
-    // The new parent (`None`: the root list), its current child list, and the insertion index.
-    let (parent, siblings, index) = match target {
-        DropTarget::Before(entity) | DropTarget::After(entity) => {
-            let parent = parents.get(entity).ok().map(ChildOf::parent);
-            let siblings = siblings_of(parent);
-            let position = siblings.iter().position(|e| *e == entity);
-            let index = position.map_or(siblings.len(), |p| {
-                p + usize::from(matches!(target, DropTarget::After(_)))
-            });
-            (parent, siblings, index)
-        }
-        DropTarget::Into { parent, first } => {
-            let siblings = siblings_of(Some(parent));
-            let index = if first { 0 } else { siblings.len() };
-            (Some(parent), siblings, index)
-        }
-        DropTarget::RootEnd => {
-            let siblings = siblings_of(None);
-            let index = siblings.len();
-            (None, siblings, index)
-        }
-    };
-    // Moved entities that sit before the insertion point leave a gap behind.
-    let index = index
-        - siblings[..index.min(siblings.len())]
-            .iter()
-            .filter(|e| entities.contains(e))
-            .count();
-
-    for &entity in entities {
-        let old_parent = parents.get(entity).ok().map(ChildOf::parent);
-        if old_parent == parent {
-            continue;
-        }
-        if let Ok(global) = transforms.get(entity) {
-            let transform = match parent.and_then(|p| transforms.get(p).ok()) {
-                Some(parent_global) => global.reparented_to(parent_global),
-                None => global.compute_transform(),
-            };
-            commands.entity(entity).insert(transform);
-        }
-    }
-
-    match parent {
-        Some(parent) => {
-            // Show where the entities went.
-            state.expand(parent);
-            commands.entity(parent).insert_children(index, entities);
-        }
-        None => {
-            for &entity in entities {
-                commands.entity(entity).remove::<ChildOf>();
+        commands.queue(move |world: &mut World| {
+            let parent = target.parent(world);
+            if SceneEdit::MoveHierarchy(entities, target).commit(world)
+                && let Some(parent) = parent
+            {
+                world.resource_mut::<SceneTreeState>().expand(parent);
             }
-            state.root_order.retain(|e| !entities.contains(e));
-            let index = index.min(state.root_order.len());
-            state
-                .root_order
-                .splice(index..index, entities.iter().copied());
-        }
+        });
     }
 }
