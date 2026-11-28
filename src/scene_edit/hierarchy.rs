@@ -72,10 +72,10 @@ pub(super) struct HierarchyMove {
     transforms: Vec<(Entity, Transform, Transform)>,
 }
 
-struct SiblingChange {
-    parent: Option<Entity>,
-    before: Vec<Entity>,
-    after: Vec<Entity>,
+pub(super) struct SiblingChange {
+    pub parent: Option<Entity>,
+    pub before: Vec<Entity>,
+    pub after: Vec<Entity>,
 }
 
 impl HierarchyMove {
@@ -181,12 +181,7 @@ impl HierarchyMove {
             }
         }
         for list in &self.lists {
-            let order = if forward { &list.after } else { &list.before };
-            if let Some(parent) = list.parent {
-                world.entity_mut(parent).replace_children(order);
-            } else {
-                world.resource_mut::<RootOrder>().entities.clone_from(order);
-            }
+            list.restore_order(world, forward);
         }
         for &(entity, before, after) in &self.transforms {
             world
@@ -199,7 +194,16 @@ impl HierarchyMove {
 }
 
 impl SiblingChange {
-    fn capture(world: &World, parent: Option<Entity>) -> Self {
+    pub fn restore_order(&self, world: &mut World, forward: bool) {
+        let order = if forward { &self.after } else { &self.before };
+        if let Some(parent) = self.parent {
+            world.entity_mut(parent).replace_children(order);
+        } else {
+            world.resource_mut::<RootOrder>().entities.clone_from(order);
+        }
+    }
+
+    pub fn capture(world: &World, parent: Option<Entity>) -> Self {
         let before = siblings(world, parent).to_vec();
         Self {
             parent,
@@ -209,7 +213,7 @@ impl SiblingChange {
     }
 }
 
-fn siblings(world: &World, parent: Option<Entity>) -> &[Entity] {
+pub(super) fn siblings(world: &World, parent: Option<Entity>) -> &[Entity] {
     match parent {
         Some(parent) => world
             .get::<Children>(parent)
@@ -218,7 +222,7 @@ fn siblings(world: &World, parent: Option<Entity>) -> &[Entity] {
     }
 }
 
-fn parent_of(world: &World, entity: Entity) -> Option<Entity> {
+pub(super) fn parent_of(world: &World, entity: Entity) -> Option<Entity> {
     world.get::<ChildOf>(entity).map(ChildOf::parent)
 }
 
@@ -255,11 +259,16 @@ fn current_global(world: &World, mut entity: Entity) -> Option<GlobalTransform> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene_edit::{SceneDocuments, SceneEdit, TransformPreview, step_history};
+    use crate::editing::Selection;
+    use crate::scene_edit::{
+        DeletedScene, SceneDocuments, SceneEdit, TransformPreview, step_history,
+    };
 
     #[test]
-    fn hierarchy_move_and_drag_replay_in_order() {
+    fn hierarchy_move_drag_and_deletion_replay_in_order() {
         let mut world = World::new();
+        world.register_disabling_component::<DeletedScene>();
+        world.init_resource::<Selection>();
         world.init_resource::<SceneDocuments>();
         world.init_resource::<RootOrder>();
         let old_parent = world.spawn(Transform::from_xyz(10., 0., 0.)).id();
@@ -295,6 +304,30 @@ mod tests {
         TransformPreview::begin(&mut world, moved_child, reparented, Some(new_parent));
         TransformPreview::update(&mut world, moved_child, dragged);
         TransformPreview::finish(&mut world, true);
+
+        #[derive(Component)]
+        struct Reference(Entity);
+        world.entity_mut(old_parent).insert(Reference(moved_child));
+        world.resource_mut::<Selection>().select(new_parent);
+        world.resource_mut::<Selection>().add(moved_child);
+        assert!(SceneEdit::Delete(vec![new_parent, moved_child]).commit(&mut world));
+        let mut active = world.query_filtered::<Entity, SceneFilter>();
+        assert!(active.get(&world, moved_child).is_err());
+        assert!(world.resource::<Selection>().entities().is_empty());
+
+        step_history(&mut world, false);
+        assert!(active.get(&world, moved_child).is_ok());
+        assert_eq!(world.get::<Reference>(old_parent).unwrap().0, moved_child);
+        assert_eq!(
+            world.resource::<Selection>().entities(),
+            &[new_parent, moved_child]
+        );
+        assert_eq!(
+            siblings(&world, Some(new_parent)),
+            &[moved_root, moved_child, anchor]
+        );
+        assert_eq!(world.get::<Transform>(moved_child), Some(&dragged));
+
         step_history(&mut world, false);
         assert_eq!(world.get::<Transform>(moved_child), Some(&reparented));
         step_history(&mut world, false);

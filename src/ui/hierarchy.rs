@@ -635,7 +635,6 @@ fn topmost(entities: &[Entity], parents: &Query<&ChildOf>) -> Vec<Entity> {
 }
 
 /// Scene Tree and document history shortcuts.
-#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 pub(super) fn scene_tree_shortcuts(
     keys: Res<ButtonInput<KeyCode>>,
     focus: Res<InputFocus>,
@@ -643,7 +642,6 @@ pub(super) fn scene_tree_shortcuts(
     mut commands: Commands,
     mut state: ResMut<SceneTreeState>,
     selection: Res<Selection>,
-    parents: Query<&ChildOf>,
     scene: Query<(), SceneFilter>,
 ) {
     // Keys typed into a text field are not shortcuts.
@@ -664,19 +662,10 @@ pub(super) fn scene_tree_shortcuts(
         return;
     }
     if keys.just_pressed(KeyCode::Delete) {
-        // Despawning an entity takes its descendants along.
-        let entities = topmost(selection.entities(), &parents);
-        let mut changed = false;
-        for entity in entities
-            .into_iter()
-            .filter(|&entity| scene.contains(entity))
-        {
-            commands.entity(entity).try_despawn();
-            changed = true;
-        }
-        if changed {
-            commands.queue(mark_untracked_edit);
-        }
+        let edit = SceneEdit::Delete(selection.entities().to_vec());
+        commands.queue(move |world: &mut World| {
+            edit.commit(world);
+        });
     }
     if keys.just_pressed(KeyCode::F2)
         && let Some(primary) = selection.primary()

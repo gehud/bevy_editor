@@ -1,10 +1,13 @@
 //! Reversible edits to the active scene document.
 
+mod deletion;
 mod field;
 mod hierarchy;
 
 use bevy::prelude::*;
 
+use deletion::Deletion;
+pub(crate) use deletion::{DeletedScene, quarantine_deleted_children};
 pub(crate) use field::{CanceledScrub, FieldPreview, SceneField, cancel_previews};
 use hierarchy::HierarchyMove;
 pub(crate) use hierarchy::{HierarchyDrop, RootOrder};
@@ -18,6 +21,7 @@ pub(crate) enum SceneEdit {
     Rename(Vec<Entity>, String),
     ToggleVisibility(Entity),
     MoveHierarchy(Vec<Entity>, HierarchyDrop),
+    Delete(Vec<Entity>),
 }
 
 #[derive(PartialEq)]
@@ -70,6 +74,7 @@ enum HistoryEntry {
     Values(Vec<Change>),
     Hierarchy(HierarchyMove),
     Field(field::FieldChange),
+    Deletion(Deletion),
 }
 
 pub(crate) struct SceneHistory {
@@ -126,6 +131,21 @@ impl SceneEdit {
                         _ => Visibility::Hidden,
                     }),
                 }]
+            }
+            Self::Delete(entities) => {
+                cancel_previews(world);
+                RootOrder::refresh(world);
+                let documents = world.resource::<SceneDocuments>();
+                let Some(edit) =
+                    Deletion::prepare(world, &entities, documents.tabs[documents.active].id)
+                else {
+                    return false;
+                };
+                if !edit.apply(world, true) {
+                    return false;
+                }
+                record(world, HistoryEntry::Deletion(edit));
+                return true;
             }
             Self::MoveHierarchy(entities, target) => {
                 cancel_previews(world);
@@ -250,6 +270,10 @@ pub(crate) fn step_history(world: &mut World, redo: bool) {
             }
             HistoryEntry::Values(changes) => apply_values(world, changes, redo),
             HistoryEntry::Field(edit) => edit.apply(world, redo),
+            HistoryEntry::Deletion(edit) => {
+                RootOrder::refresh(world);
+                edit.apply(world, redo)
+            }
         };
         if !applied {
             warn!("Cannot replay a scene edit because its targets have changed");
@@ -287,6 +311,7 @@ fn is_active(world: &World, entity: Entity) -> bool {
             && !entity.contains::<EditorOnly>()
             && !entity.contains::<Node>()
             && !entity.contains::<InactiveScene>()
+            && !entity.contains::<DeletedScene>()
             && !entity.contains::<bevy::ecs::entity_disabling::Disabled>()
     })
 }

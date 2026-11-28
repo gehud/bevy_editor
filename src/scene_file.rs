@@ -36,7 +36,9 @@ use serde::de::DeserializeSeed;
 use crate::{
     ProjectRoot,
     editing::{EditorOnly, SceneFilter, Selection},
-    scene_edit::{RootOrder, SceneHistory, cancel_previews},
+    scene_edit::{
+        DeletedScene, RootOrder, SceneHistory, cancel_previews, quarantine_deleted_children,
+    },
 };
 
 pub struct SceneFilePlugin;
@@ -45,6 +47,8 @@ impl Plugin for SceneFilePlugin {
     fn build(&self, app: &mut App) {
         app.world_mut()
             .register_disabling_component::<InactiveScene>();
+        app.world_mut()
+            .register_disabling_component::<DeletedScene>();
         app.init_resource::<SceneDocuments>()
             .init_resource::<RootOrder>()
             .add_observer(RootOrder::record_spawn)
@@ -54,7 +58,8 @@ impl Plugin for SceneFilePlugin {
                 (
                     crate::scene_instance::stop_recursive_instances
                         .before(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
-                    suspend_instance_children
+                    (suspend_instance_children, quarantine_deleted_children)
+                        .chain()
                         .after(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
                 ),
             );
@@ -70,7 +75,12 @@ impl Plugin for SceneFilePlugin {
 #[derive(Component)]
 pub(crate) struct InactiveScene(u64);
 
-type NewlyInactive = (Added<InactiveScene>, Allow<Disabled>);
+type NewlyInactive = (
+    Or<(Added<InactiveScene>, Added<DeletedScene>)>,
+    Allow<InactiveScene>,
+    Allow<DeletedScene>,
+    Allow<Disabled>,
+);
 
 // Bevy skips disabled entities during extraction. Clear the cached lights and their
 // shadow views before PBR tries to use shadow visibility data that has been discarded.
@@ -191,28 +201,32 @@ fn resume(world: &mut World, index: usize) {
     for entity in suspended_entities(world, id) {
         let mut entity = world.entity_mut(entity);
         entity.remove::<InactiveScene>();
-        // Change-driven systems may have skipped entities loaded into an inactive tab.
-        if let Some(mut transform) = entity.get_mut::<Transform>() {
-            transform.set_changed();
-        }
-        if let Some(mut visibility) = entity.get_mut::<Visibility>() {
-            visibility.set_changed();
-        }
-        if let Some(mut visibility) = entity.get_mut::<ViewVisibility>() {
-            visibility.set_changed();
-        }
-        // The spawner can miss a newly added root while its tab is inactive.
-        if !entity.contains::<WorldInstance>() {
-            if let Some(mut root) = entity.get_mut::<DynamicWorldRoot>() {
-                root.set_changed();
-            }
-            if let Some(mut root) = entity.get_mut::<WorldAssetRoot>() {
-                root.set_changed();
-            }
-        }
+        refresh_reactivated_entity(&mut entity);
     }
     *world.resource_mut::<Selection>() = selection;
     world.resource_mut::<RootOrder>().entities = root_order;
+}
+
+pub(crate) fn refresh_reactivated_entity(entity: &mut EntityWorldMut) {
+    // Change-driven systems may have skipped entities loaded into an inactive tab.
+    if let Some(mut transform) = entity.get_mut::<Transform>() {
+        transform.set_changed();
+    }
+    if let Some(mut visibility) = entity.get_mut::<Visibility>() {
+        visibility.set_changed();
+    }
+    if let Some(mut visibility) = entity.get_mut::<ViewVisibility>() {
+        visibility.set_changed();
+    }
+    // The spawner can miss a newly added root while its tab is inactive.
+    if !entity.contains::<WorldInstance>() {
+        if let Some(mut root) = entity.get_mut::<DynamicWorldRoot>() {
+            root.set_changed();
+        }
+        if let Some(mut root) = entity.get_mut::<WorldAssetRoot>() {
+            root.set_changed();
+        }
+    }
 }
 
 pub(crate) fn select_tab(world: &mut World, id: u64) {
@@ -239,7 +253,13 @@ pub(crate) fn close_tab(world: &mut World, id: u64) {
         let entities = scene_entities(world);
         suspend_active(world, &entities);
     }
-    let entities = suspended_entities(world, id);
+    let mut entities = suspended_entities(world, id);
+    entities.extend(
+        world
+            .query_filtered::<(Entity, &DeletedScene), (Allow<DeletedScene>, Allow<Disabled>)>()
+            .iter(world)
+            .filter_map(|(entity, scene)| (scene.0 == id).then_some(entity)),
+    );
     remove_entities(world, &entities);
     let mut documents = world.resource_mut::<SceneDocuments>();
     documents.tabs.remove(index);
@@ -873,6 +893,45 @@ mod tests {
         assert!(try_open_tab(world, &invalid).is_err());
         assert_eq!(world.resource::<SceneDocuments>().tabs.len(), 2);
         assert_eq!(scene_entities(world), EntityHashSet::from_iter([opened]));
+    }
+
+    #[test]
+    fn deleted_entities_are_excluded_from_saves_and_freed_on_tab_close() {
+        use crate::scene_edit::SceneEdit;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), SceneFilePlugin))
+            .init_resource::<WorldInstanceSpawner>()
+            .init_resource::<Selection>();
+        let world = app.world_mut();
+        let parent = world.spawn((Transform::IDENTITY, Name::new("Parent"))).id();
+        let deleted = world
+            .spawn((Transform::IDENTITY, Name::new("Deleted"), ChildOf(parent)))
+            .id();
+        let child = world
+            .spawn((Transform::IDENTITY, Name::new("Child"), ChildOf(deleted)))
+            .id();
+        assert!(SceneEdit::Delete(vec![deleted]).commit(world));
+        assert!(world.get::<DeletedScene>(child).is_some());
+        let late_child = world
+            .spawn((Transform::IDENTITY, Name::new("Late"), ChildOf(deleted)))
+            .id();
+        quarantine_deleted_children(world);
+        assert!(world.get::<DeletedScene>(late_child).is_some());
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("scene.scn.ron");
+        save_tab(world, &path).unwrap();
+        let data = fs::read_to_string(&path).unwrap();
+        assert!(data.contains("Parent"));
+        assert!(!data.contains("Deleted"));
+        assert!(!data.contains("Late"));
+
+        FileAction::New.apply(world).unwrap();
+        close_tab(world, 0);
+        for entity in [parent, deleted, child, late_child] {
+            assert!(world.get_entity(entity).is_err());
+        }
     }
 
     #[test]
