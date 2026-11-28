@@ -96,6 +96,11 @@ impl SceneHistory {
     pub fn is_dirty(&self) -> bool {
         self.saved != Some(self.cursor)
     }
+
+    pub fn mark_untracked_edit(&mut self) {
+        self.entries.truncate(self.cursor);
+        self.saved = None;
+    }
 }
 
 impl SceneEdit {

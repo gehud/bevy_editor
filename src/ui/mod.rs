@@ -40,7 +40,7 @@ use bevy::{
     ui::{UiGlobalTransform, widget::ViewportNode},
 };
 
-use crate::{scene_edit::RootOrder, scene_instance::SceneAsset};
+use crate::{scene_edit::RootOrder, scene_file::handle_window_close, scene_instance::SceneAsset};
 use hierarchy::SceneTreeState;
 use style::colors;
 
@@ -136,6 +136,7 @@ impl Plugin for EditorUiPlugin {
                     style::update_hover_backgrounds,
                     title_bar::update_scene_tabs,
                     status_bar::update_project_label,
+                    handle_window_close,
                     (
                         hierarchy::scene_tree_shortcuts,
                         hierarchy::cancel_lost_drag,

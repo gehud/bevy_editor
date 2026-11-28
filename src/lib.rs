@@ -58,6 +58,7 @@ impl Plugin for EditorPlugin {
                 decorations: false,
                 ..default()
             }),
+            close_when_requested: false,
             ..default()
         }))
         .add_plugins((

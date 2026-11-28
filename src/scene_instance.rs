@@ -75,6 +75,10 @@ impl SceneAsset {
         }
         let id = entity.id();
         world.resource_mut::<Selection>().select(id);
+        world
+            .resource_mut::<SceneDocuments>()
+            .active_history_mut()
+            .mark_untracked_edit();
         Ok(())
     }
 }

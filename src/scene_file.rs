@@ -27,6 +27,7 @@ use bevy::{
     prelude::*,
     reflect::serde::TypedReflectSerializer,
     render::{Extract, ExtractSchedule, RenderApp, sync_world::RenderEntity},
+    window::{PrimaryWindow, WindowCloseRequested},
     world_serialization::{WorldInstance, serde::WorldDeserializer},
 };
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
@@ -230,24 +231,12 @@ pub(crate) fn close_tab(world: &mut World, id: u64) {
     let Some(index) = documents.tabs.iter().position(|tab| tab.id == id) else {
         return;
     };
-    let active = index == documents.active;
-    let has_path = documents.tabs[index].path.is_some();
-    let entities = if active {
-        scene_entities(world)
-    } else {
-        suspended_entities(world, id)
-    };
-    if (has_path || !entities.is_empty())
-        && MessageDialog::new()
-            .set_title("Close scene?")
-            .set_description("Any unsaved changes to this scene will be lost.")
-            .set_buttons(MessageButtons::OkCancel)
-            .show()
-            != MessageDialogResult::Ok
-    {
+    if !confirm_close(world, index) {
         return;
     }
+    let active = index == world.resource::<SceneDocuments>().active;
     if active {
+        let entities = scene_entities(world);
         suspend_active(world, &entities);
     }
     let entities = suspended_entities(world, id);
@@ -263,6 +252,71 @@ pub(crate) fn close_tab(world: &mut World, id: u64) {
     }
     let next = index.min(documents.tabs.len() - 1);
     resume(world, next);
+}
+
+pub(crate) fn handle_window_close(
+    mut requests: MessageReader<WindowCloseRequested>,
+    primary: Single<Entity, With<PrimaryWindow>>,
+    mut commands: Commands,
+) {
+    if requests.read().any(|request| request.window == *primary) {
+        commands.queue(|world: &mut World| {
+            let count = world.resource::<SceneDocuments>().tabs.len();
+            if (0..count).all(|index| confirm_close(world, index)) {
+                world.write_message(AppExit::Success);
+            }
+        });
+    }
+}
+
+fn confirm_close(world: &mut World, index: usize) -> bool {
+    cancel_previews(world);
+    let documents = world.resource::<SceneDocuments>();
+    let tab = &documents.tabs[index];
+    let active_id = documents.tabs[documents.active].id;
+    let id = tab.id;
+    let name = tab.path.as_deref().and_then(Path::file_name).map_or_else(
+        || "Untitled".into(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let dirty = tab.history.is_dirty();
+    let untitled = tab.path.is_none();
+    if !dirty {
+        let empty = !untitled
+            || if id == active_id {
+                scene_entities(world).is_empty()
+            } else {
+                suspended_entities(world, id).is_empty()
+            };
+        if empty {
+            return true;
+        }
+    }
+    let choice = MessageDialog::new()
+        .set_title("Save scene changes?")
+        .set_description(format!("Save changes to {name} before closing?"))
+        .set_buttons(MessageButtons::YesNoCancelCustom(
+            "Save".into(),
+            "Discard".into(),
+            "Cancel".into(),
+        ))
+        .show();
+    match choice {
+        MessageDialogResult::Custom(choice) if choice == "Discard" => true,
+        MessageDialogResult::Custom(choice) if choice == "Save" => {
+            select_tab(world, id);
+            let saved = save_from_dialog(world, false);
+            select_tab(world, active_id);
+            match saved {
+                Ok(saved) => saved,
+                Err(err) => {
+                    show_file_error(err.as_ref());
+                    false
+                }
+            }
+        }
+        _ => false,
+    }
 }
 
 fn add_tab(world: &mut World, path: Option<PathBuf>) {
@@ -337,47 +391,51 @@ impl FileAction {
             return Ok(());
         }
 
-        let current = world
-            .resource::<SceneDocuments>()
-            .current_path()
-            .map(Path::to_path_buf);
-        let mut dialog = FileDialog::new().add_filter("Bevy scene", &["scn.ron", "ron"]);
-        if let Some(dir) = current
-            .as_deref()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .or_else(|| world.get_resource::<ProjectRoot>().map(|p| p.0.clone()))
-        {
-            dialog = dialog.set_directory(dir);
-        }
         match self {
             Self::New => unreachable!(),
             Self::Open => {
-                if let Some(path) = dialog.pick_file() {
+                if let Some(path) = scene_dialog(world).pick_file() {
                     try_open_tab(world, &path)?;
                 }
             }
             Self::Save | Self::SaveAs => {
-                let target = if matches!(self, Self::Save) {
-                    current.clone()
-                } else {
-                    None
-                };
-                let Some(path) = target.or_else(|| {
-                    let name = current
-                        .as_deref()
-                        .and_then(Path::file_name)
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Untitled.scn.ron");
-                    dialog.set_file_name(name).save_file()
-                }) else {
-                    return Ok(());
-                };
-                save_tab(world, &path)?;
+                save_from_dialog(world, matches!(self, Self::SaveAs))?;
             }
         }
         Ok(())
     }
+}
+
+fn scene_dialog(world: &World) -> FileDialog {
+    let dialog = FileDialog::new().add_filter("Bevy scene", &["scn.ron", "ron"]);
+    if let Some(dir) = world
+        .resource::<SceneDocuments>()
+        .current_path()
+        .and_then(Path::parent)
+        .or_else(|| world.get_resource::<ProjectRoot>().map(|p| p.0.as_path()))
+    {
+        dialog.set_directory(dir)
+    } else {
+        dialog
+    }
+}
+
+fn save_from_dialog(world: &mut World, save_as: bool) -> Result<bool, Box<dyn std::error::Error>> {
+    let current = world.resource::<SceneDocuments>().current_path();
+    let path = if !save_as && let Some(path) = current {
+        path.to_owned()
+    } else {
+        let name = current
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .unwrap_or("Untitled.scn.ron");
+        let Some(path) = scene_dialog(world).set_file_name(name).save_file() else {
+            return Ok(false);
+        };
+        path
+    };
+    save_tab(world, &path)?;
+    Ok(true)
 }
 
 fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -815,6 +873,29 @@ mod tests {
         assert!(try_open_tab(world, &invalid).is_err());
         assert_eq!(world.resource::<SceneDocuments>().tabs.len(), 2);
         assert_eq!(scene_entities(world), EntityHashSet::from_iter([opened]));
+    }
+
+    #[test]
+    fn clean_saved_and_empty_untitled_tabs_close_without_a_prompt() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), SceneFilePlugin))
+            .init_resource::<WorldInstanceSpawner>()
+            .init_resource::<Selection>();
+        let world = app.world_mut();
+        let root = world.spawn((Name::new("Saved"), Transform::IDENTITY)).id();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("scene.scn.ron");
+        save_tab(world, &path).unwrap();
+        FileAction::New.apply(world).unwrap();
+
+        close_tab(world, 0);
+        assert!(world.get_entity(root).is_err());
+        assert_eq!(world.resource::<SceneDocuments>().tabs.len(), 1);
+        let id = world.resource::<SceneDocuments>().tabs[0].id;
+        close_tab(world, id);
+        let documents = world.resource::<SceneDocuments>();
+        assert_eq!(documents.tabs.len(), 1);
+        assert_ne!(documents.tabs[0].id, id);
     }
 
     #[test]

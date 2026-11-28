@@ -47,6 +47,7 @@ use super::{
 use crate::{
     editing::{SceneFilter, Selection},
     scene_edit::{HierarchyDrop, RootOrder, SceneEdit, step_history},
+    scene_file::SceneDocuments,
 };
 
 /// Indentation per hierarchy level, in pixels.
@@ -610,6 +611,14 @@ fn add_entity(
         entity.insert(ChildOf(parent));
     }
     selection.select(entity.id());
+    commands.queue(mark_untracked_edit);
+}
+
+fn mark_untracked_edit(world: &mut World) {
+    world
+        .resource_mut::<SceneDocuments>()
+        .active_history_mut()
+        .mark_untracked_edit();
 }
 
 /// The entities of `entities` that have no ancestor in `entities`.
@@ -656,10 +665,17 @@ pub(super) fn scene_tree_shortcuts(
     }
     if keys.just_pressed(KeyCode::Delete) {
         // Despawning an entity takes its descendants along.
-        for entity in topmost(selection.entities(), &parents) {
-            if scene.contains(entity) {
-                commands.entity(entity).try_despawn();
-            }
+        let entities = topmost(selection.entities(), &parents);
+        let mut changed = false;
+        for entity in entities
+            .into_iter()
+            .filter(|&entity| scene.contains(entity))
+        {
+            commands.entity(entity).try_despawn();
+            changed = true;
+        }
+        if changed {
+            commands.queue(mark_untracked_edit);
         }
     }
     if keys.just_pressed(KeyCode::F2)

@@ -6,7 +6,6 @@
 use std::time::{Duration, Instant};
 
 use bevy::{
-    app::AppExit,
     feathers::{
         controls::{FeathersMenu, FeathersMenuButton, FeathersMenuItem, FeathersMenuPopup},
         display::caption,
@@ -16,7 +15,7 @@ use bevy::{
     picking::events::{PointerClick, PointerPress, PointerScroll},
     prelude::*,
     ui_widgets::{Activate, Button},
-    window::WindowPosition,
+    window::{PrimaryWindow, WindowCloseRequested, WindowPosition},
 };
 
 use bevy_ui_svg::SvgIcon;
@@ -419,18 +418,19 @@ fn caption_button(
 fn caption_button_click(
     click: On<PointerClick>,
     buttons: Query<&CaptionButton>,
-    mut window: Single<&mut Window>,
+    window: Single<(Entity, &mut Window), With<PrimaryWindow>>,
     maximized: Res<WindowMaximized>,
-    mut exit: MessageWriter<AppExit>,
+    mut close: MessageWriter<WindowCloseRequested>,
 ) {
     let Ok(button) = buttons.get(click.entity) else {
         return;
     };
+    let (entity, mut window) = window.into_inner();
     match button {
         CaptionButton::Minimize => window.set_minimized(true),
         CaptionButton::Maximize => window.set_maximized(!maximized.0),
         CaptionButton::Close => {
-            exit.write(AppExit::Success);
+            close.write(WindowCloseRequested { window: entity });
         }
     }
 }
