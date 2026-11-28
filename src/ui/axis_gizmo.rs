@@ -165,7 +165,7 @@ fn click_axis(
     circles: Query<(&GizmoCircle, &ChildOf)>,
     gizmos: Query<&ChildOf, With<AxisGizmo>>,
     viewports: Query<&ViewportNode>,
-    mut cameras: Query<(&mut Transform, &mut FlyCamera)>,
+    mut cameras: Query<(&mut Transform, &mut FlyCamera, &mut Projection)>,
 ) {
     let Ok((circle, gizmo)) = circles.get(click.entity) else {
         return;
@@ -182,9 +182,14 @@ fn click_axis(
     else {
         return;
     };
-    if let Ok((mut transform, mut fly)) = cameras.get_mut(camera) {
+    if let Ok((mut transform, mut fly, mut projection)) = cameras.get_mut(camera) {
         let sign = if circle.positive { 1.0 } else { -1.0 };
         // Viewing "from +X" means looking toward -X.
-        look_along(&mut transform, &mut fly, -world_axis(circle.axis) * sign);
+        look_along(
+            &mut transform,
+            &mut fly,
+            &mut projection,
+            -world_axis(circle.axis) * sign,
+        );
     }
 }
