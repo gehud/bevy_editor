@@ -44,6 +44,7 @@ use style::colors;
 
 pub(crate) use asset_browser::register_asset_inspection_source;
 pub(crate) use hierarchy::SceneTreeState;
+pub(crate) use style::colors as editor_colors;
 pub use viewport::{ViewportSlot, register_demo_assets, spawn_demo_scene};
 
 /// Theme tokens the editor adds on top of the feathers dark theme.
@@ -73,17 +74,13 @@ fn drop_scene_asset(
     let parent = rows.get(drop.entity).ok().map(|row| row.0);
     let mut position = Vec3::ZERO;
     if let Ok((viewport, node, transform)) = viewports.get(drop.entity) {
-        let Some((camera, camera_transform)) = viewport.camera.and_then(|id| cameras.get(id).ok())
-        else {
-            return;
-        };
-        let Some(size) = camera.logical_viewport_size() else {
-            return;
-        };
-        let scale = node.inverse_scale_factor();
-        let top_left = (transform.translation - node.size() * 0.5) * scale;
-        let local = (drop.pointer.position - top_left) / (node.size() * scale) * size;
-        let Ok(ray) = camera.viewport_to_world(camera_transform, local) else {
+        let Some(ray) = crate::editor_camera::viewport_ray(
+            drop.pointer.position,
+            viewport,
+            node,
+            transform,
+            &cameras,
+        ) else {
             return;
         };
         let distance = ray

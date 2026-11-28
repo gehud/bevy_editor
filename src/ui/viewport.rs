@@ -44,6 +44,7 @@ pub fn viewport_content(index: u8, active: bool) -> impl Scene {
             }
             ViewportSlot(index)
             on(super::drop_scene_asset)
+            on(crate::scene_selection::pick_scene)
             Children [ @axis_gizmo() ]
         ]
     }

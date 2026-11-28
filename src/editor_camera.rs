@@ -14,7 +14,7 @@
 //! any text field so W/A/S/D don't type into it.
 
 use bevy::{
-    camera::RenderTarget,
+    camera::{RenderTarget, visibility::RenderLayers},
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     input_focus::InputFocus,
     prelude::*,
@@ -23,7 +23,7 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 
-use crate::{editing::EditorOnly, ui::ViewportSlot};
+use crate::{editing::EditorOnly, scene_selection::OUTLINE_LAYER, ui::ViewportSlot};
 
 /// Background of the 3D views.
 const CLEAR_COLOR: Color = Color::srgb_u8(0x3B, 0x3B, 0x3B);
@@ -177,6 +177,7 @@ fn attach_viewport_cameras(
                     ..default()
                 },
                 RenderTarget::Image(images.add(image).into()),
+                RenderLayers::default().with(OUTLINE_LAYER),
                 transform,
             ))
             .id();
@@ -211,6 +212,25 @@ fn camera_under_cursor(
         .iter()
         .find(|(_, node, transform)| node.contains_point(**transform, cursor))
         .and_then(|(viewport, _, _)| viewport.camera)
+}
+
+/// Maps a window-space pointer into the image target of a viewport camera.
+pub(crate) fn viewport_ray(
+    pointer: Vec2,
+    viewport: &ViewportNode,
+    node: &ComputedNode,
+    transform: &UiGlobalTransform,
+    cameras: &Query<(&Camera, &GlobalTransform)>,
+) -> Option<Ray3d> {
+    let (camera, camera_transform) = cameras.get(viewport.camera?).ok()?;
+    let size = node.size();
+    if !camera.is_active || size.min_element() <= 0.0 {
+        return None;
+    }
+    let physical = pointer / node.inverse_scale_factor();
+    let fraction = transform.try_inverse()?.transform_point2(physical) / size + Vec2::splat(0.5);
+    let local = fraction * camera.logical_viewport_size()?;
+    camera.viewport_to_world(camera_transform, local).ok()
 }
 
 /// Starts flying / panning when a mouse button is pressed over a viewport, and stops when it

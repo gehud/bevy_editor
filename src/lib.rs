@@ -11,6 +11,7 @@ mod grid;
 mod project;
 mod scene_file;
 mod scene_instance;
+mod scene_selection;
 mod ui;
 
 use std::path::PathBuf;
@@ -62,6 +63,7 @@ impl Plugin for EditorPlugin {
             ui::EditorUiPlugin,
             editing::EditingPlugin,
             scene_file::SceneFilePlugin,
+            scene_selection::SceneSelectionPlugin,
             editor_camera::EditorCameraPlugin,
             grid::InfiniteGridPlugin,
             dev::DevPlugin,
