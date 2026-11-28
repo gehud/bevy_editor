@@ -5,13 +5,12 @@
 
 use bevy::prelude::*;
 
-use bevy_ui_svg::SvgIcon;
-
 use super::axis_gizmo::axis_gizmo;
+use super::transform_gizmo::{self, Tool, tool_button};
 use crate::ui::icons;
 
 use super::{
-    style::{colors, hex, icon, icon_sq, ink, label},
+    style::{colors, hex, icon, icon_sq, ink},
     widgets::vertical_divider,
 };
 
@@ -19,10 +18,9 @@ use super::{
 #[derive(Component, Clone, Copy, Default)]
 pub struct ViewportSlot(pub u8);
 
-/// A viewport panel: tool bar above a live 3D view.
-///
-/// `active` shows the tool bar's "snapping on" state, as the design does for the main view.
-pub fn viewport_content(index: u8, active: bool) -> impl Scene {
+/// A viewport panel with a tool bar above a live 3D view.
+pub fn viewport_content(index: u8) -> impl Scene {
+    let handles = transform_gizmo::handles();
     bsn! {
         Node {
             flex_grow: 1.0,
@@ -31,7 +29,7 @@ pub fn viewport_content(index: u8, active: bool) -> impl Scene {
             flex_direction: FlexDirection::Column,
         }
         Children [
-            @viewport_toolbar(active)
+            @viewport_toolbar()
             --
             // The 3D view; the axis gizmo sits in its top-right corner.
             Node {
@@ -41,28 +39,17 @@ pub fn viewport_content(index: u8, active: bool) -> impl Scene {
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::End,
                 padding: UiRect::axes(px(12), px(11)),
+                overflow: Overflow::clip(),
             }
             ViewportSlot(index)
             on(super::drop_scene_asset)
             on(crate::scene_selection::pick_scene)
-            Children [ @axis_gizmo() ]
+            Children [ @axis_gizmo() -- {handles} ]
         ]
     }
 }
 
-fn viewport_toolbar(active: bool) -> impl Scene {
-    // The main view shows its snapping toggle switched on.
-    let (snap_bg, snap_border, snap_border_width) = if active {
-        (colors::TOGGLE_ACTIVE_BG, Color::NONE, 0.0)
-    } else {
-        (colors::ITEM_BG, colors::ITEM_BORDER, 1.0)
-    };
-    let (value_bg, value_border) = if active {
-        (Color::NONE, colors::DIVIDER)
-    } else {
-        (colors::ITEM_BG, colors::ITEM_BORDER)
-    };
-
+fn viewport_toolbar() -> impl Scene {
     bsn! {
         Node {
             height: px(30),
@@ -79,47 +66,21 @@ fn viewport_toolbar(active: bool) -> impl Scene {
         Children [
             Node { height: percent(100), column_gap: px(7), align_items: AlignItems::Center }
             Children [
-                // Select tool (active: the image includes its highlighted background).
-                Node { width: px(18), height: px(19), margin: UiRect::top(px(1)) }
-                SvgIcon { svg: icons::SELECT_TOOL_ACTIVE, mask: false, trim: false }
+                @tool_button(Tool::Select, icon_sq(icons::SELECT_TOOL, 18.0, ink::E6))
                 --
                 @vertical_divider()
                 --
-                @icon_sq(icons::MOVE_3D, 18.0, ink::AFAF)
+                @tool_button(Tool::Move, icon_sq(icons::MOVE_3D, 18.0, ink::AFAF))
                 --
-                @icon_sq(icons::ROTATE_3D, 18.0, ink::AFAF)
+                @tool_button(Tool::Rotate, icon_sq(icons::ROTATE_3D, 18.0, ink::AFAF))
                 --
-                Node { width: px(18), height: px(18), align_items: AlignItems::Center, justify_content: JustifyContent::Center }
-                Children [ @icon(icons::SCALE_3D, 15.0, 14.5, ink::AFAF) ]
+                @tool_button(Tool::Scale, icon(icons::SCALE_3D, 15.0, 14.5, ink::AFAF))
                 --
                 @vertical_divider()
                 --
-                // Snapping toggle.
-                Node {
-                    height: px(18),
-                    padding: UiRect::horizontal(px(2)),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    border: UiRect::all(px(snap_border_width)),
-                    border_radius: BorderRadius::all(px(3)),
-                }
-                BackgroundColor(snap_bg)
-                BorderColor { top: snap_border, bottom: snap_border, left: snap_border, right: snap_border }
-                Children [ @icon_sq(icons::MAGNET, 14.0, ink::E6) ]
+                @transform_gizmo::snap_button()
                 --
-                // Snapping step.
-                Node {
-                    width: px(40),
-                    height: px(18),
-                    padding: UiRect::horizontal(px(6)),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    border: UiRect::all(px(1)),
-                    border_radius: BorderRadius::all(px(2.5)),
-                }
-                BackgroundColor(value_bg)
-                BorderColor { top: value_border, bottom: value_border, left: value_border, right: value_border }
-                Children [ @label("5.00", ink::B9B9) ]
+                @transform_gizmo::snap_step()
             ]
         ]
     }

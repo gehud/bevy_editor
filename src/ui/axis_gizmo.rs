@@ -62,6 +62,7 @@ pub fn axis_gizmo() -> impl Scene {
             flex_shrink: 0.0,
         }
         AxisGizmo
+        ZIndex(2)
         Children [ {parts} ]
     }
 }

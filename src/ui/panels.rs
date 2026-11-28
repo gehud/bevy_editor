@@ -41,7 +41,7 @@ impl PanelKind {
     pub fn content(self) -> Box<dyn Scene> {
         match self {
             PanelKind::SceneTree => Box::new(hierarchy::scene_tree_content()),
-            PanelKind::Viewport(index) => Box::new(viewport::viewport_content(index, index == 0)),
+            PanelKind::Viewport(index) => Box::new(viewport::viewport_content(index)),
             PanelKind::Assets => Box::new(asset_browser::asset_browser_content()),
             PanelKind::Components => Box::new(inspector::components_content()),
             PanelKind::Import | PanelKind::Console | PanelKind::Resources | PanelKind::Systems => {

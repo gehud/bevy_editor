@@ -42,4 +42,4 @@ pub const X: &str = "icons/x.svg";
 /// The Bevy birds, in their own colors.
 pub const BEVY_LOGO: &str = "icons/bevy-logo.svg";
 /// Select tool in its active state; full color (background and shadow included).
-pub const SELECT_TOOL_ACTIVE: &str = "icons/select-tool-active.svg";
+pub const SELECT_TOOL: &str = "icons/select-tool.svg";

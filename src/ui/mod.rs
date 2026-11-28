@@ -23,6 +23,7 @@ mod panels;
 mod status_bar;
 mod style;
 mod title_bar;
+mod transform_gizmo;
 mod viewport;
 mod widgets;
 mod window_frame;
@@ -106,6 +107,7 @@ pub struct EditorUiPlugin;
 
 impl Plugin for EditorUiPlugin {
     fn build(&self, app: &mut App) {
+        transform_gizmo::install(app);
         let panels = panels::Panels::default();
         let layout = panels::default_layout(&panels);
         app.add_plugins((FeathersPlugins, bevy_ui_svg::SvgPlugin, dock::DockPlugin))
