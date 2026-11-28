@@ -530,7 +530,7 @@ fn scene_entities(world: &mut World) -> EntityHashSet {
         .collect()
 }
 
-fn remove_entities(world: &mut World, entities: &EntityHashSet) {
+pub(crate) fn remove_entities(world: &mut World, entities: &EntityHashSet) {
     // A scene parent may have an editor-owned child; detach it before recursive despawn.
     let retained: Vec<_> = entities
         .iter()
@@ -767,6 +767,7 @@ mod tests {
         .init_resource::<Selection>()
         .insert_resource(ProjectRoot(project.path().into()));
         let world = app.world_mut();
+        world.register_disabling_component::<DeletedScene>();
         let write = |filename: &str, dependencies: &[&str]| {
             let mut scene = DynamicWorld::default();
             for (i, path) in dependencies.iter().enumerate() {
@@ -794,6 +795,11 @@ mod tests {
         let position = Vec3::new(1., 2., 3.);
         asset.instantiate(world, Some(parent), position).unwrap();
         let instance = world.resource::<Selection>().primary().unwrap();
+        crate::scene_edit::step_history(world, false);
+        assert!(world.get::<DeletedScene>(instance).is_some());
+        crate::scene_edit::step_history(world, true);
+        assert!(world.get::<DeletedScene>(instance).is_none());
+        assert!(world.get::<DynamicWorldRoot>(instance).is_some());
         assert_eq!(world.get::<ChildOf>(instance).unwrap().parent(), parent);
         assert_eq!(
             world.get::<Transform>(instance).unwrap().translation,

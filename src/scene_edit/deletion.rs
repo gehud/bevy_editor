@@ -127,19 +127,19 @@ impl Deletion {
             list.restore_order(world, delete);
         }
 
-        let mut selection = Selection::default();
-        let desired = if delete {
-            world.resource::<Selection>()
+        if delete {
+            let desired = world.resource::<Selection>().clone();
+            restore_selection(world, &desired);
         } else {
-            &self.selection
-        };
-        for &entity in desired.entities() {
-            if is_active(world, entity) {
-                selection.add(entity);
-            }
+            restore_selection(world, &self.selection);
         }
-        *world.resource_mut::<Selection>() = selection;
         true
+    }
+
+    pub fn discard_parked(&self, world: &mut World) {
+        let mut entities = self.subtree(world);
+        entities.retain(|&entity| world.get::<DeletedScene>(entity) == Some(&self.marker));
+        crate::scene_file::remove_entities(world, &entities);
     }
 
     fn subtree(&self, world: &World) -> EntityHashSet {
@@ -154,6 +154,16 @@ impl Deletion {
         }
         subtree
     }
+}
+
+pub(super) fn restore_selection(world: &mut World, desired: &Selection) {
+    let mut selection = Selection::default();
+    for &entity in desired.entities() {
+        if is_active(world, entity) {
+            selection.add(entity);
+        }
+    }
+    *world.resource_mut::<Selection>() = selection;
 }
 
 /// Asset reloads can add generated children to a deleted instance before it is undone.

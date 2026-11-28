@@ -13,7 +13,7 @@ use hierarchy::HierarchyMove;
 pub(crate) use hierarchy::{HierarchyDrop, RootOrder};
 
 use crate::{
-    editing::EditorOnly,
+    editing::{EditorOnly, Selection},
     scene_file::{InactiveScene, SceneDocuments},
 };
 
@@ -75,6 +75,10 @@ enum HistoryEntry {
     Hierarchy(HierarchyMove),
     Field(field::FieldChange),
     Deletion(Deletion),
+    Creation {
+        edit: Deletion,
+        previous_selection: Selection,
+    },
 }
 
 pub(crate) struct SceneHistory {
@@ -101,14 +105,44 @@ impl SceneHistory {
     pub fn is_dirty(&self) -> bool {
         self.saved != Some(self.cursor)
     }
-
-    pub fn mark_untracked_edit(&mut self) {
-        self.entries.truncate(self.cursor);
-        self.saved = None;
-    }
 }
 
 impl SceneEdit {
+    pub fn spawn(
+        world: &mut World,
+        parent: Option<Entity>,
+        bundle: impl Bundle,
+    ) -> Result<Entity, &'static str> {
+        if parent.is_some_and(|parent| !is_active(world, parent)) {
+            return Err("The parent is no longer in the active scene");
+        }
+        cancel_previews(world);
+        let previous_selection = world.resource::<Selection>().clone();
+        let mut entity = world.spawn(bundle);
+        if let Some(parent) = parent {
+            entity.insert(ChildOf(parent));
+        }
+        let id = entity.id();
+        world.resource_mut::<Selection>().select(id);
+        RootOrder::refresh(world);
+        let documents = world.resource::<SceneDocuments>();
+        let document = documents.tabs[documents.active].id;
+        let Some(edit) = Deletion::prepare(world, &[id], document) else {
+            world.entity_mut(id).despawn();
+            RootOrder::refresh(world);
+            *world.resource_mut::<Selection>() = previous_selection;
+            return Err("The new entity could not be added to scene history");
+        };
+        record(
+            world,
+            HistoryEntry::Creation {
+                edit,
+                previous_selection,
+            },
+        );
+        Ok(id)
+    }
+
     pub fn commit(self, world: &mut World) -> bool {
         let mut changes = match self {
             Self::Rename(entities, name) => entities
@@ -173,16 +207,22 @@ impl SceneEdit {
 }
 
 fn record(world: &mut World, entry: HistoryEntry) {
-    let history = world
-        .resource_mut::<SceneDocuments>()
-        .into_inner()
-        .active_history_mut();
-    if history.saved.is_some_and(|saved| saved > history.cursor) {
-        history.saved = None;
+    let discarded = {
+        let mut documents = world.resource_mut::<SceneDocuments>();
+        let history = documents.active_history_mut();
+        if history.saved.is_some_and(|saved| saved > history.cursor) {
+            history.saved = None;
+        }
+        let discarded = history.entries.split_off(history.cursor);
+        history.entries.push(entry);
+        history.cursor += 1;
+        discarded
+    };
+    for entry in discarded {
+        if let HistoryEntry::Creation { edit, .. } = entry {
+            edit.discard_parked(world);
+        }
     }
-    history.entries.truncate(history.cursor);
-    history.entries.push(entry);
-    history.cursor += 1;
 }
 
 /// One in-progress transform in the active document. Only the last preview is applied to
@@ -274,6 +314,17 @@ pub(crate) fn step_history(world: &mut World, redo: bool) {
                 RootOrder::refresh(world);
                 edit.apply(world, redo)
             }
+            HistoryEntry::Creation {
+                edit,
+                previous_selection,
+            } => {
+                RootOrder::refresh(world);
+                let applied = edit.apply(world, !redo);
+                if applied && !redo {
+                    deletion::restore_selection(world, previous_selection);
+                }
+                applied
+            }
         };
         if !applied {
             warn!("Cannot replay a scene edit because its targets have changed");
@@ -364,6 +415,38 @@ mod tests {
                 .history
                 .is_dirty()
         );
+    }
+
+    #[test]
+    fn creation_replays_and_discards_an_abandoned_parked_entity() {
+        let mut world = World::new();
+        world.register_disabling_component::<DeletedScene>();
+        world.init_resource::<SceneDocuments>();
+        world.init_resource::<RootOrder>();
+        world.init_resource::<Selection>();
+        let parent = world.spawn((Transform::IDENTITY, Name::new("Parent"))).id();
+        world.resource_mut::<Selection>().select(parent);
+
+        let created = SceneEdit::spawn(&mut world, Some(parent), Transform::IDENTITY).unwrap();
+        assert_eq!(world.resource::<Selection>().primary(), Some(created));
+        step_history(&mut world, false);
+        assert!(world.get::<DeletedScene>(created).is_some());
+        assert!(world.get::<Children>(parent).is_none());
+        assert_eq!(world.resource::<Selection>().primary(), Some(parent));
+        assert!(
+            !world.resource::<SceneDocuments>().tabs[0]
+                .history
+                .is_dirty()
+        );
+
+        step_history(&mut world, true);
+        assert_eq!(world.get::<ChildOf>(created).unwrap().parent(), parent);
+        assert_eq!(world.resource::<Selection>().primary(), Some(created));
+        step_history(&mut world, false);
+        assert!(SceneEdit::Rename(vec![parent], "Renamed".into()).commit(&mut world));
+        assert!(world.get_entity(created).is_err());
+        step_history(&mut world, true);
+        assert!(world.get::<Children>(parent).is_none());
     }
 
     #[test]

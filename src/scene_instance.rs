@@ -14,8 +14,8 @@ use bevy::{
 
 use crate::{
     ProjectRoot,
-    editing::Selection,
     project::PROJECT_ASSET_SOURCE,
+    scene_edit::SceneEdit,
     scene_file::{SceneDocuments, decode},
 };
 
@@ -58,27 +58,24 @@ impl SceneAsset {
             )?;
         }
         let server = world.resource::<AssetServer>().clone();
-        let mut entity = world.spawn((
-            Name::new(self.name().to_owned()),
-            Transform::from_translation(position),
-        ));
+        let name = Name::new(self.name().to_owned());
+        let transform = Transform::from_translation(position);
         match self {
             Self::Dynamic(path) => {
-                entity.insert(DynamicWorldRoot(server.load(path.clone())));
+                SceneEdit::spawn(
+                    world,
+                    parent,
+                    (name, transform, DynamicWorldRoot(server.load(path.clone()))),
+                )?;
             }
             Self::World(path) => {
-                entity.insert(WorldAssetRoot(server.load(path.clone())));
+                SceneEdit::spawn(
+                    world,
+                    parent,
+                    (name, transform, WorldAssetRoot(server.load(path.clone()))),
+                )?;
             }
         }
-        if let Some(parent) = parent {
-            entity.insert(ChildOf(parent));
-        }
-        let id = entity.id();
-        world.resource_mut::<Selection>().select(id);
-        world
-            .resource_mut::<SceneDocuments>()
-            .active_history_mut()
-            .mark_untracked_edit();
         Ok(())
     }
 }

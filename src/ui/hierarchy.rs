@@ -47,7 +47,6 @@ use super::{
 use crate::{
     editing::{SceneFilter, Selection},
     scene_edit::{HierarchyDrop, RootOrder, SceneEdit, step_history},
-    scene_file::SceneDocuments,
 };
 
 /// Indentation per hierarchy level, in pixels.
@@ -596,29 +595,26 @@ fn toggle_visibility(
 fn add_entity(
     click: On<PointerClick>,
     mut commands: Commands,
-    mut selection: ResMut<Selection>,
+    selection: Res<Selection>,
     scene: Query<(), SceneFilter>,
 ) {
     if click.button != PointerButton::Primary {
         return;
     }
-    let mut entity = commands.spawn((
-        Name::new("Entity"),
-        Transform::default(),
-        Visibility::default(),
-    ));
-    if let Some(parent) = selection.primary().filter(|parent| scene.contains(*parent)) {
-        entity.insert(ChildOf(parent));
-    }
-    selection.select(entity.id());
-    commands.queue(mark_untracked_edit);
-}
-
-fn mark_untracked_edit(world: &mut World) {
-    world
-        .resource_mut::<SceneDocuments>()
-        .active_history_mut()
-        .mark_untracked_edit();
+    let parent = selection.primary().filter(|parent| scene.contains(*parent));
+    commands.queue(move |world: &mut World| {
+        if let Err(err) = SceneEdit::spawn(
+            world,
+            parent,
+            (
+                Name::new("Entity"),
+                Transform::default(),
+                Visibility::default(),
+            ),
+        ) {
+            warn!("{err}");
+        }
+    });
 }
 
 /// The entities of `entities` that have no ancestor in `entities`.
