@@ -5,7 +5,6 @@
 
 pub const BOX: &str = "icons/box.svg";
 pub const BOX_LARGE: &str = "icons/box-large.svg";
-pub const CALENDAR_SEARCH: &str = "icons/calendar-search.svg";
 pub const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
 pub const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
 pub const CIRCLE_FILLED: &str = "icons/circle-filled.svg";

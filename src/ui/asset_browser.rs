@@ -11,7 +11,7 @@ use std::{
 use bevy::{
     asset::AssetPath,
     input_focus::tab_navigation::TabIndex,
-    picking::events::PointerState,
+    picking::events::{PointerClick, PointerState},
     prelude::*,
     text::EditableText,
     ui_widgets::{Activate, Button, ScrollArea},
@@ -25,7 +25,10 @@ use super::{
     style::{HoverBackground, colors, icon_sq, ink, label},
     widgets::search_field,
 };
-use crate::scene_instance::SceneAsset;
+use crate::{
+    scene_file::open_tab,
+    scene_instance::{SceneAsset, scene_asset_file},
+};
 
 pub(super) struct AssetBrowserPlugin;
 
@@ -672,7 +675,7 @@ fn entry_button(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
             if entry.name.ends_with(".scn.ron") || entry.name.ends_with(".scn") =>
         {
             let asset = SceneAsset::Dynamic(path.clone());
-            Some(Box::new(bsn! { asset }))
+            Some(Box::new(bsn! { asset on(open_scene_asset) }))
         }
         EntryKind::File(path) if expandable => {
             let action = ToggleFile(path.clone());
@@ -684,6 +687,20 @@ fn entry_button(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
             }))
         }
         EntryKind::File(_) => None,
+    }
+}
+
+fn open_scene_asset(event: On<PointerClick>, assets: Query<&SceneAsset>, mut commands: Commands) {
+    if event.button == PointerButton::Primary
+        && event.count == 2
+        && let Ok(SceneAsset::Dynamic(path)) = assets.get(event.entity)
+    {
+        let path = path.clone();
+        commands.queue(move |world: &mut World| {
+            if let Some(file) = scene_asset_file(world, &path) {
+                open_tab(world, &file);
+            }
+        });
     }
 }
 

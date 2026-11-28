@@ -137,7 +137,7 @@ impl Plugin for EditorUiPlugin {
                 Update,
                 (
                     style::update_hover_backgrounds,
-                    title_bar::update_document_title,
+                    title_bar::update_scene_tabs,
                     status_bar::update_project_label,
                     (
                         hierarchy::scene_tree_shortcuts,

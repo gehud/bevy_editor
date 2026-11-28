@@ -11,7 +11,9 @@ use bevy::{
         controls::{FeathersMenu, FeathersMenuButton, FeathersMenuItem, FeathersMenuPopup},
         display::caption,
     },
-    picking::events::{PointerClick, PointerPress},
+    input::mouse::MouseScrollPixelsPerLine,
+    input_focus::tab_navigation::TabIndex,
+    picking::events::{PointerClick, PointerPress, PointerScroll},
     prelude::*,
     ui_widgets::{Activate, Button},
     window::WindowPosition,
@@ -19,7 +21,7 @@ use bevy::{
 
 use bevy_ui_svg::SvgIcon;
 
-use crate::scene_file::{FileAction, SceneDocument};
+use crate::scene_file::{FileAction, SceneDocuments, close_tab, select_tab};
 use crate::ui::icons;
 
 use super::{
@@ -52,7 +54,7 @@ pub fn title_bar() -> impl Scene {
         on(start_window_drag)
         Children [
             // Left: logo, menus, document tabs.
-            Node { column_gap: px(15), align_items: AlignItems::Center }
+            Node { column_gap: px(15), align_items: AlignItems::Center, min_width: px(0), flex_grow: 1.0 }
             DragsWindow
             Children [
                 @logo()
@@ -63,7 +65,7 @@ pub fn title_bar() -> impl Scene {
             ]
             --
             // Right: view selector, play controls, caption buttons.
-            Node { column_gap: px(10), align_items: AlignItems::Center }
+            Node { column_gap: px(10), align_items: AlignItems::Center, flex_shrink: 0.0 }
             DragsWindow
             Children [
                 Node { column_gap: px(5), align_items: AlignItems::Center }
@@ -81,7 +83,7 @@ pub fn title_bar() -> impl Scene {
 
 fn logo() -> impl Scene {
     bsn! {
-        Node { column_gap: px(6), align_items: AlignItems::Center, padding: UiRect::left(px(12)) }
+        Node { column_gap: px(6), align_items: AlignItems::Center, flex_shrink: 0.0, padding: UiRect::left(px(12)) }
         DragsWindow
         Children [
             // The logo artwork sits inside a 19.43 x 20 frame with a small inset.
@@ -109,7 +111,7 @@ fn menus() -> impl Scene {
         .map(|title| bsn! { @menu_title(title) })
         .collect::<Vec<_>>();
     bsn! {
-        Node { column_gap: px(16), align_items: AlignItems::Center }
+        Node { column_gap: px(16), align_items: AlignItems::Center, flex_shrink: 0.0 }
         Children [ @file_menu() -- {items} ]
     }
 }
@@ -147,25 +149,6 @@ fn file_action(event: On<Activate>, actions: Query<&FileAction>, mut commands: C
     }
 }
 
-#[derive(Component, Default, Clone)]
-pub(super) struct DocumentTitle;
-
-pub(super) fn update_document_title(
-    document: Res<SceneDocument>,
-    mut titles: Query<&mut Text, With<DocumentTitle>>,
-) {
-    if document.is_changed() {
-        let title = document
-            .0
-            .as_deref()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy());
-        for mut text in &mut titles {
-            text.0 = title.as_deref().unwrap_or("Untitled").to_owned();
-        }
-    }
-}
-
 fn menu_title(title: &'static str) -> impl Scene {
     bsn! {
         @text(title, 13.0, Weight::Regular, ink::ECEC)
@@ -173,62 +156,167 @@ fn menu_title(title: &'static str) -> impl Scene {
     }
 }
 
+#[derive(Component, Default, Clone)]
+pub(super) struct SceneTabs;
+
+#[derive(Component, Clone, Copy)]
+struct SceneTab(u64);
+
+const TAB_WIDTH: f32 = 165.0;
+const TAB_GAP: f32 = 4.0;
+
 fn document_tabs() -> impl Scene {
+    let new_scene = FileAction::New;
     bsn! {
-        Node { height: px(26), column_gap: px(4), align_items: AlignItems::Center }
+        Node { height: px(26), min_width: px(0), column_gap: px(TAB_GAP), align_items: AlignItems::Center }
         Children [
-            // Inactive tab.
             Node {
-                width: px(175),
                 height: percent(100),
-                padding: UiRect::axes(px(7), px(4)),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::SpaceBetween,
-                border_radius: BorderRadius::all(px(4)),
+                min_width: px(0),
+                column_gap: px(TAB_GAP),
+                overflow: Overflow::scroll_x(),
             }
+            SceneTabs
+            ScrollPosition::default()
+            on(scroll_scene_tabs)
+            --
+            Button
+            TabIndex(0)
+            new_scene
+            Node { width: px(22), height: percent(100), flex_shrink: 0.0, align_items: AlignItems::Center, justify_content: JustifyContent::Center }
             HoverBackground { normal: Color::NONE, hover: colors::ITEM_BG }
             BackgroundColor(Color::NONE)
-            Children [
-                Node { column_gap: px(5), align_items: AlignItems::Center }
-                Children [
-                    @tab_marker(colors::TAB_MARKER_YELLOW)
-                    --
-                    @icon_sq(icons::CALENDAR_SEARCH, 12.0, ink::DIM)
-                    --
-                    @label("Schedule Explorer", ink::DIM)
-                ]
-                --
-                Node { width: px(10), height: px(10), align_items: AlignItems::Center, justify_content: JustifyContent::Center }
-                Children [ @icon_sq(icons::X_SMALL, 5.833, ink::E6) ]
-            ]
-            --
-            // Active scene document.
-            Node {
-                width: px(165),
-                overflow: Overflow::clip(),
-                height: percent(100),
-                padding: UiRect::axes(px(7), px(4)),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::SpaceBetween,
-                border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(4)),
-            }
-            BackgroundColor(colors::ITEM_BG_ACTIVE)
-            BorderColor { top: colors::TAB_BORDER, bottom: colors::TAB_BORDER, left: colors::TAB_BORDER, right: colors::TAB_BORDER }
-            Children [
-                Node { column_gap: px(5), align_items: AlignItems::Center }
-                Children [
-                    @tab_marker(colors::ACCENT)
-                    --
-                    @icon_sq(icons::FILE_SMALL, 12.0, ink::E6)
-                    --
-                    @text("Untitled", 12.0, Weight::Medium, ink::DBDB)
-                    DocumentTitle
-                ]
-            ]
-            --
-            @icon_sq(icons::PLUS, 18.0, ink::E6)
+            on(file_action)
+            Children [ @icon_sq(icons::PLUS, 18.0, ink::E6) Pickable::IGNORE ]
         ]
+    }
+}
+
+pub(super) fn update_scene_tabs(
+    mut commands: Commands,
+    documents: Res<SceneDocuments>,
+    strip: Single<(Entity, &ComputedNode, &mut ScrollPosition), With<SceneTabs>>,
+    mut last_active: Local<Option<u64>>,
+) {
+    if !documents.is_changed() {
+        return;
+    }
+    let (strip, node, mut scroll) = strip.into_inner();
+    let active = documents.tabs[documents.active].id;
+    if last_active.replace(active) != Some(active) {
+        let width = node.size().x * node.inverse_scale_factor;
+        let start = documents.active as f32 * (TAB_WIDTH + TAB_GAP);
+        scroll.x = scroll
+            .x
+            .clamp((start + TAB_WIDTH - width).clamp(0.0, start), start);
+    }
+    let tabs = documents
+        .tabs
+        .iter()
+        .map(|tab| {
+            let title = tab
+                .path
+                .as_deref()
+                .and_then(std::path::Path::file_name)
+                .map_or_else(
+                    || "Untitled".to_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+            scene_tab(SceneTab(tab.id), title, tab.id == active)
+        })
+        .collect::<Vec<_>>();
+    commands
+        .entity(strip)
+        .despawn_children()
+        .apply_scene(bsn! { Children [ {tabs} ] });
+}
+
+fn scroll_scene_tabs(
+    mut event: On<PointerScroll>,
+    conversion: Res<MouseScrollPixelsPerLine>,
+    mut strips: Query<(&ComputedNode, &mut ScrollPosition), With<SceneTabs>>,
+) {
+    let Ok((node, mut scroll)) = strips.get_mut(event.entity) else {
+        return;
+    };
+    let max = (node.content_size().x - node.size().x).max(0.0) * node.inverse_scale_factor;
+    let delta = event.to_pixels(&conversion);
+    let delta = if delta.x != 0.0 { delta.x } else { delta.y };
+    scroll.x = (scroll.x.min(max) - delta).clamp(0.0, max);
+    event.propagate(false);
+}
+
+fn scene_tab(tab: SceneTab, title: String, active: bool) -> impl Scene {
+    let background = if active {
+        colors::ITEM_BG_ACTIVE
+    } else {
+        Color::NONE
+    };
+    let border = if active {
+        colors::TAB_BORDER
+    } else {
+        Color::NONE
+    };
+    let foreground = if active { ink::DBDB } else { ink::DIM };
+    let marker = if active { colors::ACCENT } else { Color::NONE };
+    let hover = if active { background } else { colors::ITEM_BG };
+    bsn! {
+        Node {
+            width: px(TAB_WIDTH),
+            height: percent(100),
+            flex_shrink: 0.0,
+            align_items: AlignItems::Center,
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::all(px(4)),
+        }
+        BackgroundColor(background)
+        BorderColor::all(border)
+        HoverBackground { normal: background, hover: hover }
+        Children [
+            Button
+            TabIndex(0)
+            tab
+            Node {
+                flex_grow: 1.0,
+                min_width: px(0),
+                height: percent(100),
+                column_gap: px(5),
+                padding: UiRect::left(px(6)),
+                align_items: AlignItems::Center,
+                overflow: Overflow::clip(),
+            }
+            on(activate_scene_tab)
+            Children [
+                @tab_marker(marker) Node { flex_shrink: 0.0 } Pickable::IGNORE
+                --
+                @icon_sq(icons::FILE_SMALL, 12.0, foreground) Node { flex_shrink: 0.0 } Pickable::IGNORE
+                --
+                @text(title, 12.0, Weight::Medium, foreground)
+                TextLayout { linebreak: LineBreak::NoWrap }
+                Pickable::IGNORE
+            ]
+            --
+            Button
+            TabIndex(0)
+            tab
+            Node { width: px(20), height: px(20), flex_shrink: 0.0, align_items: AlignItems::Center, justify_content: JustifyContent::Center }
+            HoverBackground { normal: Color::NONE, hover: colors::TOGGLE_ACTIVE_BG }
+            BackgroundColor(Color::NONE)
+            on(close_scene_tab)
+            Children [ @icon_sq(icons::X_SMALL, 7.0, ink::E6) Pickable::IGNORE ]
+        ]
+    }
+}
+
+fn activate_scene_tab(event: On<Activate>, tabs: Query<&SceneTab>, mut commands: Commands) {
+    if let Ok(&SceneTab(id)) = tabs.get(event.entity) {
+        commands.queue(move |world: &mut World| select_tab(world, id));
+    }
+}
+
+fn close_scene_tab(event: On<Activate>, tabs: Query<&SceneTab>, mut commands: Commands) {
+    if let Ok(&SceneTab(id)) = tabs.get(event.entity) {
+        commands.queue(move |world: &mut World| close_tab(world, id));
     }
 }
 

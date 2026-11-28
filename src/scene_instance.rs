@@ -16,7 +16,7 @@ use crate::{
     ProjectRoot,
     editing::Selection,
     project::PROJECT_ASSET_SOURCE,
-    scene_file::{SceneDocument, decode},
+    scene_file::{SceneDocuments, decode},
 };
 
 type Error = Box<dyn std::error::Error>;
@@ -53,7 +53,7 @@ impl SceneAsset {
         if let Self::Dynamic(path) = self {
             validate_links(
                 world,
-                world.resource::<SceneDocument>().0.as_deref(),
+                world.resource::<SceneDocuments>().current_path(),
                 vec![path.clone()],
             )?;
         }
@@ -157,7 +157,7 @@ fn file_key(path: &Path) -> SceneKey {
     SceneKey::File(path.canonicalize().unwrap_or_else(|_| path.to_owned()))
 }
 
-fn key(world: &World, path: &AssetPath<'static>) -> SceneKey {
+pub(crate) fn scene_asset_file(world: &World, path: &AssetPath<'_>) -> Option<PathBuf> {
     let root = match path.source().as_str() {
         Some(PROJECT_ASSET_SOURCE) => world
             .get_resource::<ProjectRoot>()
@@ -165,10 +165,12 @@ fn key(world: &World, path: &AssetPath<'static>) -> SceneKey {
         None => Some(FileAssetReader::get_base_path().join("assets")),
         _ => None,
     };
-    root.map_or_else(
-        || SceneKey::Asset(path.clone()),
-        |root| file_key(&root.join(path.path())),
-    )
+    root.map(|root| root.join(path.path()))
+}
+
+fn key(world: &World, path: &AssetPath<'static>) -> SceneKey {
+    scene_asset_file(world, path)
+        .map_or_else(|| SceneKey::Asset(path.clone()), |file| file_key(&file))
 }
 
 /// Visit each file once. Only a link back into the current branch (or to the

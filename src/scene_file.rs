@@ -1,4 +1,4 @@
-//! File operations for the single scene being edited.
+//! File operations and state for open scene tabs.
 
 use std::{
     collections::HashMap,
@@ -20,8 +20,13 @@ use bevy::{
         relationship::RelationshipTarget,
     },
     light::Cascades,
+    pbr::{
+        DirectionalLightViewEntities, ExtractedDirectionalLight, ExtractedPointLight,
+        ExtractedRectLight, PointAndSpotLightViewEntities, extract_lights,
+    },
     prelude::*,
     reflect::serde::TypedReflectSerializer,
+    render::{Extract, ExtractSchedule, RenderApp, sync_world::RenderEntity},
     world_serialization::{WorldInstance, serde::WorldDeserializer},
 };
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
@@ -29,7 +34,7 @@ use serde::de::DeserializeSeed;
 
 use crate::{
     ProjectRoot,
-    editing::{SceneFilter, Selection},
+    editing::{EditorOnly, SceneFilter, Selection},
     ui::SceneTreeState,
 };
 
@@ -37,17 +42,252 @@ pub struct SceneFilePlugin;
 
 impl Plugin for SceneFilePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SceneDocument>();
-        app.add_systems(
+        app.world_mut()
+            .register_disabling_component::<InactiveScene>();
+        app.init_resource::<SceneDocuments>().add_systems(
             SpawnScene,
-            crate::scene_instance::stop_recursive_instances
-                .before(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
+            (
+                crate::scene_instance::stop_recursive_instances
+                    .before(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
+                suspend_instance_children.after(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
+            ),
         );
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.add_systems(
+                ExtractSchedule,
+                remove_inactive_lights.after(extract_lights),
+            );
+        }
     }
 }
 
-#[derive(Resource, Default)]
-pub(crate) struct SceneDocument(pub Option<PathBuf>);
+#[derive(Component)]
+struct InactiveScene(u64);
+
+type NewlyInactive = (Added<InactiveScene>, Allow<Disabled>);
+
+// Bevy skips disabled entities during extraction. Clear the cached lights and their
+// shadow views before PBR tries to use shadow visibility data that has been discarded.
+fn remove_inactive_lights(
+    mut commands: Commands,
+    inactive: Extract<Query<&RenderEntity, NewlyInactive>>,
+) {
+    for &render_entity in &inactive {
+        commands.entity(*render_entity).try_remove::<(
+            ExtractedDirectionalLight,
+            DirectionalLightViewEntities,
+            ExtractedPointLight,
+            PointAndSpotLightViewEntities,
+            ExtractedRectLight,
+        )>();
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SceneDocument {
+    pub id: u64,
+    pub path: Option<PathBuf>,
+    selection: Selection,
+    root_order: Vec<Entity>,
+}
+
+#[derive(Resource)]
+pub(crate) struct SceneDocuments {
+    pub tabs: Vec<SceneDocument>,
+    pub active: usize,
+    next_id: u64,
+}
+
+impl Default for SceneDocuments {
+    fn default() -> Self {
+        Self {
+            tabs: vec![SceneDocument::default()],
+            active: 0,
+            next_id: 1,
+        }
+    }
+}
+
+impl SceneDocuments {
+    pub fn current_path(&self) -> Option<&Path> {
+        self.tabs[self.active].path.as_deref()
+    }
+}
+
+fn suspend_active(world: &mut World, entities: &EntityHashSet) {
+    let selection = std::mem::take(&mut *world.resource_mut::<Selection>());
+    let root_order = std::mem::take(&mut world.resource_mut::<SceneTreeState>().root_order);
+    let mut documents = world.resource_mut::<SceneDocuments>();
+    let active = documents.active;
+    let tab = &mut documents.tabs[active];
+    tab.selection = selection;
+    tab.root_order = root_order;
+    let id = tab.id;
+    for &entity in entities {
+        world.entity_mut(entity).insert(InactiveScene(id));
+    }
+    suspend_instance_children(world);
+}
+
+// A linked scene can finish loading or reload after its tab was suspended.
+fn suspend_instance_children(world: &mut World) {
+    let mut roots = world.query_filtered::<(&InactiveScene, &Children), Allow<Disabled>>();
+    let mut pending: Vec<_> = roots
+        .iter(world)
+        .flat_map(|(scene, children)| children.iter().map(|child| (child, scene.0)))
+        .collect();
+    while let Some((entity, id)) = pending.pop() {
+        if world.get::<InactiveScene>(entity).is_some() || world.get::<EditorOnly>(entity).is_some()
+        {
+            continue;
+        }
+        if let Some(children) = world.get::<Children>(entity) {
+            pending.extend(children.iter().map(|child| (child, id)));
+        }
+        world.entity_mut(entity).insert(InactiveScene(id));
+    }
+}
+
+fn suspended_entities(world: &mut World, id: u64) -> EntityHashSet {
+    world
+        .query_filtered::<(Entity, &InactiveScene), Allow<Disabled>>()
+        .iter(world)
+        .filter_map(|(entity, scene)| (scene.0 == id).then_some(entity))
+        .collect()
+}
+
+fn resume(world: &mut World, index: usize) {
+    let (id, selection, root_order) = {
+        let mut documents = world.resource_mut::<SceneDocuments>();
+        documents.active = index;
+        let tab = &mut documents.tabs[index];
+        (
+            tab.id,
+            std::mem::take(&mut tab.selection),
+            std::mem::take(&mut tab.root_order),
+        )
+    };
+    for entity in suspended_entities(world, id) {
+        let mut entity = world.entity_mut(entity);
+        entity.remove::<InactiveScene>();
+        // Change-driven systems may have skipped entities loaded into an inactive tab.
+        if let Some(mut transform) = entity.get_mut::<Transform>() {
+            transform.set_changed();
+        }
+        if let Some(mut visibility) = entity.get_mut::<Visibility>() {
+            visibility.set_changed();
+        }
+        if let Some(mut visibility) = entity.get_mut::<ViewVisibility>() {
+            visibility.set_changed();
+        }
+        // The spawner can miss a newly added root while its tab is inactive.
+        if !entity.contains::<WorldInstance>() {
+            if let Some(mut root) = entity.get_mut::<DynamicWorldRoot>() {
+                root.set_changed();
+            }
+            if let Some(mut root) = entity.get_mut::<WorldAssetRoot>() {
+                root.set_changed();
+            }
+        }
+    }
+    *world.resource_mut::<Selection>() = selection;
+    world.resource_mut::<SceneTreeState>().root_order = root_order;
+}
+
+pub(crate) fn select_tab(world: &mut World, id: u64) {
+    let documents = world.resource::<SceneDocuments>();
+    if let Some(index) = documents.tabs.iter().position(|tab| tab.id == id)
+        && index != documents.active
+    {
+        let entities = scene_entities(world);
+        suspend_active(world, &entities);
+        resume(world, index);
+    }
+}
+
+pub(crate) fn close_tab(world: &mut World, id: u64) {
+    let documents = world.resource::<SceneDocuments>();
+    let Some(index) = documents.tabs.iter().position(|tab| tab.id == id) else {
+        return;
+    };
+    let active = index == documents.active;
+    let has_path = documents.tabs[index].path.is_some();
+    let entities = if active {
+        scene_entities(world)
+    } else {
+        suspended_entities(world, id)
+    };
+    if (has_path || !entities.is_empty())
+        && MessageDialog::new()
+            .set_title("Close scene?")
+            .set_description("Any unsaved changes to this scene will be lost.")
+            .set_buttons(MessageButtons::OkCancel)
+            .show()
+            != MessageDialogResult::Ok
+    {
+        return;
+    }
+    if active {
+        suspend_active(world, &entities);
+    }
+    let entities = suspended_entities(world, id);
+    remove_entities(world, &entities);
+    let mut documents = world.resource_mut::<SceneDocuments>();
+    documents.tabs.remove(index);
+    if documents.tabs.is_empty() {
+        add_tab(world, None);
+        return;
+    } else if !active {
+        documents.active -= usize::from(index < documents.active);
+        return;
+    }
+    let next = index.min(documents.tabs.len() - 1);
+    resume(world, next);
+}
+
+fn add_tab(world: &mut World, path: Option<PathBuf>) {
+    let mut documents = world.resource_mut::<SceneDocuments>();
+    let id = documents.next_id;
+    documents.next_id += 1;
+    documents.active = documents.tabs.len();
+    documents.tabs.push(SceneDocument {
+        id,
+        path,
+        ..default()
+    });
+}
+
+pub(crate) fn open_tab(world: &mut World, path: &Path) {
+    if let Err(err) = try_open_tab(world, path) {
+        show_file_error(err.as_ref());
+    }
+}
+
+fn try_open_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let path = path.canonicalize()?;
+    if let Some(id) = world
+        .resource::<SceneDocuments>()
+        .tabs
+        .iter()
+        .find_map(|tab| (tab.path.as_ref() == Some(&path)).then_some(tab.id))
+    {
+        select_tab(world, id);
+        return Ok(());
+    }
+    let entities = scene_entities(world);
+    open(world, &path)?;
+    suspend_active(world, &entities);
+    add_tab(world, Some(path));
+    Ok(())
+}
+
+fn show_file_error(err: &dyn std::error::Error) {
+    MessageDialog::new()
+        .set_level(MessageLevel::Error)
+        .set_title("Scene file error")
+        .set_description(err.to_string())
+        .show();
+}
 
 #[derive(Component, Copy, Clone)]
 pub(crate) enum FileAction {
@@ -60,16 +300,22 @@ pub(crate) enum FileAction {
 impl FileAction {
     pub fn run(self, world: &mut World) {
         if let Err(err) = self.apply(world) {
-            MessageDialog::new()
-                .set_level(MessageLevel::Error)
-                .set_title("Scene file error")
-                .set_description(err.to_string())
-                .show();
+            show_file_error(err.as_ref());
         }
     }
 
     fn apply(self, world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
-        let current = world.resource::<SceneDocument>().0.clone();
+        if matches!(self, Self::New) {
+            let entities = scene_entities(world);
+            suspend_active(world, &entities);
+            add_tab(world, None);
+            return Ok(());
+        }
+
+        let current = world
+            .resource::<SceneDocuments>()
+            .current_path()
+            .map(Path::to_path_buf);
         let mut dialog = FileDialog::new().add_filter("Bevy scene", &["scn.ron", "ron"]);
         if let Some(dir) = current
             .as_deref()
@@ -79,33 +325,12 @@ impl FileAction {
         {
             dialog = dialog.set_directory(dir);
         }
-        let entities = scene_entities(world);
-        let next = match self {
-            Self::New | Self::Open => {
-                let path = if matches!(self, Self::Open) {
-                    let Some(path) = dialog.pick_file() else {
-                        return Ok(());
-                    };
-                    Some(path)
-                } else {
-                    None
-                };
-                if (current.is_some() || !entities.is_empty())
-                    && MessageDialog::new()
-                        .set_title("Replace current scene?")
-                        .set_description("Any unsaved changes to the current scene will be lost.")
-                        .set_buttons(MessageButtons::OkCancel)
-                        .show()
-                        != MessageDialogResult::Ok
-                {
-                    return Ok(());
+        match self {
+            Self::New => unreachable!(),
+            Self::Open => {
+                if let Some(path) = dialog.pick_file() {
+                    try_open_tab(world, &path)?;
                 }
-                if let Some(path) = &path {
-                    open(world, path)?;
-                }
-                remove_entities(world, &entities);
-                world.resource_mut::<Selection>().clear();
-                path
             }
             Self::Save | Self::SaveAs => {
                 let target = if matches!(self, Self::Save) {
@@ -123,16 +348,26 @@ impl FileAction {
                 }) else {
                     return Ok(());
                 };
+                let documents = world.resource::<SceneDocuments>();
+                if let Ok(existing) = path.canonicalize()
+                    && documents.tabs.iter().enumerate().any(|(index, tab)| {
+                        index != documents.active && tab.path.as_ref() == Some(&existing)
+                    })
+                {
+                    return Err("This scene is already open in another tab".into());
+                }
+                let entities = scene_entities(world);
                 let data = serialize(world, &entities, &path)?;
                 let mut temp =
                     tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
                 temp.write_all(data.as_bytes())?;
                 temp.as_file().sync_all()?;
                 temp.persist(&path)?;
-                Some(path)
+                let mut documents = world.resource_mut::<SceneDocuments>();
+                let active = documents.active;
+                documents.tabs[active].path = Some(path.canonicalize().unwrap_or(path));
             }
-        };
-        world.resource_mut::<SceneDocument>().0 = next;
+        }
         Ok(())
     }
 }
@@ -360,7 +595,7 @@ mod tests {
             AssetPlugin::default(),
             WorldSerializationPlugin,
         ))
-        .init_resource::<SceneDocument>()
+        .init_resource::<SceneDocuments>()
         .init_resource::<SceneTreeState>()
         .init_resource::<Selection>()
         .insert_resource(ProjectRoot(project.path().into()));
@@ -405,7 +640,7 @@ mod tests {
                 .to_string()
                 .contains("Recursive")
         );
-        world.resource_mut::<SceneDocument>().0 = Some(leaf.clone());
+        world.resource_mut::<SceneDocuments>().tabs[0].path = Some(leaf.clone());
         assert!(asset.instantiate(world, None, position).is_err());
         assert!(
             SceneAsset::Dynamic("project://leaf.scn.ron".into())
@@ -423,6 +658,58 @@ mod tests {
                 .contains("Recursive")
         );
         assert_eq!(scene_entities(world), entities);
+    }
+
+    #[test]
+    fn opening_and_switching_tabs_keeps_each_scenes_entities_and_selection() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), SceneFilePlugin))
+            .init_resource::<WorldInstanceSpawner>()
+            .init_resource::<SceneTreeState>()
+            .init_resource::<Selection>();
+        let world = app.world_mut();
+        let root = world
+            .spawn((Name::new("Original"), Transform::default()))
+            .id();
+        world.resource_mut::<Selection>().select(root);
+        world.resource_mut::<SceneTreeState>().root_order.push(root);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("scene.scn.ron");
+        let saved = serialize(world, &EntityHashSet::from_iter([root]), &path).unwrap();
+        fs::write(&path, &saved).unwrap();
+        try_open_tab(world, &path).unwrap();
+        let opened = *scene_entities(world).iter().next().unwrap();
+        assert_ne!(opened, root);
+        assert!(world.resource::<Selection>().entities().is_empty());
+        assert!(world.get_entity(root).is_ok());
+        let late_child = world
+            .spawn((Name::new("Late child"), Transform::default(), ChildOf(root)))
+            .id();
+        suspend_instance_children(world);
+        assert_eq!(scene_entities(world), EntityHashSet::from_iter([opened]));
+        world.entity_mut(opened).insert(Name::new("Opened"));
+        world.resource_mut::<Selection>().select(opened);
+        select_tab(world, 0);
+        assert_eq!(
+            scene_entities(world),
+            EntityHashSet::from_iter([root, late_child])
+        );
+        assert_eq!(world.resource::<Selection>().primary(), Some(root));
+        assert_eq!(world.resource::<SceneTreeState>().root_order, vec![root]);
+        assert_eq!(world.get::<Name>(root).unwrap().as_str(), "Original");
+
+        try_open_tab(world, &path).unwrap();
+        assert_eq!(world.resource::<SceneDocuments>().tabs.len(), 2);
+        assert_eq!(scene_entities(world), EntityHashSet::from_iter([opened]));
+        assert_eq!(world.resource::<Selection>().primary(), Some(opened));
+        assert_eq!(world.get::<Name>(opened).unwrap().as_str(), "Opened");
+
+        fs::write(&path, "incomplete scene").unwrap();
+        let invalid = folder.path().join("invalid.scn.ron");
+        fs::rename(path, &invalid).unwrap();
+        assert!(try_open_tab(world, &invalid).is_err());
+        assert_eq!(world.resource::<SceneDocuments>().tabs.len(), 2);
+        assert_eq!(scene_entities(world), EntityHashSet::from_iter([opened]));
     }
 
     #[test]

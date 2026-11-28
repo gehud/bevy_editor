@@ -37,8 +37,6 @@ pub mod colors {
     pub const TOGGLE_ACTIVE_BG: Color = hex(0x505050);
     /// Selection outline, active tab marker.
     pub const ACCENT: Color = palette::ACCENT; // #206EC9
-    /// Marker of the "Schedule Explorer" document tab.
-    pub const TAB_MARKER_YELLOW: Color = hex(0xFFCA39);
 
     /// Outer window border.
     pub const WINDOW_BORDER: Color = hex(0x404040);
