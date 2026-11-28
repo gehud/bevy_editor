@@ -18,6 +18,9 @@ impl Plugin for EditingPlugin {
 #[derive(Component, Clone, Copy, Default)]
 pub struct EditorOnly;
 
+/// Entities shown in the Scene Tree and managed by scene file operations.
+pub(crate) type SceneFilter = (With<Transform>, Without<EditorOnly>, Without<Node>);
+
 /// The entities selected in the editor, in the order they were selected.
 ///
 /// The last one is the *primary* selection: the one a single-entity view (such as the inspector)

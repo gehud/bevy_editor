@@ -82,7 +82,6 @@ pub mod ink {
     pub const DIM: Color = palette::LIGHT_GRAY_2; // #838385
     pub const F2F2: Color = hex(0xF2F2F2);
     pub const EBEB: Color = hex(0xEBEBEB);
-    pub const D9D9: Color = hex(0xD9D9D9);
     pub const TAB_CORNER: Color = hex(0x2A2A2A);
     pub const SHADOW: Color = hexa(0x000000, 128);
 }

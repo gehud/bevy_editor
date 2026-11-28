@@ -40,7 +40,8 @@ use bevy::{
 use style::colors;
 
 pub(crate) use asset_browser::register_asset_inspection_source;
-pub use viewport::{ViewportSlot, spawn_demo_scene};
+pub(crate) use hierarchy::SceneTreeState;
+pub use viewport::{ViewportSlot, register_demo_assets, spawn_demo_scene};
 
 /// Theme tokens the editor adds on top of the feathers dark theme.
 pub mod tokens {
@@ -82,6 +83,7 @@ impl Plugin for EditorUiPlugin {
                 Update,
                 (
                     style::update_hover_backgrounds,
+                    title_bar::update_document_title,
                     status_bar::update_project_label,
                     (
                         hierarchy::scene_tree_shortcuts,

@@ -6,7 +6,10 @@
 use std::path::Path;
 
 use bevy::{
-    asset::io::{AssetSourceBuilder, embedded::EmbeddedAssetRegistry},
+    asset::{
+        io::{AssetSourceBuilder, embedded::EmbeddedAssetRegistry},
+        uuid_handle,
+    },
     gltf::GltfAssetLabel,
     prelude::*,
 };
@@ -117,27 +120,69 @@ pub fn spawn_scene(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let mut material = |color: Color| {
-        materials.add(StandardMaterial {
-            base_color: color,
-            perceptual_roughness: 0.7,
-            ..default()
-        })
-    };
-    let metal = material(Color::srgb(0.35, 0.38, 0.42));
-    let red = material(Color::srgb(0.8, 0.25, 0.2));
-    let stone = materials.add(StandardMaterial {
-        base_color_texture: Some(asset_server.load("sample_project://textures/stone-checker.png")),
-        perceptual_roughness: 0.85,
-        ..default()
-    });
-    let blue = materials.add(StandardMaterial {
-        base_color_texture: Some(
-            asset_server.load("embedded://sample_project/textures/team-banner.png"),
-        ),
-        perceptual_roughness: 0.7,
-        ..default()
-    });
+    // These procedural assets are referenced by saved scenes, so give them stable handles.
+    let metal: Handle<StandardMaterial> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28001");
+    let red: Handle<StandardMaterial> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28002");
+    let stone: Handle<StandardMaterial> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28003");
+    let blue: Handle<StandardMaterial> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28004");
+    for (handle, color) in [
+        (&metal, Color::srgb(0.35, 0.38, 0.42)),
+        (&red, Color::srgb(0.8, 0.25, 0.2)),
+    ] {
+        materials
+            .insert(
+                handle.id(),
+                StandardMaterial {
+                    base_color: color,
+                    perceptual_roughness: 0.7,
+                    ..default()
+                },
+            )
+            .unwrap();
+    }
+    materials
+        .insert(
+            stone.id(),
+            StandardMaterial {
+                base_color_texture: Some(
+                    asset_server.load("sample_project://textures/stone-checker.png"),
+                ),
+                perceptual_roughness: 0.85,
+                ..default()
+            },
+        )
+        .unwrap();
+    materials
+        .insert(
+            blue.id(),
+            StandardMaterial {
+                base_color_texture: Some(
+                    asset_server.load("embedded://sample_project/textures/team-banner.png"),
+                ),
+                perceptual_roughness: 0.7,
+                ..default()
+            },
+        )
+        .unwrap();
+    let ground: Handle<Mesh> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28005");
+    let turret: Handle<Mesh> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28006");
+    let barrel: Handle<Mesh> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28007");
+    let capsule: Handle<Mesh> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28008");
+    meshes
+        .insert(
+            ground.id(),
+            Plane3d::default().mesh().size(12.0, 12.0).build(),
+        )
+        .unwrap();
+    meshes
+        .insert(turret.id(), Cylinder::new(0.6, 0.8).into())
+        .unwrap();
+    meshes
+        .insert(barrel.id(), Cuboid::new(0.2, 0.2, 1.4).into())
+        .unwrap();
+    meshes
+        .insert(capsule.id(), Capsule3d::new(0.35, 0.8).into())
+        .unwrap();
 
     commands.spawn((
         Name::new("Sun"),
@@ -151,14 +196,14 @@ pub fn spawn_scene(
 
     commands.spawn((
         Name::new("Ground"),
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(12.0, 12.0))),
+        Mesh3d(ground),
         MeshMaterial3d(stone),
         Transform::default(),
     ));
 
     commands.spawn((
         Name::new("Turret"),
-        Mesh3d(meshes.add(Cylinder::new(0.6, 0.8))),
+        Mesh3d(turret),
         MeshMaterial3d(metal.clone()),
         Transform::from_xyz(0.0, 0.4, 0.0),
         Spinner {
@@ -167,13 +212,12 @@ pub fn spawn_scene(
         },
         children![(
             Name::new("Barrel"),
-            Mesh3d(meshes.add(Cuboid::new(0.2, 0.2, 1.4))),
+            Mesh3d(barrel),
             MeshMaterial3d(metal),
             Transform::from_xyz(0.0, 0.25, 0.8),
         )],
     ));
 
-    let capsule = meshes.add(Capsule3d::new(0.35, 0.8));
     let unit = |name: &str, team: Team, x: f32, material, attack_range| {
         (
             Name::new(name.to_owned()),

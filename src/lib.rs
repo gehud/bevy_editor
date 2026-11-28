@@ -9,6 +9,7 @@ pub mod editing;
 mod editor_camera;
 mod grid;
 mod project;
+mod scene_file;
 mod ui;
 
 use std::path::PathBuf;
@@ -59,10 +60,12 @@ impl Plugin for EditorPlugin {
         .add_plugins((
             ui::EditorUiPlugin,
             editing::EditingPlugin,
+            scene_file::SceneFilePlugin,
             editor_camera::EditorCameraPlugin,
             grid::InfiniteGridPlugin,
             dev::DevPlugin,
         ));
+        app.add_systems(Startup, ui::register_demo_assets);
         if self.demo_scene {
             app.add_systems(Startup, ui::spawn_demo_scene);
         }

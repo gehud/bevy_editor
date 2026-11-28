@@ -7,14 +7,19 @@ use std::time::{Duration, Instant};
 
 use bevy::{
     app::AppExit,
+    feathers::{
+        controls::{FeathersMenu, FeathersMenuButton, FeathersMenuItem, FeathersMenuPopup},
+        display::caption,
+    },
     picking::events::{PointerClick, PointerPress},
     prelude::*,
-    ui_widgets::Button,
+    ui_widgets::{Activate, Button},
     window::WindowPosition,
 };
 
 use bevy_ui_svg::SvgIcon;
 
+use crate::scene_file::{FileAction, SceneDocument};
 use crate::ui::icons;
 
 use super::{
@@ -99,13 +104,65 @@ fn logo() -> impl Scene {
 }
 
 fn menus() -> impl Scene {
-    let items = ["File", "Edit", "Debug", "Project", "Help"]
+    let items = ["Edit", "Debug", "Project", "Help"]
         .into_iter()
         .map(|title| bsn! { @menu_title(title) })
         .collect::<Vec<_>>();
     bsn! {
         Node { column_gap: px(16), align_items: AlignItems::Center }
-        Children [ {items} ]
+        Children [ @file_menu() -- {items} ]
+    }
+}
+
+fn file_menu() -> impl Scene {
+    let items = [
+        (FileAction::New, "New Scene"),
+        (FileAction::Open, "Open Scene…"),
+        (FileAction::Save, "Save Scene"),
+        (FileAction::SaveAs, "Save Scene As…"),
+    ]
+    .into_iter()
+    .map(|(action, title)| {
+        bsn! {
+            @FeathersMenuItem { @caption: bsn! { @caption(title) Pickable::IGNORE } }
+            action
+            on(file_action)
+        }
+    })
+    .collect::<Vec<_>>();
+    bsn! {
+        @FeathersMenu
+        Children [
+            @FeathersMenuButton { @caption: bsn! { @menu_title("File") Pickable::IGNORE }, @arrow: false }
+            --
+            @FeathersMenuPopup
+            Children [ {items} ]
+        ]
+    }
+}
+
+fn file_action(event: On<Activate>, actions: Query<&FileAction>, mut commands: Commands) {
+    if let Ok(&action) = actions.get(event.entity) {
+        commands.queue(move |world: &mut World| action.run(world));
+    }
+}
+
+#[derive(Component, Default, Clone)]
+pub(super) struct DocumentTitle;
+
+pub(super) fn update_document_title(
+    document: Res<SceneDocument>,
+    mut titles: Query<&mut Text, With<DocumentTitle>>,
+) {
+    if document.is_changed() {
+        let title = document
+            .0
+            .as_deref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy());
+        for mut text in &mut titles {
+            text.0 = title.as_deref().unwrap_or("Untitled").to_owned();
+        }
     }
 }
 
@@ -145,9 +202,10 @@ fn document_tabs() -> impl Scene {
                 Children [ @icon_sq(icons::X_SMALL, 5.833, ink::E6) ]
             ]
             --
-            // Active tab; the dot marks unsaved changes.
+            // Active scene document.
             Node {
                 width: px(165),
+                overflow: Overflow::clip(),
                 height: percent(100),
                 padding: UiRect::axes(px(7), px(4)),
                 align_items: AlignItems::Center,
@@ -164,11 +222,9 @@ fn document_tabs() -> impl Scene {
                     --
                     @icon_sq(icons::FILE_SMALL, 12.0, ink::E6)
                     --
-                    @text("Main scene", 12.0, Weight::Medium, ink::DBDB)
+                    @text("Untitled", 12.0, Weight::Medium, ink::DBDB)
+                    DocumentTitle
                 ]
-                --
-                Node { width: px(10), height: px(10), align_items: AlignItems::Center, justify_content: JustifyContent::Center }
-                Children [ @icon_sq(icons::CIRCLE_FILLED, 6.0, ink::D9D9) ]
             ]
             --
             @icon_sq(icons::PLUS, 18.0, ink::E6)

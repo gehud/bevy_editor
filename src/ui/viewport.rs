@@ -123,19 +123,37 @@ fn viewport_toolbar(active: bool) -> impl Scene {
     }
 }
 
-/// Sample content standing in for the design's "Stanford Dragon".
-/// The built-in demo scene: a light and a stylized dragon (see `EditorPlugin::demo_scene`).
-pub fn spawn_demo_scene(
-    mut commands: Commands,
+// Stable handles let a saved demo scene reference these assets across editor sessions.
+const HEAD: Handle<Mesh> = bevy::asset::uuid_handle!("15560cf8-41df-45dd-878f-e144aca76c01");
+const BODY: Handle<Mesh> = bevy::asset::uuid_handle!("15560cf8-41df-45dd-878f-e144aca76c02");
+const TAIL: Handle<Mesh> = bevy::asset::uuid_handle!("15560cf8-41df-45dd-878f-e144aca76c03");
+const MATERIAL: Handle<StandardMaterial> =
+    bevy::asset::uuid_handle!("15560cf8-41df-45dd-878f-e144aca76c04");
+
+pub fn register_demo_assets(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let material = materials.add(StandardMaterial {
-        base_color: hex(0x8FB3DE),
-        perceptual_roughness: 0.6,
-        ..default()
-    });
+    meshes.insert(HEAD.id(), Sphere::new(0.55).into()).unwrap();
+    meshes
+        .insert(BODY.id(), Capsule3d::new(0.75, 1.6).into())
+        .unwrap();
+    meshes
+        .insert(TAIL.id(), Cone::new(0.45, 1.6).into())
+        .unwrap();
+    materials
+        .insert(
+            MATERIAL.id(),
+            StandardMaterial {
+                base_color: hex(0x8FB3DE),
+                perceptual_roughness: 0.6,
+                ..default()
+            },
+        )
+        .unwrap();
+}
 
+pub fn spawn_demo_scene(mut commands: Commands) {
     commands.spawn((
         Name::new("Directional Light"),
         DirectionalLight {
@@ -152,21 +170,21 @@ pub fn spawn_demo_scene(
         children![
             (
                 Name::new("Head"),
-                Mesh3d(meshes.add(Sphere::new(0.55))),
-                MeshMaterial3d(material.clone()),
+                Mesh3d(HEAD),
+                MeshMaterial3d(MATERIAL),
                 Transform::from_xyz(-1.4, 1.9, 0.2),
             ),
             (
                 Name::new("Body"),
-                Mesh3d(meshes.add(Capsule3d::new(0.75, 1.6))),
-                MeshMaterial3d(material.clone()),
+                Mesh3d(BODY),
+                MeshMaterial3d(MATERIAL),
                 Transform::from_xyz(0.0, 1.0, 0.0)
                     .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2 * 0.6)),
             ),
             (
                 Name::new("Tail"),
-                Mesh3d(meshes.add(Cone::new(0.45, 1.6))),
-                MeshMaterial3d(material.clone()),
+                Mesh3d(TAIL),
+                MeshMaterial3d(MATERIAL),
                 Transform::from_xyz(1.5, 0.45, -0.3)
                     .with_rotation(Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)),
             ),

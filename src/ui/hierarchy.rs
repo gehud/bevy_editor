@@ -44,7 +44,7 @@ use super::{
     style::{HoverBackground, Weight, colors, icon_sq, ink, text},
     widgets::{filter_bar, wide_button},
 };
-use crate::editing::{EditorOnly, Selection};
+use crate::editing::{SceneFilter, Selection};
 
 /// Indentation per hierarchy level, in pixels.
 const INDENT: f32 = 8.0;
@@ -54,9 +54,6 @@ const ROW_GAP: f32 = 3.0;
 const DRAG_THRESHOLD: f32 = 4.0;
 /// Longest interval between the two clicks of a double-click, in seconds.
 const DOUBLE_CLICK_SECS: f64 = 0.4;
-
-/// Entities that are part of the edited scene.
-type SceneFilter = (With<Transform>, Without<EditorOnly>, Without<Node>);
 
 /// Scene Tree panel contents: filter, "Add Entity" and the entity hierarchy.
 pub fn scene_tree_content() -> impl Scene {
@@ -107,7 +104,7 @@ pub struct SceneTreeState {
     /// Entities whose children are hidden (everything else is expanded).
     collapsed: HashSet<Entity>,
     /// Order of the root entities, which have no `Children` list to keep one. New roots go last.
-    root_order: Vec<Entity>,
+    pub(crate) root_order: Vec<Entity>,
     /// The entity whose name is being edited.
     renaming: Option<Entity>,
     /// The row of the last plain or Ctrl click: where a Shift+click range starts.
