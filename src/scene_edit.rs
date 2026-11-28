@@ -1,9 +1,11 @@
 //! Reversible edits to the active scene document.
 
+mod field;
 mod hierarchy;
 
 use bevy::prelude::*;
 
+pub(crate) use field::{CanceledScrub, FieldPreview, SceneField, cancel_previews};
 use hierarchy::HierarchyMove;
 pub(crate) use hierarchy::{HierarchyDrop, RootOrder};
 
@@ -67,6 +69,7 @@ struct Change {
 enum HistoryEntry {
     Values(Vec<Change>),
     Hierarchy(HierarchyMove),
+    Field(field::FieldChange),
 }
 
 pub(crate) struct SceneHistory {
@@ -120,7 +123,7 @@ impl SceneEdit {
                 }]
             }
             Self::MoveHierarchy(entities, target) => {
-                TransformPreview::finish(world, false);
+                cancel_previews(world);
                 RootOrder::refresh(world);
                 let Some(edit) = HierarchyMove::prepare(world, &entities, target) else {
                     return false;
@@ -169,7 +172,7 @@ pub(crate) struct TransformPreview {
 
 impl TransformPreview {
     pub fn begin(world: &mut World, entity: Entity, initial: Transform, parent: Option<Entity>) {
-        Self::finish(world, false);
+        cancel_previews(world);
         if is_active(world, entity) && Value::Transform(initial, parent).matches(world, entity) {
             world.insert_resource(Self {
                 entity,
@@ -220,7 +223,7 @@ impl TransformPreview {
 }
 
 pub(crate) fn step_history(world: &mut World, redo: bool) {
-    TransformPreview::finish(world, false);
+    cancel_previews(world);
     world.resource_scope(|world, mut documents: Mut<SceneDocuments>| {
         // Failed and empty steps leave the scene and the history cursor untouched.
         let history = &documents.tabs[documents.active].history;
@@ -241,6 +244,7 @@ pub(crate) fn step_history(world: &mut World, redo: bool) {
                 edit.apply(world, redo)
             }
             HistoryEntry::Values(changes) => apply_values(world, changes, redo),
+            HistoryEntry::Field(edit) => edit.apply(world, redo),
         };
         if !applied {
             warn!("Cannot replay a scene edit because its targets have changed");

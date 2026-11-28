@@ -146,6 +146,7 @@ impl Plugin for EditorUiPlugin {
                     )
                         .chain(),
                     (
+                        inspector::cancel_lost_field_preview,
                         inspector::read_inspector_filter,
                         inspector::sync_inspector,
                         inspector::refresh_inspector_fields,

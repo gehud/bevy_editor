@@ -37,9 +37,14 @@ use bevy::{
     text::EditableText,
     ui::{Checked, InteractionDisabled},
     ui_widgets::{Button, ScrollArea, ValueChange},
+    window::WindowFocused,
 };
 
-use crate::{editing::Selection, ui::icons};
+use crate::{
+    editing::Selection,
+    scene_edit::{CanceledScrub, FieldPreview, SceneEdit, SceneField},
+    ui::icons,
+};
 
 use super::{
     style::{Weight, colors, icon_sq, ink, text},
@@ -989,41 +994,51 @@ pub(super) fn refresh_inspector_fields(
 fn write_field(
     commands: &mut Commands,
     binding: &FieldBinding,
+    source: Entity,
+    final_value: bool,
     write: impl FnOnce(&mut dyn PartialReflect) + Send + 'static,
 ) {
-    let FieldBinding {
-        entity,
-        component,
-        path,
-        ..
-    } = binding.clone();
-    commands.queue(move |world: &mut World| {
-        let registry = world.resource::<AppTypeRegistry>().clone();
-        let registry = registry.read();
-        let Some(reflect) = registry.get_type_data::<ReflectComponent>(component) else {
-            return;
-        };
-        let Ok(mut entity) = world.get_entity_mut(entity) else {
-            return;
-        };
-        let Some(mut value) = reflect.reflect_mut(&mut entity) else {
-            return;
-        };
-        let root = value.as_partial_reflect_mut();
-        let target = if path.is_empty() {
-            Some(root)
-        } else {
-            path.as_str().reflect_element_mut(root).ok()
-        };
-        if let Some(target) = target {
-            write(target);
-        }
+    let field = SceneField {
+        entity: binding.entity,
+        component: binding.component,
+        path: binding.path.clone(),
+    };
+    commands.queue(move |world: &mut World| field.edit(world, source, final_value, write));
+}
+
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
+pub(super) fn cancel_lost_field_preview(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut window_focus: MessageReader<WindowFocused>,
+    preview: Option<Res<FieldPreview>>,
+    canceled: Option<Res<CanceledScrub>>,
+    fields: Query<&FieldBinding>,
+    selection: Res<Selection>,
+    mut commands: Commands,
+) {
+    let lost_focus = window_focus.read().any(|event| !event.focused);
+    let released = !mouse.pressed(MouseButton::Left);
+    let cancel = preview.is_some_and(|preview| {
+        released
+            || lost_focus
+            || keys.just_pressed(KeyCode::Escape)
+            || !fields
+                .get(preview.source)
+                .is_ok_and(|field| Some(field.entity) == selection.primary())
     });
+    if cancel {
+        commands.queue(FieldPreview::cancel);
+    }
+    if released && (cancel || canceled.is_some()) {
+        commands.queue(FieldPreview::clear_canceled);
+    }
 }
 
 fn apply_number(
     source: Entity,
     value: NumberInputValue,
+    final_value: bool,
     fields: &Query<&FieldBinding>,
     commands: &mut Commands,
 ) {
@@ -1031,12 +1046,14 @@ fn apply_number(
         return;
     };
     match binding.kind {
-        FieldKind::Number(kind) => write_field(commands, binding, move |t| kind.write(t, value)),
+        FieldKind::Number(kind) => write_field(commands, binding, source, final_value, move |t| {
+            kind.write(t, value)
+        }),
         FieldKind::EulerAxis(axis) => {
             let NumberInputValue::F32(degrees) = value else {
                 return;
             };
-            write_field(commands, binding, move |target| {
+            write_field(commands, binding, source, final_value, move |target| {
                 if let Some(rotation) = target.try_downcast_mut::<Quat>() {
                     let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
                     let mut angles = [x, y, z];
@@ -1059,6 +1076,7 @@ fn number_changed_f32(
     apply_number(
         change.source,
         NumberInputValue::F32(change.value),
+        change.is_final,
         &fields,
         &mut commands,
     );
@@ -1072,6 +1090,7 @@ fn number_changed_f64(
     apply_number(
         change.source,
         NumberInputValue::F64(change.value),
+        change.is_final,
         &fields,
         &mut commands,
     );
@@ -1085,6 +1104,7 @@ fn number_changed_i64(
     apply_number(
         change.source,
         NumberInputValue::I64(change.value),
+        change.is_final,
         &fields,
         &mut commands,
     );
@@ -1099,7 +1119,7 @@ fn bool_changed(
         return;
     };
     let value = change.value;
-    write_field(&mut commands, binding, move |target| {
+    write_field(&mut commands, binding, change.source, true, move |target| {
         if let Some(v) = target.try_downcast_mut::<bool>() {
             *v = value;
         }
@@ -1123,9 +1143,12 @@ fn commit_text(
     let text = input.value().to_string();
     match binding.kind {
         FieldKind::Name => {
-            commands.entity(binding.entity).try_insert(Name::new(text));
+            let edit = SceneEdit::Rename(vec![binding.entity], text);
+            commands.queue(move |world: &mut World| {
+                edit.commit(world);
+            });
         }
-        FieldKind::Text => write_field(commands, binding, move |target| {
+        FieldKind::Text => write_field(commands, binding, field, true, move |target| {
             if let Some(v) = target.try_downcast_mut::<String>() {
                 *v = text;
             }

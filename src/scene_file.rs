@@ -35,7 +35,7 @@ use serde::de::DeserializeSeed;
 use crate::{
     ProjectRoot,
     editing::{EditorOnly, SceneFilter, Selection},
-    scene_edit::{RootOrder, SceneHistory, TransformPreview},
+    scene_edit::{RootOrder, SceneHistory, cancel_previews},
 };
 
 pub struct SceneFilePlugin;
@@ -126,7 +126,7 @@ impl SceneDocuments {
 }
 
 fn suspend_active(world: &mut World, entities: &EntityHashSet) {
-    TransformPreview::finish(world, false);
+    cancel_previews(world);
     let roots = entities
         .iter()
         .copied()
@@ -404,7 +404,7 @@ fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Er
         return Err("This scene is already open in another tab".into());
     }
 
-    TransformPreview::finish(world, false);
+    cancel_previews(world);
     RootOrder::refresh(world);
     let entities = scene_entities(world);
     let data = serialize(world, &entities, &destination)?.into_bytes();
@@ -667,7 +667,7 @@ fn validate_hierarchy(scene: &DynamicWorld) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editing::EditorOnly;
+    use crate::{editing::EditorOnly, scene_edit::TransformPreview};
 
     #[test]
     fn linked_scenes_allow_shared_children_and_reject_cycles_before_replacing_a_document() {
