@@ -121,6 +121,7 @@ fn file_menu() -> impl Scene {
         (FileAction::Open, "Open Scene…"),
         (FileAction::Save, "Save Scene"),
         (FileAction::SaveAs, "Save Scene As…"),
+        (FileAction::Recover, "Recover Scene…"),
     ]
     .into_iter()
     .map(|(action, title)| {
@@ -213,14 +214,7 @@ pub(super) fn update_scene_tabs(
         .tabs
         .iter()
         .map(|tab| {
-            let mut title = tab
-                .path
-                .as_deref()
-                .and_then(std::path::Path::file_name)
-                .map_or_else(
-                    || "Untitled".to_owned(),
-                    |name| name.to_string_lossy().into_owned(),
-                );
+            let mut title = tab.title();
             if tab.history.is_dirty() {
                 title.insert_str(0, "* ");
             }

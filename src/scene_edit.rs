@@ -85,6 +85,7 @@ pub(crate) struct SceneHistory {
     entries: Vec<HistoryEntry>,
     cursor: usize,
     saved: Option<usize>,
+    generation: u64,
 }
 
 impl Default for SceneHistory {
@@ -93,6 +94,7 @@ impl Default for SceneHistory {
             entries: Vec::new(),
             cursor: 0,
             saved: Some(0),
+            generation: 0,
         }
     }
 }
@@ -100,6 +102,15 @@ impl Default for SceneHistory {
 impl SceneHistory {
     pub fn mark_saved(&mut self) {
         self.saved = Some(self.cursor);
+    }
+
+    pub fn mark_recovered(&mut self) {
+        self.saved = None;
+        self.generation += 1;
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -216,6 +227,7 @@ fn record(world: &mut World, entry: HistoryEntry) {
         let discarded = history.entries.split_off(history.cursor);
         history.entries.push(entry);
         history.cursor += 1;
+        history.generation += 1;
         discarded
     };
     for entry in discarded {
@@ -330,7 +342,9 @@ pub(crate) fn step_history(world: &mut World, redo: bool) {
             warn!("Cannot replay a scene edit because its targets have changed");
             return;
         }
-        documents.active_history_mut().cursor = index + usize::from(redo);
+        let history = documents.active_history_mut();
+        history.cursor = index + usize::from(redo);
+        history.generation += 1;
     });
 }
 

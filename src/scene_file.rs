@@ -1,9 +1,11 @@
 //! File operations and state for open scene tabs.
 
+mod recovery;
+
 use std::{
     collections::HashMap,
     fs,
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -51,6 +53,8 @@ impl Plugin for SceneFilePlugin {
             .register_disabling_component::<DeletedScene>();
         app.init_resource::<SceneDocuments>()
             .init_resource::<RootOrder>()
+            .init_resource::<recovery::Recovery>()
+            .add_systems(Update, recovery::tick)
             .add_observer(RootOrder::record_spawn)
             .add_observer(RootOrder::forget_spawn)
             .add_systems(
@@ -104,9 +108,27 @@ pub(crate) struct SceneDocument {
     pub id: u64,
     pub path: Option<PathBuf>,
     saved_bytes: Option<Vec<u8>>,
+    recovered: bool,
+    recovered_from: Option<PathBuf>,
     pub history: SceneHistory,
     selection: Selection,
     root_order: Vec<Entity>,
+}
+
+impl SceneDocument {
+    pub fn title(&self) -> String {
+        let name = self
+            .path
+            .as_deref()
+            .or(self.recovered_from.as_deref())
+            .and_then(Path::file_name)
+            .map_or_else(|| "Untitled".into(), |name| name.to_string_lossy());
+        if self.recovered && self.path.is_none() {
+            format!("{name} (recovered)")
+        } else {
+            name.into_owned()
+        }
+    }
 }
 
 #[derive(Resource)]
@@ -261,6 +283,7 @@ pub(crate) fn close_tab(world: &mut World, id: u64) {
             .filter_map(|(entity, scene)| (scene.0 == id).then_some(entity)),
     );
     remove_entities(world, &entities);
+    recovery::Recovery::forget(world, id);
     let mut documents = world.resource_mut::<SceneDocuments>();
     documents.tabs.remove(index);
     if documents.tabs.is_empty() {
@@ -283,6 +306,7 @@ pub(crate) fn handle_window_close(
         commands.queue(|world: &mut World| {
             let count = world.resource::<SceneDocuments>().tabs.len();
             if (0..count).all(|index| confirm_close(world, index)) {
+                recovery::Recovery::clean_on_exit(world);
                 world.write_message(AppExit::Success);
             }
         });
@@ -295,10 +319,7 @@ fn confirm_close(world: &mut World, index: usize) -> bool {
     let tab = &documents.tabs[index];
     let active_id = documents.tabs[documents.active].id;
     let id = tab.id;
-    let name = tab.path.as_deref().and_then(Path::file_name).map_or_else(
-        || "Untitled".into(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    let name = tab.title();
     let dirty = tab.history.is_dirty();
     let untitled = tab.path.is_none();
     if !dirty {
@@ -370,7 +391,7 @@ fn try_open_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error
     }
     let entities = scene_entities(world);
     let bytes = fs::read(&path)?;
-    let roots = open(world, &path, &bytes)?;
+    let roots = open(world, Some(&path), &bytes)?;
     suspend_active(world, &entities);
     add_tab(world, Some(path));
     let mut documents = world.resource_mut::<SceneDocuments>();
@@ -394,6 +415,7 @@ pub(crate) enum FileAction {
     Open,
     Save,
     SaveAs,
+    Recover,
 }
 
 impl FileAction {
@@ -413,6 +435,7 @@ impl FileAction {
 
         match self {
             Self::New => unreachable!(),
+            Self::Recover => recovery::recover_from_dialog(world)?,
             Self::Open => {
                 if let Some(path) = scene_dialog(world).pick_file() {
                     try_open_tab(world, &path)?;
@@ -428,9 +451,12 @@ impl FileAction {
 
 fn scene_dialog(world: &World) -> FileDialog {
     let dialog = FileDialog::new().add_filter("Bevy scene", &["scn.ron", "ron"]);
-    if let Some(dir) = world
-        .resource::<SceneDocuments>()
-        .current_path()
+    let documents = world.resource::<SceneDocuments>();
+    let tab = &documents.tabs[documents.active];
+    if let Some(dir) = tab
+        .path
+        .as_deref()
+        .or(tab.recovered_from.as_deref())
         .and_then(Path::parent)
         .or_else(|| world.get_resource::<ProjectRoot>().map(|p| p.0.as_path()))
     {
@@ -441,11 +467,14 @@ fn scene_dialog(world: &World) -> FileDialog {
 }
 
 fn save_from_dialog(world: &mut World, save_as: bool) -> Result<bool, Box<dyn std::error::Error>> {
-    let current = world.resource::<SceneDocuments>().current_path();
+    let documents = world.resource::<SceneDocuments>();
+    let tab = &documents.tabs[documents.active];
+    let current = tab.path.as_deref();
     let path = if !save_as && let Some(path) = current {
         path.to_owned()
     } else {
         let name = current
+            .or(tab.recovered_from.as_deref())
             .and_then(Path::file_name)
             .and_then(|name| name.to_str())
             .unwrap_or("Untitled.scn.ron");
@@ -473,6 +502,9 @@ fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Er
             .unwrap_or_else(|| path.to_owned())
     });
     let documents = world.resource::<SceneDocuments>();
+    if documents.current_path() == Some(path) && destination != path {
+        return Err("This scene path now points to a different file. Use Save Scene As to save your edits to another file.".into());
+    }
     if documents
         .tabs
         .iter()
@@ -486,14 +518,7 @@ fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Er
     RootOrder::refresh(world);
     let entities = scene_entities(world);
     let data = serialize(world, &entities, &destination)?.into_bytes();
-    let mut temp = tempfile::NamedTempFile::new_in(
-        destination
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .unwrap_or(Path::new(".")),
-    )?;
-    temp.write_all(&data)?;
-    temp.as_file().sync_all()?;
+    let temp = write_temp(&destination, &data)?;
 
     let documents = world.resource::<SceneDocuments>();
     let tab = &documents.tabs[documents.active];
@@ -520,7 +545,20 @@ fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Er
     tab.path = Some(destination.canonicalize().unwrap_or(destination));
     tab.saved_bytes = Some(data);
     tab.history.mark_saved();
+    let id = tab.id;
+    recovery::Recovery::forget(world, id);
     Ok(())
+}
+
+fn write_temp(path: &Path, data: &[u8]) -> io::Result<tempfile::NamedTempFile> {
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(data)?;
+    temp.as_file().sync_all()?;
+    Ok(temp)
 }
 
 fn scene_entities(world: &mut World) -> EntityHashSet {
@@ -553,6 +591,20 @@ fn serialize(
     entities: &EntityHashSet,
     destination: &Path,
 ) -> Result<String, Box<dyn std::error::Error>> {
+    encode_scene(
+        world,
+        entities,
+        &world.resource::<RootOrder>().entities,
+        Some(destination),
+    )
+}
+
+fn encode_scene(
+    world: &World,
+    entities: &EntityHashSet,
+    root_order: &[Entity],
+    destination: Option<&Path>,
+) -> Result<String, Box<dyn std::error::Error>> {
     let registry = world.resource::<AppTypeRegistry>();
     // Instance content is spawned again from the asset when the root is loaded.
     let instances = world.resource::<WorldInstanceSpawner>();
@@ -574,15 +626,15 @@ fn serialize(
         .deny_component::<CascadesVisibleEntities>()
         .extract_entities(authored.iter().copied())
         .build();
-    crate::scene_instance::validate_links(
-        world,
-        Some(destination),
-        crate::scene_instance::links(&scene),
-    )?;
+    if let Some(destination) = destination {
+        crate::scene_instance::validate_links(
+            world,
+            Some(destination),
+            crate::scene_instance::links(&scene),
+        )?;
+    }
     let registry = registry.read();
-    let order: HashMap<_, _> = world
-        .resource::<RootOrder>()
-        .entities
+    let order: HashMap<_, _> = root_order
         .iter()
         .enumerate()
         .map(|(i, e)| (*e, i))
@@ -664,11 +716,11 @@ pub(crate) fn decode(
 
 fn open(
     world: &mut World,
-    path: &Path,
+    path: Option<&Path>,
     bytes: &[u8],
 ) -> Result<Vec<Entity>, Box<dyn std::error::Error>> {
     let scene = decode(world, bytes)?;
-    crate::scene_instance::validate_links(world, Some(path), crate::scene_instance::links(&scene))?;
+    crate::scene_instance::validate_links(world, path, crate::scene_instance::links(&scene))?;
     let mut map = EntityHashMap::default();
     if let Err(err) = scene.write_to_world(world, &mut map) {
         remove_entities(world, &map.values().copied().collect());
@@ -825,7 +877,7 @@ mod tests {
         fs::copy(folder.join("cycle.scn.ron"), leaf).unwrap();
         let cycle = folder.join("cycle.scn.ron");
         assert!(
-            open(world, &cycle, &fs::read(&cycle).unwrap())
+            open(world, Some(&cycle), &fs::read(&cycle).unwrap())
                 .unwrap_err()
                 .to_string()
                 .contains("Recursive")
@@ -1034,10 +1086,10 @@ mod tests {
         let path = dir.path().join("roundtrip.scn.ron");
         let data = serialize(world, &old, &path).unwrap();
         fs::write(&path, b"incomplete file").unwrap();
-        assert!(open(world, &path, b"incomplete file").is_err());
+        assert!(open(world, Some(&path), b"incomplete file").is_err());
         assert!(world.get_entity(root).is_ok());
         fs::write(&path, data).unwrap();
-        let roots = open(world, &path, &fs::read(&path).unwrap()).unwrap();
+        let roots = open(world, Some(&path), &fs::read(&path).unwrap()).unwrap();
         let names: Vec<_> = roots
             .iter()
             .map(|&entity| world.get::<Name>(entity).unwrap().as_str())
