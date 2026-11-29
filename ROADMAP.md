@@ -17,14 +17,14 @@ failure and build a standalone game from the same project.
 | Scene documents | File → New, Open, Save and Save As operate on scene tabs. Switching tabs suspends inactive entities and restores selection and root order. Each tab has undo/redo and a saved revision. Tabs mark unsaved edits, and close or quit offers Save, Discard and Cancel. Scene files use Bevy RON. Opening validates hierarchy links. Saving rejects ephemeral handles, detects external file changes and replaces the destination through a temporary file. File → Recover Scene opens autosave snapshots in an unsaved tab. | [Scene files and tabs](src/scene_file.rs) · [File menu](src/ui/title_bar.rs) |
 | Assets and linked scenes | The Assets pane indexes the project's `assets/` directory and read-only embedded assets in the background. It supports folder navigation, search and inspection of loader-produced labels. Drop a scene file or a glTF scene label into a viewport or the tree to create a linked instance. Saving records the instance root and omits its generated contents. Cycle checks cover file operations and spawning. | [Asset catalog](src/ui/asset_browser/catalog.rs) · [Asset browser](src/ui/asset_browser.rs) · [Scene instances](src/scene_instance.rs) |
 
-The Import, Console, Resources and Systems panes are placeholders. The title bar has Play and
+The Console, Resources and Systems panes are placeholders. The title bar has Play and
 Pause controls, but the sample editor host registers only the game's types, assets and initial
 scene. The standalone sample runs the gameplay systems. [Panel definitions](src/ui/panels.rs) ·
 [Sample game entry point](examples/sample_project/src/main.rs)
 
 ## Milestones
 
-Milestone 1 is complete for editor authoring. Milestone 2 implementation is complete. Asset operations can
+Milestone 1 is complete for editor authoring. Milestone 2 includes the selection-aware Inspector migration. Asset operations can
 build on the document edit interface. Project integration can begin alongside authoring work.
 Play mode then has a document to run and a game target that understands its types.
 
@@ -66,7 +66,10 @@ editor shutdown left a recovery snapshot on disk, and a separate reopen test ver
 original scene file was preserved. Headless reload and reopen tests verify references and history
 across fresh entity allocations and distinguish separate instances of the same linked asset.
 
-### 2. Finish component and viewport authoring
+### 2. Finish inspector and viewport authoring
+
+- [ ] Replace the Components and Import panels with one Inspector. Show component editors for
+  entity selections and asset import settings for asset selections.
 
 - [x] Offer Add Component for registered reflected components with a default constructor.
   Allow Reset and Remove where reflection and component requirements permit. Record each action
@@ -113,8 +116,8 @@ in two viewports is still unverified.
 
 ### 3. Manage assets and reusable scenes
 
-- Turn the Import pane into a workflow for choosing source files, setting loader options,
-  previewing the result and reporting import errors. Start with the sample project's textures
+- Extend the Inspector’s asset context with a workflow for choosing source files,
+  previewing imported assets and reporting import errors. Start with the sample project's textures
   and glTF model. Keep the catalog's background scanning as a fallback when adding incremental
   file updates and cached thumbnails.
 - Add project asset creation, move, rename and delete. Index references by Bevy asset source, path
