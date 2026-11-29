@@ -15,11 +15,12 @@
 
 mod asset_browser;
 mod axis_gizmo;
-mod dock;
+pub(crate) mod dock;
 mod hierarchy;
 pub mod icons;
 mod inspector;
-mod panels;
+pub(crate) mod panels;
+pub(crate) mod project_menu;
 mod status_bar;
 mod style;
 mod title_bar;
@@ -109,7 +110,11 @@ impl Plugin for EditorUiPlugin {
     fn build(&self, app: &mut App) {
         transform_gizmo::install(app);
         let panels = panels::Panels::default();
-        let layout = panels::default_layout(&panels);
+        let layout = app
+            .world()
+            .resource::<crate::workspace::Workspace>()
+            .dock(&panels)
+            .unwrap_or_else(|| panels::default_layout(&panels));
         app.add_plugins((FeathersPlugins, bevy_ui_svg::SvgPlugin, dock::DockPlugin))
             .add_plugins(asset_browser::AssetBrowserPlugin)
             .insert_resource(UiTheme(editor_theme()))
@@ -135,11 +140,13 @@ impl Plugin for EditorUiPlugin {
                 Update,
                 (
                     style::update_hover_backgrounds,
+                    project_menu::init_settings_fields,
+                    project_menu::refresh_console,
                     title_bar::update_scene_tabs,
                     status_bar::update_project_label,
                     handle_window_close,
                     (
-                        hierarchy::scene_tree_shortcuts,
+                        hierarchy::scene_tree_shortcuts.run_if(not(project_menu::settings_open)),
                         hierarchy::cancel_lost_drag,
                         hierarchy::read_scene_tree_filter,
                         RootOrder::sync,
@@ -208,6 +215,7 @@ fn editor_root() -> impl Scene {
         }
         BackgroundColor(colors::WINDOW_BG)
         BorderColor::all(colors::WINDOW_BORDER)
+        project_menu::EditorRoot
         window_frame::WindowOutline
         TabGroup
         Children [

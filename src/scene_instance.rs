@@ -470,11 +470,16 @@ fn file_key(path: &Path) -> SceneKey {
 
 pub(crate) fn scene_asset_file(world: &World, path: &AssetPath<'_>) -> Option<PathBuf> {
     let root = match path.source().as_str() {
-        Some(PROJECT_ASSET_SOURCE) => world
-            .get_resource::<ProjectRoot>()
-            .map(|p| p.0.join("assets")),
+        Some(source) => world.get_resource::<ProjectRoot>().and_then(|project| {
+            let settings = world.get_resource::<crate::project::ProjectSettings>();
+            if source == PROJECT_ASSET_SOURCE {
+                Some(project.assets(settings))
+            } else {
+                let relative = settings?.asset_roots.get(source)?;
+                Some(project.0.join(relative))
+            }
+        }),
         None => Some(FileAssetReader::get_base_path().join("assets")),
-        _ => None,
     };
     root.map(|root| root.join(path.path()))
 }

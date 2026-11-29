@@ -327,12 +327,47 @@ pub(crate) fn handle_window_close(
 ) {
     if requests.read().any(|request| request.window == *primary) {
         commands.queue(|world: &mut World| {
-            let count = world.resource::<SceneDocuments>().tabs.len();
-            if (0..count).all(|index| confirm_close(world, index)) {
-                recovery::Recovery::clean_on_exit(world);
-                world.write_message(AppExit::Success);
+            if confirm_exit(world) {
+                finish_exit(world);
             }
         });
+    }
+}
+
+pub(crate) fn confirm_exit(world: &mut World) -> bool {
+    let count = world.resource::<SceneDocuments>().tabs.len();
+    (0..count).all(|index| confirm_close(world, index))
+}
+
+pub(crate) fn finish_exit(world: &mut World) {
+    crate::workspace::save_now(world);
+    recovery::Recovery::clean_on_exit(world);
+    world.write_message(AppExit::Success);
+}
+
+pub(crate) fn restore_tabs(world: &mut World, paths: &[PathBuf], active: Option<&Path>) {
+    let initial_empty = scene_entities(world).is_empty();
+    for path in paths {
+        if let Err(error) = try_open_tab(world, path) {
+            crate::project_host::report(
+                world,
+                format!("Could not restore {}: {error}", path.display()),
+            );
+        }
+    }
+    if initial_empty && world.resource::<SceneDocuments>().tabs.len() > 1 {
+        let first = world.resource::<SceneDocuments>().tabs[0].id;
+        close_tab(world, first);
+    }
+    if let Some(active) = active {
+        let docs = world.resource::<SceneDocuments>();
+        if let Some(id) = docs
+            .tabs
+            .iter()
+            .find_map(|tab| (tab.path.as_deref() == Some(active)).then_some(tab.id))
+        {
+            select_tab(world, id);
+        }
     }
 }
 
@@ -610,7 +645,10 @@ fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Er
     let id = tab.id;
     recovery::Recovery::forget(world, id);
     if let Some(project) = world.get_resource::<ProjectRoot>()
-        && let Ok(root) = crate::project_assets::asset_root(project)
+        && let Ok(root) = crate::project_assets::asset_root(
+            project,
+            world.get_resource::<crate::project::ProjectSettings>(),
+        )
         && let Ok(relative) = path.strip_prefix(root)
     {
         let path = AssetPath::from_path_buf(relative.to_owned())

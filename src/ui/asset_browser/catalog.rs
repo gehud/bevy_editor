@@ -159,11 +159,12 @@ struct Snapshot {
 
 pub(super) fn refresh_catalog(
     project: Option<Res<ProjectRoot>>,
+    settings: Option<Res<crate::project::ProjectSettings>>,
     server: Res<AssetServer>,
     mut scan: Local<Scan>,
     mut catalog: ResMut<Catalog>,
 ) {
-    let project_assets = project.map(|root| root.0.join("assets"));
+    let project_assets = project.map(|root| root.assets(settings.as_deref()));
     if project_assets != scan.project_assets {
         scan.project_assets = project_assets;
         scan.task = None;

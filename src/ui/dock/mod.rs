@@ -12,7 +12,8 @@ mod view;
 
 use bevy::{prelude::*, ui::UiSystems};
 
-pub use layout::{Axis, DockLayout, PanelId};
+pub(crate) use layout::SavedDock;
+pub use layout::{Axis, DockLayout, DockNode, PanelId};
 pub use view::DockRoot;
 
 pub struct DockPlugin;

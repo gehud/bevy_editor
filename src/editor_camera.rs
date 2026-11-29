@@ -211,22 +211,114 @@ struct Navigation {
 }
 
 /// Spawns an editor camera for each new viewport node and connects the two.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SavedCamera {
+    position: [f32; 3],
+    rotation: [f32; 4],
+    yaw: f32,
+    pitch: f32,
+    speed: f32,
+    orbit_distance: f32,
+    orthographic_height: Option<f32>,
+}
+
+#[derive(Component)]
+struct CameraSlot(u8);
+
+impl SavedCamera {
+    fn restore(&self) -> Option<(Transform, FlyCamera, Projection)> {
+        let position = Vec3::from_array(self.position);
+        let rotation = Quat::from_array(self.rotation);
+        if !position.is_finite()
+            || !rotation.is_finite()
+            || rotation.length_squared() < 0.01
+            || ![self.yaw, self.pitch, self.speed, self.orbit_distance]
+                .iter()
+                .all(|v| v.is_finite())
+            || self.speed <= 0.0
+            || self.orbit_distance <= 0.0
+            || self
+                .orthographic_height
+                .is_some_and(|height| !height.is_finite() || height <= 0.0)
+        {
+            return None;
+        }
+        let transform = Transform::from_translation(position).with_rotation(rotation.normalize());
+        let fly = FlyCamera {
+            yaw: self.yaw,
+            pitch: self.pitch,
+            speed: self.speed,
+            orbit_distance: self.orbit_distance,
+            ..FlyCamera::from_transform(&transform)
+        };
+        let projection = self
+            .orthographic_height
+            .map_or_else(Projection::default, |scale| {
+                Projection::Orthographic(OrthographicProjection {
+                    scale: orthographic_height(scale),
+                    scaling_mode: ScalingMode::FixedVertical {
+                        viewport_height: 1.0,
+                    },
+                    ..OrthographicProjection::default_3d()
+                })
+            });
+        Some((transform, fly, projection))
+    }
+}
+
+pub(crate) fn capture_cameras(world: &mut World) -> Vec<(u8, SavedCamera)> {
+    world
+        .query::<(&CameraSlot, &Transform, &FlyCamera, &Projection)>()
+        .iter(world)
+        .map(|(slot, transform, fly, projection)| {
+            (
+                slot.0,
+                SavedCamera {
+                    position: transform.translation.to_array(),
+                    rotation: transform.rotation.to_array(),
+                    yaw: fly.yaw,
+                    pitch: fly.pitch,
+                    speed: fly.speed,
+                    orbit_distance: fly.orbit_distance,
+                    orthographic_height: match projection {
+                        Projection::Orthographic(projection) => Some(projection.scale),
+                        _ => None,
+                    },
+                },
+            )
+        })
+        .collect()
+}
+
 fn attach_viewport_cameras(
     mut commands: Commands,
     slots: Query<(Entity, &ViewportSlot), Without<ViewportNode>>,
     mut images: ResMut<Assets<Image>>,
+    workspace: Res<crate::workspace::Workspace>,
 ) {
     for (node, slot) in &slots {
         // `ViewportNode` resizes the render target to the node's size.
         let image = Image::new_target_texture(1, 1, TextureFormat::Bgra8UnormSrgb, None);
         let position = START_POSITIONS[slot.0 as usize % START_POSITIONS.len()];
         let transform = Transform::from_translation(position).looking_at(LOOK_AT, Vec3::Y);
+        let (transform, fly, projection) = workspace
+            .camera(slot.0)
+            .and_then(SavedCamera::restore)
+            .unwrap_or_else(|| {
+                (
+                    transform,
+                    FlyCamera::from_transform(&transform),
+                    Projection::default(),
+                )
+            });
         let camera = commands
             .spawn((
                 Name::new(format!("Editor Camera {}", slot.0 + 1)),
                 EditorCamera,
                 EditorOnly,
-                FlyCamera::from_transform(&transform),
+                CameraSlot(slot.0),
+                fly,
+                projection,
                 Camera3d::default(),
                 Camera {
                     // Render before the UI camera that displays the result.
@@ -482,12 +574,13 @@ fn frame_selection(
     window: Single<&Window, With<PrimaryWindow>>,
     viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
     targets: FrameTargets,
+    workspace: Res<crate::workspace::Workspace>,
     mut cameras: Query<
         (&Camera, &mut Transform, &mut FlyCamera, &mut Projection),
         With<EditorCamera>,
     >,
 ) {
-    if !keys.just_pressed(KeyCode::KeyF)
+    if !crate::workspace::pressed(&keys, &workspace.shortcuts.frame)
         || selection.entities().is_empty()
         || navigation.active.is_some()
         || focus

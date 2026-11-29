@@ -17,7 +17,7 @@ use bevy::{
 
 use crate::{
     ProjectRoot,
-    project::PROJECT_ASSET_SOURCE,
+    project::{PROJECT_ASSET_SOURCE, ProjectSettings},
     scene_file::{SceneDocuments, rewrite_asset_paths},
 };
 
@@ -73,8 +73,11 @@ impl LoadFromPath for AssetPathChange {
     }
 }
 
-pub(crate) fn asset_root(project: &ProjectRoot) -> io::Result<PathBuf> {
-    project.0.join("assets").canonicalize()
+pub(crate) fn asset_root(
+    project: &ProjectRoot,
+    settings: Option<&ProjectSettings>,
+) -> io::Result<PathBuf> {
+    project.assets(settings).canonicalize()
 }
 
 /// Resolve regular paths under the project root and reject symlinked ancestors.
@@ -141,6 +144,7 @@ fn document_state(world: &World) -> Vec<DocumentState> {
 
 pub(crate) struct AssetChangeContext {
     project: ProjectRoot,
+    root: PathBuf,
     registry: AppTypeRegistry,
     tabs: Vec<DocumentState>,
 }
@@ -156,6 +160,7 @@ impl AssetChangeContext {
             return Err("Save or close unsaved scene edits before changing project assets".into());
         }
         Ok(Self {
+            root: asset_root(&project, world.get_resource::<ProjectSettings>())?,
             project,
             registry: world.resource::<AppTypeRegistry>().clone(),
             tabs,
@@ -167,8 +172,7 @@ impl AssetChangeContext {
         source: &Path,
         destination: Option<&Path>,
     ) -> Result<AssetChange, Error> {
-        let project = &self.project;
-        let root = asset_root(project)?;
+        let root = self.root;
         let from = asset_file(&root, source)?;
         let to = destination
             .map(|path| asset_file(&root, path))
@@ -189,7 +193,7 @@ impl AssetChangeContext {
         let mut documents = Vec::new();
         let mut files = Vec::new();
         let mut paths = BTreeSet::new();
-        collect_files(&project.0.canonicalize()?, &mut paths, is_scene)?;
+        collect_files(&self.project.0.canonicalize()?, &mut paths, is_scene)?;
         paths.extend(tabs.iter().filter_map(|tab| tab.path.clone()));
         let mut reload = BTreeSet::new();
         let mut mapper = AssetPathChange {

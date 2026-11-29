@@ -22,7 +22,29 @@ pub enum PanelKind {
     Systems,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PanelKey {
+    kind: String,
+    instance: u32,
+}
+
 impl PanelKind {
+    pub(crate) fn key(self) -> PanelKey {
+        let (kind, instance) = match self {
+            Self::SceneTree => ("scene-tree", 0),
+            Self::Viewport(index) => ("viewport", u32::from(index)),
+            Self::Console => ("console", 0),
+            Self::Assets => ("assets", 0),
+            Self::Inspector => ("inspector", 0),
+            Self::Resources => ("resources", 0),
+            Self::Systems => ("systems", 0),
+        };
+        PanelKey {
+            kind: kind.into(),
+            instance,
+        }
+    }
+
     pub fn title(self) -> String {
         match self {
             PanelKind::SceneTree => "Scene Tree".into(),
@@ -42,9 +64,8 @@ impl PanelKind {
             PanelKind::Viewport(index) => Box::new(viewport::viewport_content(index)),
             PanelKind::Assets => Box::new(asset_browser::asset_browser_content()),
             PanelKind::Inspector => Box::new(inspector::inspector_content()),
-            PanelKind::Console | PanelKind::Resources | PanelKind::Systems => {
-                Box::new(empty_panel())
-            }
+            PanelKind::Console => Box::new(super::project_menu::console_content()),
+            PanelKind::Resources | PanelKind::Systems => Box::new(empty_panel()),
         }
     }
 }
@@ -60,6 +81,10 @@ impl Panels {
 
     pub fn ids(&self) -> impl Iterator<Item = PanelId> + '_ {
         (0..self.0.len() as u32).map(PanelId)
+    }
+
+    pub(crate) fn resolve(&self, key: &PanelKey) -> Option<PanelId> {
+        self.ids().find(|&id| self.get(id).key() == *key)
     }
 
     fn id_of(&self, kind: PanelKind) -> PanelId {

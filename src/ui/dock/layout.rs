@@ -13,7 +13,7 @@ pub struct NodeId(u32);
 pub struct PanelId(pub u32);
 
 /// Direction in which a split lays out its children.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Axis {
     /// Children side by side, left to right.
     #[default]
@@ -70,6 +70,14 @@ impl Default for DockLayout {
 impl DockLayout {
     pub fn root(&self) -> NodeId {
         self.root
+    }
+
+    pub fn first_leaf(&self) -> NodeId {
+        let mut node = self.root;
+        while let DockNode::Split { children, .. } = self.node(node) {
+            node = children[0];
+        }
+        node
     }
 
     pub fn node(&self, id: NodeId) -> &DockNode {
@@ -467,4 +475,119 @@ mod tests {
         assert_ne!(new_leaf, left);
         assert_eq!(layout.leaves().len(), 3);
     }
+}
+
+/// Disk representation independent of the registry order and transient dock node IDs.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum SavedDock {
+    Split(Axis, Vec<(SavedDock, f32)>),
+    Leaf {
+        tabs: Vec<super::super::panels::PanelKey>,
+        active: Option<super::super::panels::PanelKey>,
+    },
+}
+
+impl SavedDock {
+    pub fn capture(
+        layout: &DockLayout,
+        node: NodeId,
+        panels: &super::super::panels::Panels,
+    ) -> Self {
+        match layout.node(node) {
+            DockNode::Split {
+                axis,
+                children,
+                sizes,
+            } => Self::Split(
+                *axis,
+                children
+                    .iter()
+                    .zip(sizes)
+                    .map(|(&child, &size)| (Self::capture(layout, child, panels), size))
+                    .collect(),
+            ),
+            DockNode::Leaf { tabs, active } => Self::Leaf {
+                tabs: tabs.iter().map(|&id| panels.get(id).key()).collect(),
+                active: tabs.get(*active).map(|&id| panels.get(id).key()),
+            },
+        }
+    }
+
+    pub fn restore(&self, panels: &super::super::panels::Panels) -> DockLayout {
+        let mut layout = DockLayout::default();
+        if let Some(root) = self.insert(&mut layout, panels, &mut Default::default()) {
+            layout.set_root(root);
+        }
+        layout
+    }
+
+    fn insert(
+        &self,
+        layout: &mut DockLayout,
+        panels: &super::super::panels::Panels,
+        seen: &mut std::collections::HashSet<PanelId>,
+    ) -> Option<NodeId> {
+        match self {
+            Self::Split(axis, entries) => {
+                let children: Vec<_> = entries
+                    .iter()
+                    .filter_map(|(child, weight)| {
+                        let node = child.insert(layout, panels, seen)?;
+                        let weight = if weight.is_finite() && *weight > 0.0 {
+                            *weight
+                        } else {
+                            1.0
+                        };
+                        Some((node, weight))
+                    })
+                    .collect();
+                match children.as_slice() {
+                    [] => None,
+                    [(node, _)] => Some(*node),
+                    _ => Some(layout.add_split(*axis, children)),
+                }
+            }
+            Self::Leaf { tabs, active } => {
+                let tabs: Vec<_> = tabs
+                    .iter()
+                    .filter_map(|key| panels.resolve(key))
+                    .filter(|id| seen.insert(*id))
+                    .collect();
+                if tabs.is_empty() {
+                    return None;
+                }
+                let index = active
+                    .as_ref()
+                    .and_then(|key| panels.resolve(key))
+                    .and_then(|id| tabs.iter().position(|tab| *tab == id))
+                    .unwrap_or_default();
+                let node = layout.add_leaf(tabs);
+                layout.activate(node, index);
+                Some(node)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn saved_dock_survives_registration_order_and_missing_panels() {
+    use super::super::panels::{PanelKind, Panels, default_layout};
+
+    let panels = Panels::default();
+    let layout = default_layout(&panels);
+    let encoded = ron::to_string(&SavedDock::capture(&layout, layout.root(), &panels)).unwrap();
+    let saved: SavedDock = ron::from_str(&encoded).unwrap();
+    let mut reordered = Panels::default();
+    reordered.0.reverse();
+    let restored = saved.restore(&reordered);
+    assert_eq!(
+        SavedDock::capture(&restored, restored.root(), &reordered),
+        saved
+    );
+    reordered.0.retain(|kind| *kind != PanelKind::SceneTree);
+    let restored = saved.restore(&reordered);
+    let encoded =
+        ron::to_string(&SavedDock::capture(&restored, restored.root(), &reordered)).unwrap();
+    assert!(!encoded.contains("scene-tree"));
 }

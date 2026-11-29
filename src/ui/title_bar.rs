@@ -105,13 +105,22 @@ fn logo() -> impl Scene {
 }
 
 fn menus() -> impl Scene {
-    let items = ["Edit", "Debug", "Project", "Help"]
+    let items = ["Edit", "Debug"]
         .into_iter()
         .map(|title| bsn! { @menu_title(title) })
         .collect::<Vec<_>>();
+    let recents = crate::project_host::recent_projects();
     bsn! {
         Node { column_gap: px(16), align_items: AlignItems::Center, flex_shrink: 0.0 }
-        Children [ @file_menu() -- {items} ]
+        Children [
+            @file_menu()
+            --
+            {items}
+            --
+            @super::project_menu::project_menu(recents)
+            --
+            @menu_title("Help")
+        ]
     }
 }
 

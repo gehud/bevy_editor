@@ -27,7 +27,7 @@ use bevy::{
 use super::{EntityInspector, model_preview::model_node};
 use crate::{
     editing::Selection,
-    project::{PROJECT_ASSET_SOURCE, ProjectRoot},
+    project::{PROJECT_ASSET_SOURCE, ProjectRoot, ProjectSettings},
     ui::{
         asset_browser::{AssetDetails, inspection_request, reload_asset_inspection},
         icons,
@@ -81,7 +81,7 @@ fn start_source_import(world: &mut World) -> Result<(), Box<dyn std::error::Erro
     let project = world
         .get_resource::<ProjectRoot>()
         .ok_or("Open a project to import an asset")?;
-    let project = project.0.clone();
+    let assets = project.assets(world.get_resource::<ProjectSettings>());
     let Some(source) = rfd::FileDialog::new()
         .add_filter("Textures", ImageLoader::SUPPORTED_FILE_EXTENSIONS)
         .add_filter("glTF models", &["glb", "gltf"])
@@ -89,7 +89,6 @@ fn start_source_import(world: &mut World) -> Result<(), Box<dyn std::error::Erro
     else {
         return Ok(());
     };
-    let assets = project.join("assets");
     fs::create_dir_all(&assets)?;
     let assets = assets.canonicalize()?;
     let name = source.file_name().ok_or("Source has no file name")?;
@@ -122,7 +121,7 @@ fn start_source_import(world: &mut World) -> Result<(), Box<dyn std::error::Erro
     });
     world.insert_resource(SourceImport {
         task,
-        project,
+        project: project.0.clone(),
         entities: world.resource_ref::<Selection>().last_changed(),
         assets: world.resource_ref::<AssetSelection>().last_changed(),
     });
@@ -287,7 +286,11 @@ struct Draft {
 }
 
 impl Draft {
-    fn read(project: Option<&ProjectRoot>, path: &AssetPath) -> Result<Self, String> {
+    fn read(
+        project: Option<&ProjectRoot>,
+        settings: Option<&ProjectSettings>,
+        path: &AssetPath,
+    ) -> Result<Self, String> {
         if path.source().as_str() != Some(PROJECT_ASSET_SOURCE) {
             return Err("This asset source is read-only.".into());
         }
@@ -303,8 +306,7 @@ impl Draft {
             _ => return Err("No import settings are available for this file type.".into()),
         };
         let root = project
-            .0
-            .join("assets")
+            .assets(settings)
             .canonicalize()
             .map_err(|err| err.to_string())?;
         let source = root
@@ -408,6 +410,7 @@ pub(in crate::ui) fn sync_import_settings(
     mut assets: ResMut<AssetSelection>,
     entities: Res<Selection>,
     project: Option<Res<ProjectRoot>>,
+    settings: Option<Res<ProjectSettings>>,
     mut entity_view: Single<&mut Node, (With<EntityInspector>, Without<ImportBody>)>,
     mut asset_view: Single<(Entity, &mut Node, &mut ScrollPosition), With<ImportBody>>,
     server: Res<AssetServer>,
@@ -485,7 +488,7 @@ pub(in crate::ui) fn sync_import_settings(
                 }),
             ]);
         }
-        match Draft::read(project.as_deref(), path) {
+        match Draft::read(project.as_deref(), settings.as_deref(), path) {
             Ok(draft) => {
                 scenes.push(Box::new(label("Import Settings", ink::E6)));
                 let options = match &draft.settings {
@@ -639,7 +642,7 @@ mod tests {
     #[test]
     fn import_settings_round_trip_and_detect_external_changes() {
         let (_dir, root, path) = project_asset("test.png");
-        let mut draft = Draft::read(Some(&root), &path).unwrap();
+        let mut draft = Draft::read(Some(&root), None, &path).unwrap();
         let LoaderSettings::Image(settings) = &mut draft.settings else {
             panic!("expected image settings");
         };
@@ -647,7 +650,7 @@ mod tests {
         settings.sampler = bevy::image::ImageSampler::nearest();
         draft.save().unwrap();
 
-        let mut reopened = Draft::read(Some(&root), &path).unwrap();
+        let mut reopened = Draft::read(Some(&root), None, &path).unwrap();
         let LoaderSettings::Image(settings) = &mut reopened.settings else {
             panic!("expected image settings");
         };
@@ -665,17 +668,17 @@ mod tests {
     #[test]
     fn labeled_assets_share_source_settings_and_embedded_sources_are_read_only() {
         let (_dir, root, path) = project_asset("test.gltf");
-        let mut draft = Draft::read(Some(&root), &path.clone().with_label("Scene0")).unwrap();
+        let mut draft = Draft::read(Some(&root), None, &path.clone().with_label("Scene0")).unwrap();
         let LoaderSettings::Gltf(settings) = &mut draft.settings else {
             panic!("expected glTF settings");
         };
         settings.load_cameras = false;
         draft.save().unwrap();
-        let reopened = Draft::read(Some(&root), &path).unwrap();
+        let reopened = Draft::read(Some(&root), None, &path).unwrap();
         assert!(
             matches!(reopened.settings, LoaderSettings::Gltf(settings) if !settings.load_cameras)
         );
-        assert!(Draft::read(Some(&root), &path.with_source("embedded")).is_err());
+        assert!(Draft::read(Some(&root), None, &path.with_source("embedded")).is_err());
     }
 
     #[test]
@@ -806,7 +809,10 @@ fn change_asset(
     if world.contains_resource::<PendingAssetChange>() {
         return Err("An asset operation is already indexing project references".into());
     }
-    let root = asset_root(world.resource::<ProjectRoot>())?;
+    let root = asset_root(
+        world.resource::<ProjectRoot>(),
+        world.get_resource::<ProjectSettings>(),
+    )?;
     let destination = match action {
         FileOperation::Move => {
             let Some(destination) = rfd::FileDialog::new()
@@ -968,8 +974,8 @@ pub(in crate::ui) fn create_scene_asset(_: On<Activate>, mut commands: Commands)
             let project = world
                 .get_resource::<ProjectRoot>()
                 .ok_or("No project is open")?;
-            fs::create_dir_all(project.0.join("assets"))?;
-            let root = asset_root(project)?;
+            fs::create_dir_all(project.assets(world.get_resource::<ProjectSettings>()))?;
+            let root = asset_root(project, world.get_resource::<ProjectSettings>())?;
             let Some(path) = rfd::FileDialog::new()
                 .set_title("Create reusable scene")
                 .set_directory(&root)

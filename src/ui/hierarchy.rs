@@ -638,6 +638,7 @@ pub(super) fn scene_tree_shortcuts(
     mut commands: Commands,
     mut state: ResMut<SceneTreeState>,
     selection: Res<Selection>,
+    workspace: Res<crate::workspace::Workspace>,
     scene: Query<(), SceneFilter>,
 ) {
     // Keys typed into a text field are not shortcuts.
@@ -652,7 +653,9 @@ pub(super) fn scene_tree_shortcuts(
     } else {
         keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
     };
-    if modifier && keys.just_pressed(KeyCode::KeyZ) {
+    let shortcuts = &workspace.shortcuts;
+    let pressed = |binding: &str| crate::workspace::pressed(&keys, binding);
+    if modifier && pressed(&shortcuts.undo) {
         let redo = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         commands.queue(move |world: &mut World| step_history(world, redo));
         return;
@@ -660,24 +663,24 @@ pub(super) fn scene_tree_shortcuts(
     use crate::scene_edit::SceneClipboard;
     if modifier {
         let action = [
-            (KeyCode::KeyC, SceneClipboard::copy as fn(&mut World)),
-            (KeyCode::KeyV, SceneClipboard::paste),
-            (KeyCode::KeyD, SceneClipboard::duplicate),
+            (&shortcuts.copy, SceneClipboard::copy as fn(&mut World)),
+            (&shortcuts.paste, SceneClipboard::paste),
+            (&shortcuts.duplicate, SceneClipboard::duplicate),
         ]
         .into_iter()
-        .find_map(|(key, action)| keys.just_pressed(key).then_some(action));
+        .find_map(|(key, action)| pressed(key).then_some(action));
         if let Some(action) = action {
             commands.queue(action);
             return;
         }
     }
-    if keys.just_pressed(KeyCode::Delete) {
+    if pressed(&shortcuts.delete) {
         let edit = SceneEdit::Delete(selection.entities().to_vec());
         commands.queue(move |world: &mut World| {
             edit.commit(world);
         });
     }
-    if keys.just_pressed(KeyCode::F2)
+    if pressed(&shortcuts.rename)
         && let Some(primary) = selection.primary()
         && scene.contains(primary)
     {

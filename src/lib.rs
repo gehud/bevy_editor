@@ -10,17 +10,20 @@ mod editor_camera;
 mod grid;
 mod project;
 mod project_assets;
+mod project_host;
 mod scene_edit;
 mod scene_file;
 mod scene_instance;
 mod scene_selection;
 mod ui;
+mod workspace;
 
 use std::path::PathBuf;
 
 use bevy::{prelude::*, window::WindowResolution};
 
 pub use project::ProjectRoot;
+pub use project_host::{run_editor, run_project_editor};
 
 /// Everything the editor needs, including Bevy's `DefaultPlugins` and the editor window.
 pub struct EditorPlugin {
@@ -42,26 +45,43 @@ impl Default for EditorPlugin {
 impl Plugin for EditorPlugin {
     fn build(&self, app: &mut App) {
         if let Some(root) = &self.project {
-            if !root.is_dir() {
-                warn!("project folder {} does not exist", root.display());
+            let root = root.canonicalize().unwrap_or_else(|_| root.clone());
+            app.insert_resource(ProjectRoot(root));
+        }
+        app.init_resource::<project_host::BuildStatus>();
+        let root = app.world().get_resource::<ProjectRoot>().cloned();
+        if let Some(ProjectRoot(root)) = &root {
+            match project::ProjectSettings::load(root) {
+                Ok(settings) => {
+                    project::register_asset_sources(app, root, &settings);
+                    app.insert_resource(settings);
+                }
+                Err(err) => project_host::report(
+                    app.world_mut(),
+                    format!("Could not load project settings: {err}"),
+                ),
             }
-            app.insert_resource(ProjectRoot(root.clone()));
         }
-        if let Some(ProjectRoot(root)) = app.world().get_resource::<ProjectRoot>().cloned() {
-            project::register_asset_source(app, &root);
-        }
+        app.insert_resource(workspace::Workspace::load(root.as_ref()));
         ui::register_asset_inspection_source(app);
-        app.add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Bevy Editor".into(),
-                // Sized like the design's window; the editor draws its own title bar.
-                resolution: WindowResolution::new(1660, 880),
-                decorations: false,
-                ..default()
-            }),
-            close_when_requested: false,
-            ..default()
-        }))
+        app.add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "Bevy Editor".into(),
+                        // Sized like the design's window; the editor draws its own title bar.
+                        resolution: WindowResolution::new(1660, 880),
+                        decorations: false,
+                        ..default()
+                    }),
+                    close_when_requested: false,
+                    ..default()
+                }),
+        )
         .add_plugins((
             ui::EditorUiPlugin,
             editing::EditingPlugin,
@@ -71,7 +91,9 @@ impl Plugin for EditorPlugin {
             grid::InfiniteGridPlugin,
             dev::DevPlugin,
         ));
-        app.add_systems(Startup, ui::register_demo_assets);
+        app.add_systems(Startup, ui::register_demo_assets)
+            .add_systems(PostStartup, workspace::restore)
+            .add_systems(Last, (workspace::tick, project_host::poll).chain());
         if self.demo_scene {
             app.add_systems(Startup, ui::spawn_demo_scene);
         }
