@@ -24,7 +24,7 @@ scene. The standalone sample runs the gameplay systems. [Panel definitions](src/
 
 ## Milestones
 
-Milestones 1 and 2 are complete for editor authoring. Asset operations can
+Milestone 1 is complete for editor authoring. Milestone 2 implementation is complete. Asset operations can
 build on the document edit interface. Project integration can begin alongside authoring work.
 Play mode then has a document to run and a game target that understands its types.
 
@@ -108,7 +108,8 @@ viewports. A desktop check showed an orthographic top view alongside perspective
 **Acceptance checks.** The desktop sample texture picker assigns a source-qualified image handle.
 The headless authoring test assigns a handle, duplicates a subtree, applies and undoes a group
 move, and reopens the scene with the handle and both internal references intact. Desktop checks
-cover mixed-value labels and same-frame viewport resizing.
+cover mixed-value labels and same-frame viewport resizing. The interactive group-drag check
+in two viewports is still unverified.
 
 ### 3. Manage assets and reusable scenes
 
