@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 
 use super::axis_gizmo::axis_gizmo;
-use super::transform_gizmo::{self, Tool, tool_button};
+use super::transform_gizmo::{self, GizmoOption, Tool, tool_button};
 use crate::ui::icons;
 
 use super::{
@@ -81,6 +81,10 @@ fn viewport_toolbar() -> impl Scene {
                 @transform_gizmo::snap_button()
                 --
                 @transform_gizmo::snap_step()
+                --
+                @transform_gizmo::gizmo_option(GizmoOption::Axes, "World")
+                --
+                @transform_gizmo::gizmo_option(GizmoOption::Pivot, "Primary")
             ]
         ]
     }

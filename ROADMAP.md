@@ -92,8 +92,9 @@ across fresh entity allocations and distinguish separate instances of the same l
   keeps the original parent, and pasting creates roots in the active tab. Undo removes the copies.
 - [ ] Edit shared components across a selection, including mixed values. Use the same edit
   operations for an inspector field, a shortcut and a viewport handle.
-- [ ] Extend the gizmo with local/world axes, a choice of pivot, group transforms and editable
-  snap increments. Verify that selecting both a parent and child applies the group delta once.
+- [x] Use local or world axes, the primary entity or selection center as pivot, and editable
+  move, rotate and scale snap increments. Group transforms are undoable. A selected child inherits
+  its selected parent’s delta once.
 - [x] Update the viewport camera and projection in the same frame as its render target resizes.
 
 **Verified.** The sample editor picker added `Health` and changed `Team` from Red to Blue. Tests

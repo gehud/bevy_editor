@@ -1,9 +1,13 @@
-//! Screen-space handles for editing the primary scene selection in any viewport.
+//! Screen-space handles for editing scene selections in any viewport.
 
 use std::f32::consts::TAU;
 
 use bevy::{
-    feathers::palette,
+    feathers::{
+        controls::{FeathersNumberInput, NumberInputValue},
+        palette,
+    },
+    math::Affine3A,
     picking::{
         events::{PointerClick, PointerDrag, PointerPress},
         hover::Hovered,
@@ -11,7 +15,7 @@ use bevy::{
     prelude::*,
     transform::TransformSystems,
     ui::{UiGlobalTransform, UiSystems, widget::ViewportNode},
-    ui_widgets::Button,
+    ui_widgets::{Button, ValueChange},
     window::WindowFocused,
 };
 
@@ -43,21 +47,60 @@ pub(super) enum Tool {
     Scale,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource)]
 struct Tools {
     tool: Tool,
     snap: bool,
+    local_axes: bool,
+    center_pivot: bool,
+    move_step: f32,
+    rotate_step: f32,
+    scale_step: f32,
     drag: Option<Drag>,
 }
 
-#[derive(Clone, Copy)]
+impl Default for Tools {
+    fn default() -> Self {
+        Self {
+            tool: Tool::Select,
+            snap: false,
+            local_axes: false,
+            center_pivot: false,
+            move_step: MOVE_STEP,
+            rotate_step: ROTATE_STEP,
+            scale_step: SCALE_STEP * 100.0,
+            drag: None,
+        }
+    }
+}
+
+impl Tools {
+    fn step(&self) -> f32 {
+        match self.tool {
+            Tool::Select => self.move_step,
+            Tool::Move => self.move_step,
+            Tool::Rotate => self.rotate_step,
+            Tool::Scale => self.scale_step,
+        }
+    }
+}
+
 struct Drag {
-    target: Entity,
+    selection: Selection,
     handle: Entity,
-    parent: Option<Entity>,
-    initial: Transform,
+    targets: Vec<DragTarget>,
     pointer: Vec2,
     kind: DragKind,
+    pivot: Vec3,
+    basis: Quat,
+}
+
+struct DragTarget {
+    entity: Entity,
+    initial: Transform,
+    parent: Option<Entity>,
+    parent_world: Affine3A,
+    global: Affine3A,
 }
 
 #[derive(Clone, Copy)]
@@ -167,17 +210,61 @@ pub(super) fn snap_button() -> impl Scene {
 
 pub(super) fn snap_step() -> impl Scene {
     bsn! {
+        @FeathersNumberInput
+        Node { width: px(47), height: px(18), flex_shrink: 0.0 }
+        NumberInputValue::F32(MOVE_STEP)
+        SnapStep
+        on(change_snap_step)
+    }
+}
+
+fn change_snap_step(event: On<ValueChange<f32>>, mut tools: ResMut<Tools>) {
+    if !event.is_final || !event.value.is_finite() || event.value <= 0.0 {
+        return;
+    }
+    match tools.tool {
+        Tool::Select | Tool::Move => tools.move_step = event.value,
+        Tool::Rotate => tools.rotate_step = event.value,
+        Tool::Scale => tools.scale_step = event.value,
+    }
+}
+
+#[derive(Component, Clone, Copy)]
+pub(super) enum GizmoOption {
+    Axes,
+    Pivot,
+}
+
+pub(super) fn gizmo_option(option: GizmoOption, initial: &'static str) -> impl Scene {
+    bsn! {
+        Button
         Node {
-            min_width: px(40),
-            height: px(18),
-            padding: UiRect::horizontal(px(4)),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
+            height: px(18), padding: UiRect::horizontal(px(4)), align_items: AlignItems::Center,
+            border_radius: BorderRadius::all(px(3)), flex_shrink: 0.0
         }
-        Children [
-            @label("", ink::B9B9)
-            SnapStep
-        ]
+        BackgroundColor(colors::ITEM_BG)
+        option
+        on(toggle_gizmo_option)
+        Children [ @label(initial, ink::B9B9) Pickable::IGNORE ]
+    }
+}
+
+fn toggle_gizmo_option(
+    event: On<PointerClick>,
+    options: Query<&GizmoOption>,
+    mut tools: ResMut<Tools>,
+    mut commands: Commands,
+) {
+    if event.button != PointerButton::Primary {
+        return;
+    }
+    match options.get(event.entity) {
+        Ok(GizmoOption::Axes) => tools.local_axes = !tools.local_axes,
+        Ok(GizmoOption::Pivot) => tools.center_pivot = !tools.center_pivot,
+        Err(_) => return,
+    }
+    if tools.drag.take().is_some() {
+        commands.queue(|world: &mut World| TransformPreview::finish(world, false));
     }
 }
 
@@ -191,7 +278,10 @@ fn update_toolbar(
     tools: Res<Tools>,
     mut buttons: Query<(&Tool, &mut BackgroundColor)>,
     mut snap_buttons: Query<&mut BackgroundColor, (With<SnapButton>, Without<Tool>)>,
-    mut steps: Query<&mut Text, With<SnapStep>>,
+    steps: Query<(Entity, &NumberInputValue), With<SnapStep>>,
+    options: Query<(&GizmoOption, &Children)>,
+    mut labels: Query<&mut Text>,
+    mut commands: Commands,
 ) {
     for (tool, mut background) in &mut buttons {
         let color = if *tool == tools.tool {
@@ -209,15 +299,24 @@ fn update_toolbar(
     for mut background in &mut snap_buttons {
         background.set_if_neq(BackgroundColor(snap_bg));
     }
-    let step = match tools.tool {
-        Tool::Select => "",
-        Tool::Move => "0.50",
-        Tool::Rotate => "15°",
-        Tool::Scale => "10%",
-    };
-    for mut text in &mut steps {
-        if text.0 != step {
-            step.clone_into(&mut text.0);
+    let step = NumberInputValue::F32(tools.step());
+    for (entity, current) in &steps {
+        if *current != step {
+            commands.entity(entity).insert(step);
+        }
+    }
+    for (option, children) in &options {
+        let Ok(mut label) = labels.get_mut(children[0]) else {
+            continue;
+        };
+        let text = match option {
+            GizmoOption::Axes if tools.local_axes => "Local",
+            GizmoOption::Axes => "World",
+            GizmoOption::Pivot if tools.center_pivot => "Center",
+            GizmoOption::Pivot => "Primary",
+        };
+        if label.0 != text {
+            text.clone_into(&mut label.0);
         }
     }
 }
@@ -295,12 +394,10 @@ type Viewports<'w, 's> = Query<
 type Cameras<'w, 's> = Query<'w, 's, (&'static Camera, &'static GlobalTransform)>;
 
 /// Project normalized handle geometry independently for each viewport.
-#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 fn position_handles(
     tools: Res<Tools>,
     selection: Res<Selection>,
-    selected: Query<(&Transform, &GlobalTransform, Option<&ChildOf>), SceneFilter>,
-    globals: Query<&GlobalTransform>,
+    selected: Targets,
     viewports: Query<(&ViewportNode, &ComputedNode, &Children)>,
     cameras: Cameras,
     mut handles: Query<(
@@ -316,8 +413,9 @@ fn position_handles(
     let target = selection
         .primary()
         .and_then(|entity| selected.get(entity).ok());
+    let frame = target.map(|(_, target, _)| gizmo_frame(&tools, &selection, &selected, target));
     for (viewport, computed, children) in &viewports {
-        let projection = target.and_then(|(local, target, parent)| {
+        let projection = frame.and_then(|(origin, basis)| {
             let (camera, camera_transform) = cameras.get(viewport.camera?).ok()?;
             let size = computed.size() * computed.inverse_scale_factor();
             if !camera.is_active || size.min_element() <= 0.0 {
@@ -330,23 +428,10 @@ fn position_handles(
                     .ok()
                     .map(|point| point * ratio)
             };
-            let origin = target.translation();
             let center = project(origin)?;
             let probe = camera_transform.translation().distance(origin).max(1.0);
             let up = project(origin + *camera_transform.up() * probe)?;
             let scale = RADIUS * probe / (up - center).length();
-            let parent = parent.and_then(|parent| globals.get(parent.parent()).ok());
-            let basis = if tools.tool == Tool::Scale {
-                Mat3::from_cols_array_2d(&AXES.map(|axis| {
-                    let axis = local.rotation * axis;
-                    parent
-                        .map_or(axis, |parent| parent.affine().transform_vector3(axis))
-                        .normalize_or_zero()
-                        .to_array()
-                }))
-            } else {
-                Mat3::IDENTITY
-            };
             scale
                 .is_finite()
                 .then_some(move |point| project(origin + basis * point * scale))
@@ -354,8 +439,12 @@ fn position_handles(
 
         let highlighted_axis = children.iter().find_map(|child| {
             let (handle, _, _, _, _, hovered) = handles.get(child).ok()?;
-            (handle.tool == tools.tool && tools.drag.map_or(hovered.0, |drag| drag.handle == child))
-                .then_some(handle.axis)
+            (handle.tool == tools.tool
+                && tools
+                    .drag
+                    .as_ref()
+                    .map_or(hovered.0, |drag| drag.handle == child))
+            .then_some(handle.axis)
         });
         for &child in children {
             let Ok((handle, mut screen, mut node, mut transform, fill, _)) = handles.get_mut(child)
@@ -418,6 +507,76 @@ fn position_handles(
     }
 }
 
+type Targets<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Transform,
+        &'static GlobalTransform,
+        Option<&'static ChildOf>,
+    ),
+    SceneFilter,
+>;
+
+fn gizmo_frame(
+    tools: &Tools,
+    selection: &Selection,
+    targets: &Targets,
+    primary: &GlobalTransform,
+) -> (Vec3, Quat) {
+    let pivot = if tools.center_pivot {
+        let (sum, count) = selection
+            .entities()
+            .iter()
+            .filter_map(|&entity| targets.get(entity).ok())
+            .fold((Vec3::ZERO, 0), |(sum, count), (_, global, _)| {
+                (sum + global.translation(), count + 1)
+            });
+        sum / count.max(1) as f32
+    } else {
+        primary.translation()
+    };
+    let determinant = primary.affine().matrix3.determinant();
+    let basis = if tools.local_axes && determinant.is_finite() && determinant != 0.0 {
+        primary.rotation()
+    } else {
+        Quat::IDENTITY
+    };
+    (pivot, basis)
+}
+
+fn drag_targets(
+    selection: &Selection,
+    targets: &Targets,
+    parents: &Query<&ChildOf>,
+    globals: &Query<&GlobalTransform>,
+) -> Vec<DragTarget> {
+    selection
+        .entities()
+        .iter()
+        .copied()
+        .filter(|&entity| {
+            !parents
+                .iter_ancestors(entity)
+                .any(|ancestor| selection.contains(ancestor) && targets.contains(ancestor))
+        })
+        .filter_map(|entity| {
+            let (initial, global, parent) = targets.get(entity).ok()?;
+            let parent = parent.map(ChildOf::parent);
+            let parent_world = parent
+                .and_then(|id| globals.get(id).ok())
+                .map_or(Affine3A::IDENTITY, GlobalTransform::affine);
+            (parent_world.matrix3.determinant().abs() > f32::EPSILON).then_some(DragTarget {
+                entity,
+                initial: *initial,
+                parent,
+                parent_world,
+                global: global.affine(),
+            })
+        })
+        .collect()
+}
+
 #[expect(clippy::too_many_arguments, reason = "a Bevy observer")]
 fn begin_drag(
     mut press: On<PointerPress>,
@@ -425,7 +584,9 @@ fn begin_drag(
     selection: Res<Selection>,
     viewports: Viewports,
     cameras: Cameras,
-    targets: Query<(&Transform, &GlobalTransform, Option<&ChildOf>), SceneFilter>,
+    targets: Targets,
+    parents: Query<&ChildOf>,
+    globals: Query<&GlobalTransform>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut tools: ResMut<Tools>,
     mut commands: Commands,
@@ -442,7 +603,7 @@ fn begin_drag(
     let Some(target) = selection.primary() else {
         return;
     };
-    let Ok((&initial, global, parent)) = targets.get(target) else {
+    let Ok((_, global, _)) = targets.get(target) else {
         return;
     };
     let Ok((viewport, node, transform)) = viewports.get(viewport.parent()) else {
@@ -452,14 +613,15 @@ fn begin_drag(
         return;
     }
     let pointer = press.pointer.position;
-    let axis = AXES[handle.axis];
+    let (pivot, basis) = gizmo_frame(&tools, &selection, &targets, global);
+    let axis = basis * AXES[handle.axis];
     let kind = match handle.tool {
         Tool::Select => return,
         Tool::Move => {
             let Some(ray) = viewport_ray(pointer, viewport, node, transform, &cameras) else {
                 return;
             };
-            let origin = global.translation();
+            let origin = pivot;
             let Ok(plane) = Dir3::new(*ray.direction - axis * ray.direction.dot(axis)) else {
                 return;
             };
@@ -475,7 +637,7 @@ fn begin_drag(
         }
         Tool::Rotate => {
             let Ok(axis) = Dir3::new(axis) else { return };
-            let origin = global.translation();
+            let origin = pivot;
             let motion = viewport_ray(pointer, viewport, node, transform, &cameras)
                 .filter(|ray| ray.direction.dot(*axis).abs() > 0.2)
                 .and_then(|ray| ring_direction(ray, origin, axis))
@@ -490,17 +652,24 @@ fn begin_drag(
             offset: screen.0,
         },
     };
-    let parent = parent.map(ChildOf::parent);
+    let group = drag_targets(&selection, &targets, &parents, &globals);
+    if group.is_empty() {
+        return;
+    }
+    let preview = group
+        .iter()
+        .map(|target| (target.entity, target.initial, target.parent))
+        .collect();
     tools.drag = Some(Drag {
-        target,
+        selection: selection.clone(),
         handle: press.entity,
-        parent,
-        initial,
+        targets: group,
         pointer,
         kind,
+        pivot,
+        basis,
     });
-    commands
-        .queue(move |world: &mut World| TransformPreview::begin(world, target, initial, parent));
+    commands.queue(move |world: &mut World| TransformPreview::begin_group(world, preview));
 }
 
 fn axis_position(ray: Ray3d, origin: Vec3, axis: Vec3, plane: Dir3) -> Option<f32> {
@@ -508,7 +677,6 @@ fn axis_position(ray: Ray3d, origin: Vec3, axis: Vec3, plane: Dir3) -> Option<f3
     Some((ray.get_point(distance) - origin).dot(axis))
 }
 
-#[expect(clippy::too_many_arguments, reason = "a Bevy observer")]
 fn drag_handle(
     mut event: On<PointerDrag>,
     tools: Res<Tools>,
@@ -516,17 +684,20 @@ fn drag_handle(
     handles: Query<&ChildOf, With<HandleSegment>>,
     viewports: Viewports,
     cameras: Cameras,
-    globals: Query<&GlobalTransform>,
     mut commands: Commands,
 ) {
     if event.button != PointerButton::Primary {
         return;
     }
     event.propagate(false);
-    let Some(drag) = tools.drag.filter(|drag| drag.handle == event.entity) else {
+    let Some(drag) = tools
+        .drag
+        .as_ref()
+        .filter(|drag| drag.handle == event.entity)
+    else {
         return;
     };
-    if selection.primary() != Some(drag.target) {
+    if *selection != drag.selection {
         return;
     }
     let Ok(parent) = handles.get(event.entity) else {
@@ -542,15 +713,9 @@ fn drag_handle(
     {
         return;
     }
-    let parent = drag
-        .parent
-        .and_then(|parent| globals.get(parent).ok())
-        .copied()
-        .unwrap_or_default();
     let pointer = event.pointer.position;
     let displacement = pointer - drag.pointer;
-    let mut transform = drag.initial;
-    match drag.kind {
+    let delta = match drag.kind {
         DragKind::Move {
             origin,
             axis,
@@ -563,17 +728,10 @@ fn drag_handle(
             let Some(position) = axis_position(ray, origin, axis, plane) else {
                 return;
             };
-            let distance = snap(position - start, MOVE_STEP, tools.snap);
-            let delta = parent.affine().inverse().transform_vector3(axis * distance);
-            if delta.is_finite() {
-                transform.translation = drag.initial.translation + delta;
-            }
+            let distance = snap(position - start, tools.move_step, tools.snap);
+            Affine3A::from_translation(axis * distance)
         }
         DragKind::Rotate { axis, motion } => {
-            let Ok(local_axis) = Dir3::new(parent.affine().inverse().transform_vector3(*axis))
-            else {
-                return;
-            };
             let radians = match motion {
                 RotationMotion::Ring { origin, start } => {
                     let Some(direction) =
@@ -587,25 +745,77 @@ fn drag_handle(
                 // A nearly edge-on ring has no stable intersection with the pointer ray.
                 RotationMotion::Tangent(tangent) => displacement.dot(tangent) / RADIUS,
             };
-            let radians = snap(radians, ROTATE_STEP.to_radians(), tools.snap);
-            transform.rotation =
-                (Quat::from_axis_angle(*local_axis, radians) * drag.initial.rotation).normalize();
+            let radians = snap(radians, tools.rotate_step.to_radians(), tools.snap);
+            around_pivot(
+                Affine3A::from_quat(Quat::from_axis_angle(*axis, radians)),
+                drag.pivot,
+            )
         }
         DragKind::Scale { axis, offset } => {
             let change = displacement.dot(offset) / offset.length_squared();
-            let factor = 1.0 + snap(change, SCALE_STEP, tools.snap);
-            if factor.is_finite() {
-                let initial = drag.initial.scale[axis];
-                transform.scale[axis] = if initial == 0.0 {
-                    factor - 1.0
-                } else {
-                    initial * factor.max(0.001)
-                };
-            }
+            let factor = 1.0 + snap(change, tools.scale_step / 100.0, tools.snap);
+            let mut scale = Vec3::ONE;
+            scale[axis] = factor.max(0.001);
+            around_pivot(
+                Affine3A::from_quat(drag.basis)
+                    * Affine3A::from_scale(scale)
+                    * Affine3A::from_quat(drag.basis.inverse()),
+                drag.pivot,
+            )
         }
-    }
-    commands
-        .queue(move |world: &mut World| TransformPreview::update(world, drag.target, transform));
+    };
+    let Some(changes) = apply_group_delta(
+        &drag.targets,
+        delta,
+        matches!(drag.kind, DragKind::Move { .. }),
+    ) else {
+        return;
+    };
+    commands.queue(move |world: &mut World| TransformPreview::update_group(world, changes));
+}
+
+fn apply_group_delta(
+    targets: &[DragTarget],
+    delta: Affine3A,
+    translate_only: bool,
+) -> Option<Vec<(Entity, Transform)>> {
+    targets
+        .iter()
+        .map(|target| {
+            let transform = if translate_only {
+                Transform {
+                    translation: target.initial.translation
+                        + target
+                            .parent_world
+                            .inverse()
+                            .transform_vector3(delta.translation.into()),
+                    ..target.initial
+                }
+            } else if delta == Affine3A::IDENTITY {
+                target.initial
+            } else {
+                let local = target.parent_world.inverse() * delta * target.global;
+                let determinant = local.matrix3.determinant();
+                if !determinant.is_finite() || determinant == 0.0 {
+                    return None;
+                }
+                let (scale, rotation, translation) = local.to_scale_rotation_translation();
+                Transform {
+                    translation,
+                    rotation,
+                    scale,
+                }
+            };
+            (transform.translation.is_finite()
+                && transform.rotation.is_finite()
+                && transform.scale.is_finite())
+            .then_some((target.entity, transform))
+        })
+        .collect()
+}
+
+fn around_pivot(delta: Affine3A, pivot: Vec3) -> Affine3A {
+    Affine3A::from_translation(pivot) * delta * Affine3A::from_translation(-pivot)
 }
 
 fn ring_direction(ray: Ray3d, origin: Vec3, axis: Dir3) -> Option<Vec3> {
@@ -631,16 +841,85 @@ fn finish_drag(
     mut commands: Commands,
 ) {
     let focus_lost = window_focus.read().any(|event| !event.focused);
-    let Some(drag) = tools.drag else {
+    let Some(drag) = tools.drag.as_ref() else {
         return;
     };
     let cancel = keys.just_pressed(KeyCode::Escape)
         || focus_lost
-        || selection.primary() != Some(drag.target)
+        || *selection != drag.selection
         || !handles.contains(drag.handle);
     if cancel || !mouse.pressed(MouseButton::Left) {
         tools.drag = None;
         let commit = !cancel && mouse.just_released(MouseButton::Left);
         commands.queue(move |world: &mut World| TransformPreview::finish(world, commit));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn selected_children_inherit_group_delta_once() {
+        let mut world = World::new();
+        let parent = world.spawn(Transform::default()).id();
+        let child = world
+            .spawn((Transform::from_xyz(2.0, 0.0, 0.0), ChildOf(parent)))
+            .id();
+        let sibling = world.spawn(Transform::default()).id();
+        let mut selection = Selection::default();
+        selection.add(parent);
+        selection.add(child);
+        selection.add(sibling);
+        world.insert_resource(selection);
+        world.init_resource::<crate::scene_file::SceneDocuments>();
+
+        let changes = world
+            .run_system_once(
+                |selection: Res<Selection>,
+                 targets: Targets,
+                 parents: Query<&ChildOf>,
+                 globals: Query<&GlobalTransform>| {
+                    let group = drag_targets(&selection, &targets, &parents, &globals);
+                    apply_group_delta(&group, Affine3A::from_translation(Vec3::X), true).unwrap()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            changes
+                .iter()
+                .map(|&(entity, _)| entity)
+                .collect::<Vec<_>>(),
+            [parent, sibling]
+        );
+        TransformPreview::begin_group(
+            &mut world,
+            vec![
+                (parent, Transform::default(), None),
+                (sibling, Transform::default(), None),
+            ],
+        );
+        TransformPreview::update_group(&mut world, changes);
+        TransformPreview::finish(&mut world, true);
+        let parent_world = world.get::<Transform>(parent).unwrap();
+        let child_local = world.get::<Transform>(child).unwrap();
+        assert_eq!(
+            parent_world.transform_point(child_local.translation),
+            Vec3::X * 3.0
+        );
+        crate::scene_edit::step_history(&mut world, false);
+        assert_eq!(
+            world.get::<Transform>(parent).unwrap().translation,
+            Vec3::ZERO
+        );
+        assert_eq!(
+            world.get::<Transform>(sibling).unwrap().translation,
+            Vec3::ZERO
+        );
+        assert_eq!(
+            world.get::<Transform>(child).unwrap().translation,
+            Vec3::X * 2.0
+        );
     }
 }

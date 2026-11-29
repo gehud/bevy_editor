@@ -282,65 +282,91 @@ fn record(world: &mut World, entry: HistoryEntry) {
     }
 }
 
-/// One in-progress transform in the active document. Only the last preview is applied to
-/// the world, and its original value stays available until the drag commits or is canceled.
+/// One in-progress transform edit. A group drag is recorded as one history entry.
 #[derive(Resource)]
-pub(crate) struct TransformPreview {
-    entity: Entity,
-    parent: Option<Entity>,
-    initial: Transform,
-    current: Transform,
-}
+pub(crate) struct TransformPreview(Vec<Change>);
 
 impl TransformPreview {
+    #[cfg(test)]
     pub fn begin(world: &mut World, entity: Entity, initial: Transform, parent: Option<Entity>) {
+        Self::begin_group(world, vec![(entity, initial, parent)]);
+    }
+
+    pub fn begin_group(world: &mut World, initial: Vec<(Entity, Transform, Option<Entity>)>) {
         cancel_previews(world);
-        if is_active(world, entity) && Value::Transform(initial, parent).matches(world, entity) {
-            world.insert_resource(Self {
+        let changes: Vec<_> = initial
+            .into_iter()
+            .map(|(entity, transform, parent)| Change {
                 entity,
-                parent,
-                initial,
-                current: initial,
-            });
+                before: Value::Transform(transform, parent),
+                after: Value::Transform(transform, parent),
+            })
+            .collect();
+        let preview = Self(changes);
+        if !preview.0.is_empty() && preview.is_current(world) {
+            world.insert_resource(preview);
         }
     }
 
+    #[cfg(test)]
     pub fn update(world: &mut World, entity: Entity, next: Transform) {
-        let Some(preview) = world.get_resource::<Self>() else {
+        Self::update_group(world, vec![(entity, next)]);
+    }
+
+    pub fn update_group(world: &mut World, next: Vec<(Entity, Transform)>) {
+        let Some(mut preview) = world.remove_resource::<Self>() else {
             return;
         };
-        if preview.entity != entity || !preview.is_current(world) {
-            return;
+        if preview.0.len() == next.len()
+            && preview
+                .0
+                .iter()
+                .zip(&next)
+                .all(|(change, (entity, _))| change.entity == *entity)
+            && preview.is_current(world)
+        {
+            for (change, (entity, transform)) in preview.0.iter_mut().zip(next) {
+                if let Value::Transform(current, _) = &mut change.after {
+                    world
+                        .get_mut::<Transform>(entity)
+                        .unwrap()
+                        .set_if_neq(transform);
+                    *current = transform;
+                }
+            }
         }
-        world.get_mut::<Transform>(entity).unwrap().set_if_neq(next);
-        world.resource_mut::<Self>().current = next;
+        world.insert_resource(preview);
     }
 
     pub fn finish(world: &mut World, commit: bool) {
         let Some(preview) = world.remove_resource::<Self>() else {
             return;
         };
-        if preview.initial == preview.current || !preview.is_current(world) {
-            return;
-        }
-        let before = Value::Transform(preview.initial, preview.parent);
-        if commit {
-            record(
-                world,
-                HistoryEntry::Values(vec![Change {
-                    entity: preview.entity,
-                    before,
-                    after: Value::Transform(preview.current, preview.parent),
-                }]),
-            );
+        if commit && preview.is_current(world) {
+            let changes: Vec<_> = preview
+                .0
+                .into_iter()
+                .filter(|change| change.before != change.after)
+                .collect();
+            if !changes.is_empty() {
+                record(world, HistoryEntry::Values(changes));
+            }
         } else {
-            before.write(&mut world.entity_mut(preview.entity));
+            for change in preview.0 {
+                if change.before != change.after
+                    && is_active(world, change.entity)
+                    && change.after.matches(world, change.entity)
+                {
+                    change.before.write(&mut world.entity_mut(change.entity));
+                }
+            }
         }
     }
 
     fn is_current(&self, world: &World) -> bool {
-        is_active(world, self.entity)
-            && Value::Transform(self.current, self.parent).matches(world, self.entity)
+        self.0.iter().all(|change| {
+            is_active(world, change.entity) && change.after.matches(world, change.entity)
+        })
     }
 }
 
