@@ -6,7 +6,10 @@ use bevy::{
     world_serialization::WorldInstance,
 };
 
-use crate::{editing::Selection, scene_file::SceneDocuments};
+use crate::{
+    editing::{SceneContent, Selection},
+    scene_file::SceneDocuments,
+};
 
 use super::{Deletion, HistoryEntry, RootOrder, cancel_previews, is_active, record};
 
@@ -133,7 +136,7 @@ impl SceneClipboard {
             .map(|entity| (entity, entity))
             .collect();
         for entry in &self.scene.entities {
-            map.insert(entry.entity, world.spawn_empty().id());
+            map.insert(entry.entity, world.spawn(SceneContent).id());
         }
         if let Err(error) = self.scene.write_to_world(world, &mut map) {
             warn!("Could not paste scene entities: {error}");

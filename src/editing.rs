@@ -14,12 +14,31 @@ impl Plugin for EditingPlugin {
 /// Marks entities that belong to the editor itself (editor cameras, the grid, …) rather than to
 /// the scene being edited. They are hidden from the Scene Tree and other scene views.
 ///
-/// UI entities (with a [`Node`]) are always treated as editor-only and need no marker.
+/// Mark editor-owned entities that have a [`Transform`], even when they also have a [`Node`].
 #[derive(Component, Clone, Copy, Default)]
 pub struct EditorOnly;
 
-/// Entities shown in the Scene Tree and managed by scene file operations.
-pub(crate) type SceneFilter = (With<Transform>, Without<EditorOnly>, Without<Node>);
+/// Places an entity in the active scene document. Use this when spawning game UI or entities
+/// without a transform into the editor. Opened scenes and editor-created entities are marked
+/// automatically. This marker is editor state and is omitted from game scenes and snapshots.
+#[derive(Component, Clone, Copy, Default)]
+pub struct SceneContent;
+
+pub(crate) type SceneFilter = (
+    Without<EditorOnly>,
+    Or<(
+        With<SceneContent>,
+        With<crate::scene_instance::InstanceMember>,
+        (With<Transform>, Without<Node>),
+    )>,
+);
+
+pub(crate) fn belongs_to_scene(entity: EntityRef) -> bool {
+    !entity.contains::<EditorOnly>()
+        && (entity.contains::<SceneContent>()
+            || entity.contains::<crate::scene_instance::InstanceMember>()
+            || (entity.contains::<Transform>() && !entity.contains::<Node>()))
+}
 
 /// The entities selected in the editor, in the order they were selected.
 ///
@@ -77,7 +96,7 @@ impl Selection {
     }
 }
 
-fn clear_despawned_selection(mut selection: ResMut<Selection>, entities: Query<()>) {
+fn clear_despawned_selection(mut selection: ResMut<Selection>, entities: Query<(), SceneFilter>) {
     // Check first, so the resource is only marked changed when something was despawned.
     if selection.0.iter().any(|entity| !entities.contains(*entity)) {
         selection.0.retain(|entity| entities.contains(*entity));

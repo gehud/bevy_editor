@@ -24,7 +24,7 @@ use hierarchy::HierarchyMove;
 pub(crate) use hierarchy::{HierarchyDrop, RootOrder};
 
 use crate::{
-    editing::{EditorOnly, Selection},
+    editing::{SceneContent, Selection, belongs_to_scene},
     scene_file::{InactiveScene, SceneDocuments},
 };
 
@@ -186,7 +186,7 @@ impl SceneEdit {
         }
         cancel_previews(world);
         let previous_selection = world.resource::<Selection>().clone();
-        let mut entity = world.spawn(bundle);
+        let mut entity = world.spawn((SceneContent, bundle));
         if let Some(parent) = parent {
             entity.insert(ChildOf(parent));
         }
@@ -508,9 +508,7 @@ fn is_authored(world: &World, entity: Entity) -> bool {
 
 fn is_active(world: &World, entity: Entity) -> bool {
     world.get_entity(entity).is_ok_and(|entity| {
-        entity.contains::<Transform>()
-            && !entity.contains::<EditorOnly>()
-            && !entity.contains::<Node>()
+        belongs_to_scene(entity)
             && !entity.contains::<InactiveScene>()
             && !entity.contains::<DeletedScene>()
             && !entity.contains::<bevy::ecs::entity_disabling::Disabled>()
@@ -520,6 +518,7 @@ fn is_active(world: &World, entity: Entity) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editing::EditorOnly;
 
     #[test]
     fn batch_edits_restore_missing_names_and_track_saved_history() {

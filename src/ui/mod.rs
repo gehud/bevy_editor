@@ -136,7 +136,12 @@ impl Plugin for EditorUiPlugin {
             )
             .add_systems(
                 PostUpdate,
-                axis_gizmo::update_axis_gizmos.before(bevy::ui::UiSystems::Layout),
+                (
+                    axis_gizmo::update_axis_gizmos.before(bevy::ui::UiSystems::Layout),
+                    isolate_game_ui
+                        .after(bevy::ui::UiSystems::Propagate)
+                        .before(bevy::ui::UiSystems::Content),
+                ),
             )
             .add_systems(
                 Update,
@@ -195,6 +200,19 @@ fn editor_theme() -> ThemeProps {
         .insert(tokens::PLACEHOLDER, semantic.clone());
     theme.semantic_base.insert(semantic, style::ink::DADA);
     theme
+}
+
+// Game UI belongs to the document and is edited through the tree. It must never
+// draw on the editor window or participate in the editor's pointer picking.
+fn isolate_game_ui(
+    mut nodes: Query<
+        &mut bevy::ui::ComputedUiTargetCamera,
+        (With<Node>, crate::editing::SceneFilter),
+    >,
+) {
+    for mut camera in &mut nodes {
+        camera.set_if_neq(default());
+    }
 }
 
 fn setup_ui_camera(mut commands: Commands) {

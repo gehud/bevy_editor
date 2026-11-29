@@ -247,7 +247,7 @@ pub(super) fn sync_inspector(
     mut commands: Commands,
     body: Single<Entity, With<InspectorBody>>,
     selection: Res<Selection>,
-    entities: Query<EntityRef, Without<Node>>,
+    entities: Query<EntityRef, crate::editing::SceneFilter>,
     components: &Components,
     registry: Res<AppTypeRegistry>,
     state: Res<InspectorState>,
@@ -1390,7 +1390,7 @@ fn with_mixed_values(content: Box<dyn Scene>, fields: Vec<FieldBinding>) -> Box<
 
 pub(super) fn refresh_mixed_values(
     mut indicators: Query<(&MixedValues, &mut Node, &mut Text)>,
-    scene: Query<EntityRef, Without<Node>>,
+    scene: Query<EntityRef, crate::editing::SceneFilter>,
     registry: Res<AppTypeRegistry>,
 ) {
     let registry = registry.read();
@@ -1754,7 +1754,7 @@ impl AssetPicker<'_, '_> {
 fn open_asset_choices(
     event: On<Activate>,
     mut picker: AssetPicker,
-    scene: Query<EntityRef, Without<Node>>,
+    scene: Query<EntityRef, crate::editing::SceneFilter>,
     registry: Res<AppTypeRegistry>,
     mut commands: Commands,
 ) {
@@ -1966,7 +1966,7 @@ fn round_degrees(radians: f32) -> f32 {
 }
 
 fn read_value(
-    scene: &Query<EntityRef, Without<Node>>,
+    scene: &Query<EntityRef, crate::editing::SceneFilter>,
     registry: &TypeRegistry,
     binding: &FieldBinding,
 ) -> Option<FieldValue> {
@@ -2037,9 +2037,11 @@ type FieldWidgets<'w, 's> = Query<
 pub(super) fn refresh_inspector_fields(
     mut commands: Commands,
     fields: FieldWidgets,
-    mut inputs: Query<&mut EditableText, With<Node>>,
-    mut labels: Query<&mut Text, With<Node>>,
-    scene: Query<EntityRef, Without<Node>>,
+    mut widgets: ParamSet<(
+        Query<EntityRef, SceneFilter>,
+        Query<&mut EditableText, With<Node>>,
+        Query<&mut Text, With<Node>>,
+    )>,
     parents: Query<&ChildOf>,
     registry: Res<AppTypeRegistry>,
     focus: Res<InputFocus>,
@@ -2054,7 +2056,7 @@ pub(super) fn refresh_inspector_fields(
         if !matches!(binding.kind, FieldKind::Enum | FieldKind::Asset) && editing(field) {
             continue;
         }
-        let Some(value) = read_value(&scene, &registry, binding) else {
+        let Some(value) = read_value(&widgets.p0(), &registry, binding) else {
             continue;
         };
         match value {
@@ -2073,7 +2075,7 @@ pub(super) fn refresh_inspector_fields(
                 }
             }
             FieldValue::Text(value) => {
-                if let Ok(mut input) = inputs.get_mut(field) {
+                if let Ok(mut input) = widgets.p1().get_mut(field) {
                     if input.value() != value.as_str() {
                         input.editor_mut().set_text(&value);
                     }
@@ -2085,7 +2087,7 @@ pub(super) fn refresh_inspector_fields(
                     } else {
                         field
                     };
-                    if let Ok(mut label) = labels.get_mut(label)
+                    if let Ok(mut label) = widgets.p2().get_mut(label)
                         && label.0 != value
                     {
                         label.0 = value;

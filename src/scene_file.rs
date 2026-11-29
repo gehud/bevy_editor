@@ -39,7 +39,7 @@ use serde::de::DeserializeSeed;
 
 use crate::{
     ProjectRoot,
-    editing::{EditorOnly, SceneFilter, Selection},
+    editing::{EditorOnly, SceneContent, SceneFilter, Selection, belongs_to_scene},
     scene_edit::{
         DeletedScene, RootOrder, SceneHistory, cancel_previews, quarantine_deleted_children,
     },
@@ -212,7 +212,8 @@ fn suspend_instance_children(world: &mut World) {
         .flat_map(|(scene, children)| children.iter().map(|child| (child, scene.0)))
         .collect();
     while let Some((entity, id)) = pending.pop() {
-        if world.get::<InactiveScene>(entity).is_some() || world.get::<EditorOnly>(entity).is_some()
+        if world.get::<InactiveScene>(entity).is_some()
+            || !world.get_entity(entity).is_ok_and(belongs_to_scene)
         {
             continue;
         }
@@ -970,6 +971,10 @@ fn encode_scene_with_keys(
         .deny_component::<Children>()
         .deny_component::<ChildOf>()
         .deny_component::<GlobalTransform>()
+        .deny_component::<bevy::ui::ComputedNode>()
+        .deny_component::<bevy::ui::ComputedUiTargetCamera>()
+        .deny_component::<bevy::ui::ComputedUiRenderTargetInfo>()
+        .deny_component::<bevy::ui::UiGlobalTransform>()
         .deny_component::<InheritedVisibility>()
         .deny_component::<ViewVisibility>()
         .deny_component::<VisibilityClass>()
@@ -1212,7 +1217,7 @@ fn open(
         if let Some(&entity) = map.get(&entry.entity) {
             world
                 .entity_mut(entity)
-                .insert(SceneEntityKey(entry.entity));
+                .insert((SceneContent, SceneEntityKey(entry.entity)));
         }
     }
     crate::scene_instance::restore_instance_references(world, &map, references);
@@ -1221,9 +1226,7 @@ fn open(
         .iter()
         .filter_map(|entry| {
             let entity = *map.get(&entry.entity)?;
-            (world.get::<Transform>(entity).is_some()
-                && world.get::<ChildOf>(entity).is_none()
-                && world.get::<Node>(entity).is_none()
+            (world.get::<ChildOf>(entity).is_none()
                 && world.get::<EditorOnly>(entity).is_none()
                 && world.get::<Disabled>(entity).is_none())
             .then_some(entity)
@@ -1240,14 +1243,6 @@ fn validate_hierarchy(scene: &DynamicWorld) -> Result<(), &'static str> {
     let mut roots = Vec::new();
     for entity in &scene.entities {
         let mut children = Vec::new();
-        if !entity
-            .components
-            .iter()
-            .any(|c| c.represents::<Transform>())
-            || entity.components.iter().any(|c| c.represents::<Node>())
-        {
-            return Err("Only scene entities with a Transform can be opened");
-        }
         for component in &entity.components {
             if let Some(link) = component.try_downcast_ref::<ChildOf>() {
                 parents.insert(entity.entity, link.parent());
@@ -1932,6 +1927,49 @@ mod tests {
         }
         let again = open(world, None, second.as_bytes()).unwrap();
         assert_eq!(world.get::<Target>(again[0]).unwrap().0, again[1]);
+    }
+
+    #[test]
+    fn game_ui_and_sprites_survive_play_snapshot_and_reopen() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_resource::<WorldInstanceSpawner>()
+            .init_resource::<SceneDocuments>()
+            .init_resource::<RootOrder>()
+            .register_type::<Node>()
+            .register_type::<Sprite>();
+        let world = app.world_mut();
+        let root = world
+            .spawn((SceneContent, Name::new("Game UI"), Node::default()))
+            .id();
+        world.spawn((SceneContent, Node::default(), ChildOf(root)));
+        world.spawn((SceneContent, Name::new("Game state")));
+        world.spawn((
+            Name::new("Sprite"),
+            Sprite::from_color(Color::WHITE, Vec2::splat(8.)),
+        ));
+        world.spawn((Name::new("Editor UI"), Node::default()));
+        let snapshot = play_snapshot(world).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("play.scn.ron");
+        fs::write(&path, &snapshot).unwrap();
+        let old = scene_entities(world);
+        assert_eq!(old.len(), 4);
+        remove_entities(world, &old);
+
+        load_game_scene(world, &path).unwrap();
+        assert_eq!(world.query::<&Sprite>().iter(world).count(), 1);
+        assert_eq!(world.query::<&Node>().iter(world).count(), 3);
+        assert_eq!(world.query::<&SceneContent>().iter(world).count(), 0);
+        let roots = open(world, Some(&path), snapshot.as_bytes()).unwrap();
+        assert_eq!(roots.len(), 3);
+        let root = roots
+            .into_iter()
+            .find(|&entity| world.get::<Node>(entity).is_some())
+            .unwrap();
+        let child = world.get::<Children>(root).unwrap()[0];
+        assert_eq!(world.get::<ChildOf>(child).unwrap().parent(), root);
+        assert!(world.get::<SceneContent>(child).is_some());
     }
 
     #[test]

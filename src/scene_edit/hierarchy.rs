@@ -131,7 +131,7 @@ impl HierarchyMove {
             if !siblings(world, source).contains(&entity) {
                 return None;
             }
-            if source != destination {
+            if source != destination && world.get::<Transform>(entity).is_some() {
                 let before = *world.get::<Transform>(entity)?;
                 let global = current_global(world, entity)?;
                 let after = match destination {
@@ -263,7 +263,7 @@ fn outside_selection(world: &World, mut entity: Option<Entity>, moved: &HashSet<
 fn current_global(world: &World, mut entity: Entity) -> Option<GlobalTransform> {
     let mut chain = vec![*world.get::<Transform>(entity)?];
     while let Some(parent) = parent_of(world, entity) {
-        chain.push(*world.get::<Transform>(parent)?);
+        chain.extend(world.get::<Transform>(parent).copied());
         entity = parent;
     }
     Some(

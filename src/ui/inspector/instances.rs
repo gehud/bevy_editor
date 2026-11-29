@@ -28,7 +28,10 @@ pub(super) struct InstanceView {
 }
 
 impl InstanceView {
-    pub(super) fn read(entity: EntityRef, world: &Query<EntityRef, Without<Node>>) -> Self {
+    pub(super) fn read(
+        entity: EntityRef,
+        world: &Query<EntityRef, crate::editing::SceneFilter>,
+    ) -> Self {
         let member = entity.get::<InstanceMember>().copied();
         let root = member.map_or(entity.id(), |member| member.root);
         let Some(root_entity) = world.get(root).ok().filter(|entity| {
