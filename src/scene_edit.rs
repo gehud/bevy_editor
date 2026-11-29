@@ -10,7 +10,9 @@ use bevy::prelude::*;
 pub(crate) use component::ComponentAction;
 use deletion::Deletion;
 pub(crate) use deletion::{DeletedScene, quarantine_deleted_children};
-pub(crate) use field::{CanceledScrub, FieldPreview, SceneField, cancel_previews};
+pub(crate) use field::{
+    CanceledScrub, FieldPreview, SceneField, cancel_previews, variant_available,
+};
 use hierarchy::HierarchyMove;
 pub(crate) use hierarchy::{HierarchyDrop, RootOrder};
 

@@ -1,6 +1,15 @@
 use std::any::TypeId;
 
-use bevy::{prelude::*, reflect::ReflectPath};
+use bevy::{
+    prelude::*,
+    reflect::{
+        ReflectFromReflect, ReflectPath, TypeRegistry,
+        enums::{DynamicEnum, DynamicVariant, VariantInfo},
+        std_traits::ReflectDefault,
+        structs::DynamicStruct,
+        tuple::DynamicTuple,
+    },
+};
 
 use super::{HistoryEntry, TransformPreview, is_active, record};
 
@@ -27,7 +36,12 @@ impl SceneField {
                 .reflect_element(root.as_partial_reflect())
                 .ok()?
         };
-        value.reflect_clone().ok()
+        value.reflect_clone().ok().or_else(|| {
+            let id = value.get_represented_type_info()?.type_id();
+            registry
+                .get_type_data::<ReflectFromReflect>(id)?
+                .from_reflect(value)
+        })
     }
 
     fn write(&self, world: &mut World, new: &dyn Reflect) -> bool {
@@ -49,6 +63,39 @@ impl SceneField {
             self.path.as_str().reflect_element_mut(root).ok()
         };
         target.is_some_and(|target| target.try_apply(new.as_partial_reflect()).is_ok())
+    }
+
+    pub fn select_variant(self, world: &mut World, source: Entity, index: usize) {
+        let variant = {
+            let Some(current) = self.read(world) else {
+                return;
+            };
+            let Some(value) = current.reflect_ref().as_enum().ok() else {
+                return;
+            };
+            if value.variant_index() == index {
+                return;
+            }
+            let Some(info) = current.get_represented_type_info() else {
+                return;
+            };
+            let Ok(enum_info) = info.as_enum() else {
+                return;
+            };
+            let registry = world.resource::<AppTypeRegistry>().read();
+            let Some(variant) = enum_info.variant_at(index) else {
+                return;
+            };
+            let Some(payload) = variant_payload(variant, &registry) else {
+                return;
+            };
+            let mut dynamic = DynamicEnum::new_with_index(index, variant.name(), payload);
+            dynamic.set_represented_type(Some(info));
+            dynamic
+        };
+        self.edit(world, source, true, move |target| {
+            let _ = target.try_apply(&variant);
+        });
     }
 
     pub fn edit(
@@ -83,7 +130,7 @@ impl SceneField {
         {
             return;
         }
-        let Ok(mut next) = current.reflect_clone() else {
+        let Some(mut next) = current.reflect_clone().ok().or_else(|| self.read(world)) else {
             return;
         };
         update(next.as_partial_reflect_mut());
@@ -105,6 +152,43 @@ impl SceneField {
             world.insert_resource(FieldPreview { source, edit });
         }
     }
+}
+
+pub(crate) fn variant_available(variant: &VariantInfo, registry: &TypeRegistry) -> bool {
+    let has_default = |id| registry.get_type_data::<ReflectDefault>(id).is_some();
+    match variant {
+        VariantInfo::Unit(_) => true,
+        VariantInfo::Tuple(info) => info.iter().all(|field| has_default(field.type_id())),
+        VariantInfo::Struct(info) => info.iter().all(|field| has_default(field.type_id())),
+    }
+}
+
+fn variant_payload(variant: &VariantInfo, registry: &TypeRegistry) -> Option<DynamicVariant> {
+    let default = |type_id| {
+        Some(
+            registry
+                .get_type_data::<ReflectDefault>(type_id)?
+                .default()
+                .into_partial_reflect(),
+        )
+    };
+    Some(match variant {
+        VariantInfo::Unit(_) => DynamicVariant::Unit,
+        VariantInfo::Tuple(info) => {
+            let mut fields = DynamicTuple::default();
+            for field in info.iter() {
+                fields.insert_boxed(default(field.type_id())?);
+            }
+            DynamicVariant::Tuple(fields)
+        }
+        VariantInfo::Struct(info) => {
+            let mut fields = DynamicStruct::default();
+            for field in info.iter() {
+                fields.insert_boxed(field.name(), default(field.type_id())?);
+            }
+            DynamicVariant::Struct(fields)
+        }
+    })
 }
 
 pub(super) struct FieldChange {
@@ -186,6 +270,57 @@ mod tests {
         enabled: bool,
         label: String,
         rotation: Quat,
+    }
+
+    #[derive(Reflect, Debug, PartialEq)]
+    enum Choice {
+        Unit,
+        Tuple(i32),
+        Record { enabled: bool },
+    }
+
+    #[derive(Component, Reflect)]
+    #[reflect(Component)]
+    struct ChoiceComponent(Choice);
+
+    #[test]
+    fn reflected_enum_variant_changes_restore_the_previous_payload() {
+        let mut app = App::new();
+        app.register_type::<ChoiceComponent>()
+            .register_type_data::<i32, ReflectDefault>()
+            .register_type_data::<bool, ReflectDefault>()
+            .init_resource::<SceneDocuments>();
+        let world = app.world_mut();
+        let entity = world
+            .spawn((Transform::IDENTITY, ChoiceComponent(Choice::Tuple(42))))
+            .id();
+        let binding = || SceneField {
+            entity,
+            component: TypeId::of::<ChoiceComponent>(),
+            path: ".0".into(),
+        };
+        let source = world.spawn_empty().id();
+        binding().select_variant(world, source, 2);
+        assert_eq!(
+            world.get::<ChoiceComponent>(entity).unwrap().0,
+            Choice::Record { enabled: false }
+        );
+        binding().select_variant(world, source, 0);
+        assert_eq!(
+            world.get::<ChoiceComponent>(entity).unwrap().0,
+            Choice::Unit
+        );
+        step_history(world, false);
+        step_history(world, false);
+        assert_eq!(
+            world.get::<ChoiceComponent>(entity).unwrap().0,
+            Choice::Tuple(42)
+        );
+        step_history(world, true);
+        assert_eq!(
+            world.get::<ChoiceComponent>(entity).unwrap().0,
+            Choice::Record { enabled: false }
+        );
     }
 
     #[test]

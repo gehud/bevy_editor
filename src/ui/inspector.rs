@@ -6,8 +6,8 @@
 //! widgets (except the one being typed into), and edits are written back through reflection.
 //!
 //! - Numbers, `bool`s, `String`s, `Vec2`/`Vec3`/`Vec4` and `Quat`s (as Euler angles in degrees)
-//!   are editable; structs and tuple structs nest; other values (enums, lists, handles, …) are
-//!   shown read-only. Immutable components are shown read-only.
+//!   are editable. Structs and tuple structs nest, and enum variants can be chosen when their
+//!   fields have registered defaults. Collections, handles, and immutable values are read-only.
 //! - `Name` is edited as text.
 //! - Click a card header to collapse it (remembered per component type).
 //! - The filter field hides cards whose name doesn't contain its text.
@@ -43,7 +43,9 @@ use bevy::{
 
 use crate::{
     editing::{SceneFilter, Selection},
-    scene_edit::{CanceledScrub, ComponentAction, FieldPreview, SceneEdit, SceneField},
+    scene_edit::{
+        CanceledScrub, ComponentAction, FieldPreview, SceneEdit, SceneField, variant_available,
+    },
     ui::icons,
 };
 
@@ -616,6 +618,7 @@ enum FieldKind {
         part: usize,
         axis: usize,
     },
+    Enum,
     ReadOnly,
 }
 
@@ -855,6 +858,16 @@ fn field(
         return text_field(caption, bind(path, FieldKind::Text), cx.editable);
     }
 
+    if cx.editable
+        && let ReflectRef::Enum(value) = value.reflect_ref()
+    {
+        return enum_field(
+            caption,
+            bind(path, FieldKind::Enum),
+            value.variant_name().to_owned(),
+        );
+    }
+
     let nested = matches!(
         value.reflect_ref(),
         ReflectRef::Struct(_) | ReflectRef::TupleStruct(_) | ReflectRef::Tuple(_)
@@ -1024,6 +1037,120 @@ fn text_field(caption: Option<String>, binding: FieldBinding, editable: bool) ->
     )
 }
 
+#[derive(Component, Clone)]
+struct EnumChoice {
+    binding: FieldBinding,
+    index: usize,
+}
+
+fn enum_field(caption: Option<String>, binding: FieldBinding, current: String) -> Box<dyn Scene> {
+    captioned(
+        caption,
+        Box::new(bsn! {
+            Button
+            Node {
+                width: percent(100),
+                height: px(22),
+                padding: UiRect::horizontal(px(5)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                border_radius: BorderRadius::all(px(3)),
+            }
+            BackgroundColor(colors::ITEM_BG)
+            binding
+            on(open_enum_choices)
+            Children [
+                @text(current, 11.0, Weight::Regular, ink::DCDC)
+                Pickable::IGNORE
+                --
+                @icon_sq(icons::CHEVRON_DOWN, 12.0, ink::C4C4)
+                Pickable::IGNORE
+            ]
+        }),
+    )
+}
+
+fn open_enum_choices(
+    event: On<Activate>,
+    buttons: Query<(&FieldBinding, &ComputedNode, &UiGlobalTransform)>,
+    root: PopupRoot,
+    menus: Query<Entity, With<PopupMenu>>,
+    entities: Query<EntityRef, SceneFilter>,
+    registry: Res<AppTypeRegistry>,
+    mut commands: Commands,
+) {
+    let Ok((binding, node, transform)) = buttons.get(event.entity) else {
+        return;
+    };
+    let registry = registry.read();
+    let Some(value) = entities
+        .get(binding.entity)
+        .ok()
+        .and_then(|entity| {
+            registry
+                .get_type_data::<ReflectComponent>(binding.component)?
+                .reflect(entity)
+        })
+        .and_then(|root| at_path(root.as_partial_reflect(), &binding.path))
+    else {
+        return;
+    };
+    let Some(info) = value
+        .get_represented_type_info()
+        .and_then(|info| info.as_enum().ok())
+    else {
+        return;
+    };
+    let items = info
+        .iter()
+        .enumerate()
+        .map(|(index, variant)| {
+            let choice = EnumChoice {
+                binding: binding.clone(),
+                index,
+            };
+            let available = variant_available(variant, &registry);
+            let title = if available {
+                variant.name().to_owned()
+            } else {
+                format!("{} (no defaults)", variant.name())
+            };
+            let disabled = (!available).then_some(bsn! { InteractionDisabled });
+            Box::new(bsn! {
+                @FeathersMenuItem { @caption: bsn! { @menu_caption(title) Pickable::IGNORE } }
+                Node { flex_shrink: 0.0 }
+                choice
+                @{disabled}
+                on(select_enum_choice)
+                on(scroll_to_focused_item)
+            }) as Box<dyn Scene>
+        })
+        .collect();
+    show_component_menu(
+        node,
+        transform,
+        *root,
+        &menus,
+        items,
+        "No variants available",
+        &mut commands,
+    );
+}
+
+fn select_enum_choice(event: On<Activate>, choices: Query<&EnumChoice>, mut commands: Commands) {
+    let Ok(choice) = choices.get(event.entity) else {
+        return;
+    };
+    let field = SceneField {
+        entity: choice.binding.entity,
+        component: choice.binding.component,
+        path: choice.binding.path.clone(),
+    };
+    let index = choice.index;
+    let source = event.entity;
+    commands.queue(move |world: &mut World| field.select_variant(world, source, index));
+}
+
 fn read_only_field(caption: Option<String>, binding: FieldBinding) -> Box<dyn Scene> {
     captioned(
         caption,
@@ -1111,21 +1238,36 @@ fn read_value(
         }
         FieldKind::Bool => FieldValue::Bool(*value.try_downcast_ref::<bool>()?),
         FieldKind::Text => FieldValue::Text(value.try_downcast_ref::<String>()?.clone()),
+        FieldKind::Enum => FieldValue::Text(
+            value
+                .reflect_ref()
+                .as_enum()
+                .ok()?
+                .variant_name()
+                .to_owned(),
+        ),
         FieldKind::ReadOnly => FieldValue::Text(describe(value)),
         FieldKind::Name | FieldKind::GlobalPart { .. } => unreachable!(),
     })
 }
 
+type FieldWidgets<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static FieldBinding,
+        Option<&'static NumberInputValue>,
+        Has<Checked>,
+        Option<&'static Children>,
+    ),
+>;
+
 /// Copies the world's values into the field widgets, except the one being edited.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 pub(super) fn refresh_inspector_fields(
     mut commands: Commands,
-    fields: Query<(
-        Entity,
-        &FieldBinding,
-        Option<&NumberInputValue>,
-        Has<Checked>,
-    )>,
+    fields: FieldWidgets,
     mut inputs: Query<&mut EditableText, With<Node>>,
     mut labels: Query<&mut Text, With<Node>>,
     scene: Query<EntityRef, Without<Node>>,
@@ -1139,8 +1281,8 @@ pub(super) fn refresh_inspector_fields(
             .get()
             .is_some_and(|f| f == field || parents.iter_ancestors(f).any(|a| a == field))
     };
-    for (field, binding, number, checked) in &fields {
-        if editing(field) {
+    for (field, binding, number, checked, children) in &fields {
+        if binding.kind != FieldKind::Enum && editing(field) {
             continue;
         }
         let Some(value) = read_value(&scene, &registry, binding) else {
@@ -1166,10 +1308,19 @@ pub(super) fn refresh_inspector_fields(
                     if input.value() != value.as_str() {
                         input.editor_mut().set_text(&value);
                     }
-                } else if let Ok(mut label) = labels.get_mut(field)
-                    && label.0 != value
-                {
-                    label.0 = value;
+                } else {
+                    let label = if binding.kind == FieldKind::Enum {
+                        children
+                            .and_then(|children| children.iter().next())
+                            .unwrap_or(field)
+                    } else {
+                        field
+                    };
+                    if let Ok(mut label) = labels.get_mut(label)
+                        && label.0 != value
+                    {
+                        label.0 = value;
+                    }
                 }
             }
         }
