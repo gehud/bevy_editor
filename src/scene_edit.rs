@@ -85,6 +85,11 @@ enum HistoryEntry {
     Values(Vec<Change>),
     Hierarchy(HierarchyMove),
     Field(field::FieldChange),
+    Overrides {
+        root: Entity,
+        before: crate::scene_instance::InstanceOverrides,
+        after: crate::scene_instance::InstanceOverrides,
+    },
     Fields(Vec<field::FieldChange>),
     Component(component::ComponentChange),
     Deletion(Deletion),
@@ -132,6 +137,7 @@ impl SceneHistory {
                     }
                 }
                 HistoryEntry::Hierarchy(edit) => edit.remap_entities(&mut mapper),
+                HistoryEntry::Overrides { root, .. } => root.map_entities(&mut mapper),
                 HistoryEntry::Field(edit) => edit.remap_entities(&mut mapper, registry),
                 HistoryEntry::Fields(edits) => {
                     for edit in edits {
@@ -175,7 +181,7 @@ impl SceneEdit {
         parent: Option<Entity>,
         bundle: impl Bundle,
     ) -> Result<Entity, &'static str> {
-        if parent.is_some_and(|parent| !is_active(world, parent)) {
+        if parent.is_some_and(|parent| !is_authored(world, parent)) {
             return Err("The parent is no longer in the active scene");
         }
         cancel_previews(world);
@@ -206,6 +212,17 @@ impl SceneEdit {
     }
 
     pub fn commit(self, world: &mut World) -> bool {
+        let authored = match &self {
+            Self::Rename(entities, _)
+            | Self::Delete(entities)
+            | Self::MoveHierarchy(entities, _) => {
+                entities.iter().all(|&entity| is_authored(world, entity))
+            }
+            Self::ToggleVisibility(entity) => is_authored(world, *entity),
+        };
+        if !authored {
+            return false;
+        }
         let mut changes = match self {
             Self::Rename(entities, name) => entities
                 .into_iter()
@@ -265,6 +282,30 @@ impl SceneEdit {
         }
         record(world, HistoryEntry::Values(changes));
         true
+    }
+}
+
+pub(crate) fn change_overrides(
+    world: &mut World,
+    root: Entity,
+    update: impl FnOnce(&mut crate::scene_instance::InstanceOverrides),
+) {
+    use crate::scene_instance::{InstanceOverrides, replace_overrides};
+    let before = world
+        .get::<InstanceOverrides>(root)
+        .cloned()
+        .unwrap_or_default();
+    let mut after = before.clone();
+    update(&mut after);
+    if before != after && replace_overrides(world, root, &after) {
+        record(
+            world,
+            HistoryEntry::Overrides {
+                root,
+                before,
+                after,
+            },
+        );
     }
 }
 
@@ -371,7 +412,7 @@ impl TransformPreview {
 
     fn is_current(&self, world: &World) -> bool {
         self.0.iter().all(|change| {
-            is_active(world, change.entity) && change.after.matches(world, change.entity)
+            is_authored(world, change.entity) && change.after.matches(world, change.entity)
         })
     }
 }
@@ -398,6 +439,15 @@ pub(crate) fn step_history(world: &mut World, redo: bool) {
                 edit.apply(world, redo)
             }
             HistoryEntry::Values(changes) => apply_values(world, changes, redo),
+            HistoryEntry::Overrides {
+                root,
+                before,
+                after,
+            } => crate::scene_instance::replace_overrides(
+                world,
+                *root,
+                if redo { after } else { before },
+            ),
             HistoryEntry::Field(edit) => edit.apply(world, redo),
             HistoryEntry::Fields(edits) => field::apply_fields(world, edits, redo),
             HistoryEntry::Component(edit) => edit.apply(world, redo),
@@ -447,6 +497,13 @@ fn apply_values(world: &mut World, changes: &[Change], forward: bool) -> bool {
         value.write(&mut world.entity_mut(change.entity));
     }
     true
+}
+
+fn is_authored(world: &World, entity: Entity) -> bool {
+    is_active(world, entity)
+        && world
+            .get::<crate::scene_instance::InstanceMember>(entity)
+            .is_none()
 }
 
 fn is_active(world: &World, entity: Entity) -> bool {

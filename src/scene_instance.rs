@@ -1,5 +1,11 @@
 //! Linked scene instances and cycle checks shared by drag-and-drop and scene files.
 
+mod overrides;
+pub(crate) use overrides::{
+    FieldOverride, InstanceMember, InstanceOverrides, OverrideProblems, OverrideTarget,
+    is_project_link, make_override, replace_overrides, supports_override, sync_overrides,
+};
+
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -298,6 +304,27 @@ pub(crate) fn remap_reloaded_instances(world: &mut World) {
                 })
         })
         .collect();
+
+    for (&entity, (root, (_, source))) in &members {
+        let source = match source {
+            SourceEntity::File(source)
+                if !members.contains_key(root)
+                    && world
+                        .get::<DynamicWorldRoot>(*root)
+                        .is_some_and(is_project_link) =>
+            {
+                Some(*source)
+            }
+            _ => None,
+        };
+        let member = InstanceMember {
+            root: *root,
+            source,
+        };
+        if world.get::<InstanceMember>(entity) != Some(&member) {
+            world.entity_mut(entity).insert(member);
+        }
+    }
 
     let mut previous = world
         .remove_resource::<InstanceEntityKeys>()

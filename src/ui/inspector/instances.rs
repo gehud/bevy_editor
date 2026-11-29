@@ -1,0 +1,194 @@
+//! Source and field-override actions for the Inspector.
+
+use bevy::{
+    input_focus::tab_navigation::TabIndex, prelude::*, ui::InteractionDisabled,
+    ui_widgets::Activate,
+};
+use rfd::{MessageDialog, MessageLevel};
+
+use crate::{
+    scene_edit::{cancel_previews, change_overrides},
+    scene_file::{SceneDocuments, apply_override_to_source, try_open_tab},
+    scene_instance::{
+        InstanceMember, InstanceOverrides, OverrideProblems, OverrideTarget, is_project_link,
+        scene_asset_file,
+    },
+    ui::{
+        icons,
+        style::{ink, label},
+        widgets::wide_button,
+    },
+};
+
+#[derive(PartialEq, Default)]
+pub(super) struct InstanceView {
+    root: Option<Entity>,
+    member: Option<InstanceMember>,
+    entries: Vec<(OverrideTarget, bool)>,
+}
+
+impl InstanceView {
+    pub(super) fn read(entity: EntityRef, world: &Query<EntityRef, Without<Node>>) -> Self {
+        let member = entity.get::<InstanceMember>().copied();
+        let root = member.map_or(entity.id(), |member| member.root);
+        let Some(root_entity) = world.get(root).ok().filter(|entity| {
+            entity
+                .get::<DynamicWorldRoot>()
+                .is_some_and(is_project_link)
+        }) else {
+            return Self {
+                member,
+                ..default()
+            };
+        };
+        let problems = root_entity.get::<OverrideProblems>();
+        let entries = root_entity
+            .get::<InstanceOverrides>()
+            .into_iter()
+            .flat_map(|data| &data.0)
+            .filter(|entry| member.is_none_or(|member| member.source == Some(entry.target.source)))
+            .map(|entry| {
+                let missing = problems.is_some_and(|problems| problems.0.contains(&entry.target));
+                (entry.target.clone(), missing)
+            })
+            .collect();
+        Self {
+            root: Some(root),
+            member,
+            entries,
+        }
+    }
+
+    pub(super) fn controls(&self) -> Vec<Box<dyn Scene>> {
+        let Some(root) = self.root else {
+            return self
+                .member
+                .map(|_| {
+                    vec![Box::new(super::note("Linked asset contents are read-only"))
+                        as Box<dyn Scene>]
+                })
+                .unwrap_or_default();
+        };
+        let open = InstanceAction {
+            root,
+            kind: Action::Open,
+        };
+        let mut controls: Vec<Box<dyn Scene>> = vec![Box::new(bsn! {
+            @wide_button(icons::FILE, "Edit Scene Source")
+            open
+            TabIndex(0)
+            on(run_action)
+        })];
+        if self.member.is_some_and(|member| member.source.is_some()) {
+            controls.push(Box::new(super::note(
+                "Edits to supported fields override this instance",
+            )));
+        }
+        for (target, missing) in &self.entries {
+            let component = target
+                .component
+                .rsplit("::")
+                .next()
+                .unwrap_or(&target.component);
+            let status = if *missing {
+                "Missing source field"
+            } else {
+                "Override"
+            };
+            let caption = format!("{status} · {component}{}", target.field);
+            let revert = InstanceAction {
+                root,
+                kind: Action::Revert(target.clone()),
+            };
+            let apply = InstanceAction {
+                root,
+                kind: Action::Apply(target.clone()),
+            };
+            let disabled = missing.then_some(bsn! { InteractionDisabled });
+            controls.push(Box::new(bsn! {
+                Node { flex_direction: FlexDirection::Column, row_gap: px(3) }
+                Children [
+                    @label(caption, ink::E6)
+                    --
+                    Node { column_gap: px(4) }
+                    Children [
+                        @wide_button(icons::FILE, "Apply to Source")
+                        apply
+                        TabIndex(0)
+                        @{disabled}
+                        on(run_action)
+                        --
+                        @wide_button(icons::FILE, "Revert")
+                        revert
+                        TabIndex(0)
+                        on(run_action)
+                    ]
+                ]
+            }));
+        }
+        controls
+    }
+}
+
+#[derive(Component, Clone)]
+struct InstanceAction {
+    root: Entity,
+    kind: Action,
+}
+
+#[derive(Clone)]
+enum Action {
+    Open,
+    Revert(OverrideTarget),
+    Apply(OverrideTarget),
+}
+
+fn run_action(event: On<Activate>, actions: Query<&InstanceAction>, mut commands: Commands) {
+    let Ok(action) = actions.get(event.entity).cloned() else {
+        return;
+    };
+    commands.queue(move |world: &mut World| {
+        if let Err(error) = action.run(world) {
+            MessageDialog::new()
+                .set_title("Could not edit linked scene")
+                .set_description(error.to_string())
+                .set_level(MessageLevel::Error)
+                .show();
+        }
+    });
+}
+
+impl InstanceAction {
+    fn run(self, world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
+        cancel_previews(world);
+        if let Action::Revert(target) = self.kind {
+            change_overrides(world, self.root, |data| {
+                data.0.retain(|entry| entry.target != target)
+            });
+            return Ok(());
+        }
+        let root = world
+            .get::<DynamicWorldRoot>(self.root)
+            .filter(|root| is_project_link(root))
+            .ok_or("The scene link no longer exists")?;
+        let path = scene_asset_file(world, root.0.path().unwrap()).ok_or("Missing scene source")?;
+        match self.kind {
+            Action::Open => try_open_tab(world, &path),
+            Action::Apply(target) => {
+                let entry = world
+                    .get::<InstanceOverrides>(self.root)
+                    .and_then(|data| data.0.iter().find(|entry| entry.target == target))
+                    .cloned()
+                    .ok_or("The override no longer exists")?;
+                let docs = world.resource::<SceneDocuments>();
+                let containing = docs.tabs[docs.active].id;
+                apply_override_to_source(world, containing, &path, &entry)?;
+                change_overrides(world, self.root, |data| {
+                    data.0.retain(|entry| entry.target != target)
+                });
+                Ok(())
+            }
+            Action::Revert(_) => unreachable!(),
+        }
+    }
+}

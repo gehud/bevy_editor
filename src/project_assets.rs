@@ -1,15 +1,17 @@
 //! Project asset changes and their on-disk scene references.
 
+mod gltf;
+
 use std::{
     any::TypeId,
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs,
     io::{self, Write},
     path::{Component, Path, PathBuf},
 };
 
 use bevy::{
-    asset::{AssetPath, LoadFromPath, UntypedHandle},
+    asset::{AssetPath, HandleReference, LoadFromPath, UntypedHandle, uuid::Uuid},
     prelude::*,
 };
 
@@ -22,14 +24,25 @@ use crate::{
 type Error = Box<dyn std::error::Error>;
 
 pub(crate) struct AssetPathChange {
-    server: AssetServer,
+    paths: HashMap<Uuid, AssetPath<'static>>,
     source: PathBuf,
     destination: Option<PathBuf>,
     matched: bool,
-    reloaded: BTreeSet<String>,
 }
 
 impl AssetPathChange {
+    /// Index through Bevy's handle deserializer without starting loads for paths
+    /// that may only exist after commit. Restore the paths to Bevy's serialized
+    /// handle references using the temporary UUIDs allocated during decoding.
+    pub(crate) fn restore_paths(&self, mut text: String) -> Result<String, ron::Error> {
+        for (&uuid, path) in &self.paths {
+            let marker = ron::to_string(&HandleReference::Uuid(uuid))?;
+            let reference = ron::to_string(&HandleReference::Path(path.clone()))?;
+            text = text.replace(&marker, &reference);
+        }
+        Ok(text)
+    }
+
     pub(crate) fn has_replacement(&self) -> bool {
         self.matched && self.destination.is_some()
     }
@@ -43,7 +56,6 @@ impl AssetPathChange {
         if let Some(label) = path.label() {
             new = new.with_label(label.to_owned());
         }
-        self.reloaded.insert(new.to_string());
         Some(new)
     }
 }
@@ -55,7 +67,9 @@ impl LoadFromPath for AssetPathChange {
         path: AssetPath<'static>,
     ) -> UntypedHandle {
         let path = self.rewrite(&path).unwrap_or(path);
-        self.server.load_from_path_erased(type_id, path)
+        let uuid = Uuid::new_v4();
+        self.paths.insert(uuid, path);
+        UntypedHandle::Uuid { type_id, uuid }
     }
 }
 
@@ -94,21 +108,66 @@ pub(crate) fn create_scene(world: &World, path: &Path) -> Result<(), Error> {
 }
 
 pub(crate) struct AssetChange {
-    files: Vec<FileChange>,
+    files: Vec<StagedChange>,
+    project: PathBuf,
+    tabs: Vec<DocumentState>,
     pub(crate) documents: Vec<PathBuf>,
+    pub(crate) models: Vec<PathBuf>,
     pub(crate) open_tabs: Vec<u64>,
     reload: BTreeSet<String>,
 }
 
-impl AssetChange {
-    pub(crate) fn prepare(
-        world: &World,
-        source: &Path,
-        destination: Option<&Path>,
-    ) -> Result<Self, Error> {
+#[derive(PartialEq)]
+struct DocumentState {
+    id: u64,
+    path: Option<PathBuf>,
+    generation: u64,
+    dirty: bool,
+}
+
+fn document_state(world: &World) -> Vec<DocumentState> {
+    world
+        .resource::<SceneDocuments>()
+        .tabs
+        .iter()
+        .map(|tab| DocumentState {
+            id: tab.id,
+            path: tab.path.clone(),
+            generation: tab.history.generation(),
+            dirty: tab.history.is_dirty(),
+        })
+        .collect()
+}
+
+pub(crate) struct AssetChangeContext {
+    project: ProjectRoot,
+    registry: AppTypeRegistry,
+    tabs: Vec<DocumentState>,
+}
+
+impl AssetChangeContext {
+    pub(crate) fn capture(world: &World) -> Result<Self, Error> {
         let project = world
             .get_resource::<ProjectRoot>()
-            .ok_or("No project is open")?;
+            .ok_or("No project is open")?
+            .clone();
+        let tabs = document_state(world);
+        if tabs.iter().any(|tab| tab.dirty) {
+            return Err("Save or close unsaved scene edits before changing project assets".into());
+        }
+        Ok(Self {
+            project,
+            registry: world.resource::<AppTypeRegistry>().clone(),
+            tabs,
+        })
+    }
+
+    pub(crate) fn prepare(
+        self,
+        source: &Path,
+        destination: Option<&Path>,
+    ) -> Result<AssetChange, Error> {
+        let project = &self.project;
         let root = asset_root(project)?;
         let from = asset_file(&root, source)?;
         let to = destination
@@ -126,22 +185,18 @@ impl AssetChange {
             return Err("Keep the asset's file extension when moving it".into());
         }
 
-        let tabs = world.resource::<SceneDocuments>();
-        if tabs.tabs.iter().any(|tab| tab.history.is_dirty()) {
-            return Err("Save or close unsaved scene edits before changing project assets".into());
-        }
-
+        let tabs = &self.tabs;
         let mut documents = Vec::new();
         let mut files = Vec::new();
         let mut paths = BTreeSet::new();
-        collect_scenes(&project.0.canonicalize()?, &mut paths)?;
-        paths.extend(tabs.tabs.iter().filter_map(|tab| tab.path.clone()));
+        collect_files(&project.0.canonicalize()?, &mut paths, is_scene)?;
+        paths.extend(tabs.iter().filter_map(|tab| tab.path.clone()));
+        let mut reload = BTreeSet::new();
         let mut mapper = AssetPathChange {
-            server: world.resource::<AssetServer>().clone(),
+            paths: HashMap::new(),
             source: source.into(),
             destination: destination.map(Path::to_owned),
             matched: false,
-            reloaded: BTreeSet::new(),
         };
 
         let mut moved_data = data.clone();
@@ -151,7 +206,8 @@ impl AssetChange {
             }
             let original = read_regular(&path)?.ok_or("A scene disappeared during indexing")?;
             mapper.matched = false;
-            let rewritten = rewrite_asset_paths(world, &original, &mut mapper)
+            mapper.paths.clear();
+            let rewritten = rewrite_asset_paths(&self.registry, &original, &mut mapper)
                 .map_err(|error| format!("Could not index {}: {error}", path.display()))?;
             if mapper.matched || path == from {
                 documents.push(path.clone());
@@ -162,6 +218,49 @@ impl AssetChange {
                 if path == from {
                     moved_data = bytes;
                 } else {
+                    if let Ok(relative) = path.strip_prefix(&root) {
+                        reload.insert(
+                            AssetPath::from_path_buf(relative.to_owned())
+                                .with_source(PROJECT_ASSET_SOURCE)
+                                .to_string(),
+                        );
+                    }
+                    files.push(FileChange {
+                        path,
+                        before: Some(original),
+                        after: Some(bytes),
+                    });
+                }
+            }
+        }
+        let mut model_paths = BTreeSet::new();
+        collect_files(&root, &mut model_paths, gltf::is_model)?;
+        let mut models = Vec::new();
+        for path in model_paths {
+            if path == from && to.is_none() {
+                continue;
+            }
+            let relative = path.strip_prefix(&root)?;
+            let asset =
+                AssetPath::from_path_buf(relative.to_owned()).with_source(PROJECT_ASSET_SOURCE);
+            let new_asset = if path == from {
+                AssetPath::from_path_buf(destination.unwrap().to_owned())
+                    .with_source(PROJECT_ASSET_SOURCE)
+            } else {
+                asset.clone()
+            };
+            let original = read_regular(&path)?.ok_or("A model disappeared during indexing")?;
+            mapper.matched = false;
+            let rewritten = gltf::rewrite(&original, &asset, &new_asset, &mut mapper)
+                .map_err(|error| format!("Could not index {}: {error}", path.display()))?;
+            if mapper.matched {
+                models.push(path.clone());
+            }
+            if let Some(bytes) = rewritten {
+                if path == from {
+                    moved_data = bytes;
+                } else if destination.is_some() {
+                    reload.insert(asset.to_string());
                     files.push(FileChange {
                         path,
                         before: Some(original),
@@ -171,7 +270,6 @@ impl AssetChange {
             }
         }
         let open_tabs = tabs
-            .tabs
             .iter()
             .filter_map(|tab| {
                 tab.path
@@ -207,16 +305,39 @@ impl AssetChange {
             before: Some(data),
             after: None,
         });
-        Ok(Self {
+        let files = if destination.is_none() && (!documents.is_empty() || !models.is_empty()) {
+            Vec::new()
+        } else {
+            stage_changes(files)?
+        };
+        Ok(AssetChange {
             files,
             documents,
+            models,
             open_tabs,
-            reload: mapper.reloaded,
+            reload,
+            project: self.project.0,
+            tabs: self.tabs,
         })
     }
+}
 
-    pub(crate) fn commit(self, server: &AssetServer) -> Result<(), Error> {
+impl AssetChange {
+    pub(crate) fn commit(self, world: &World) -> Result<(), Error> {
+        if document_state(world) != self.tabs
+            || world
+                .get_resource::<ProjectRoot>()
+                .is_none_or(|project| project.0 != self.project)
+        {
+            return Err(
+                "Open scene documents changed during indexing. Retry the asset operation.".into(),
+            );
+        }
+        if self.files.is_empty() {
+            return Err("The project asset still has references".into());
+        }
         commit_files(self.files)?;
+        let server = world.resource::<AssetServer>();
         for path in self.reload {
             server.reload(AssetPath::parse(&path).without_label().into_owned());
         }
@@ -230,16 +351,20 @@ fn is_scene(path: &Path) -> bool {
         .is_some_and(|name| name.ends_with(".scn.ron") || name.ends_with(".scn"))
 }
 
-fn collect_scenes(root: &Path, paths: &mut BTreeSet<PathBuf>) -> io::Result<()> {
+fn collect_files(
+    root: &Path,
+    paths: &mut BTreeSet<PathBuf>,
+    matches: fn(&Path) -> bool,
+) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let kind = entry.file_type()?;
         if kind.is_dir() {
             let name = entry.file_name();
             if !name.to_string_lossy().starts_with('.') && name != "target" {
-                collect_scenes(&entry.path(), paths)?;
+                collect_files(&entry.path(), paths, matches)?;
             }
-        } else if kind.is_file() && is_scene(&entry.path()) {
+        } else if kind.is_file() && matches(&entry.path()) {
             paths.insert(entry.path());
         }
     }
@@ -276,7 +401,9 @@ fn stage(path: &Path, bytes: Option<&[u8]>) -> io::Result<Option<tempfile::Named
             let parent = path
                 .parent()
                 .ok_or_else(|| io::Error::other("Missing asset folder"))?;
-            let mut file = tempfile::NamedTempFile::new_in(parent)?;
+            let mut file = tempfile::Builder::new()
+                .prefix(".bevy-editor-asset-")
+                .tempfile_in(parent)?;
             file.write_all(bytes)?;
             file.as_file().sync_all()?;
             Ok(file)
@@ -298,15 +425,34 @@ fn replace(path: &Path, file: Option<tempfile::NamedTempFile>, exists: bool) -> 
     Ok(())
 }
 
-fn commit_files(changes: Vec<FileChange>) -> Result<(), Error> {
+struct StagedChange {
+    change: FileChange,
+    backup: Option<tempfile::NamedTempFile>,
+    replacement: Option<tempfile::NamedTempFile>,
+}
+
+fn stage_changes(changes: Vec<FileChange>) -> Result<Vec<StagedChange>, Error> {
     let mut ready = Vec::new();
     for change in changes {
         let backup = stage(&change.path, change.before.as_deref())?;
         let replacement = stage(&change.path, change.after.as_deref())?;
-        ready.push((change, backup, replacement));
+        ready.push(StagedChange {
+            change,
+            backup,
+            replacement,
+        });
     }
+    Ok(ready)
+}
+
+fn commit_files(ready: Vec<StagedChange>) -> Result<(), Error> {
     let mut applied: Vec<(PathBuf, Option<tempfile::NamedTempFile>, bool)> = Vec::new();
-    for (change, backup, replacement) in ready {
+    for StagedChange {
+        change,
+        backup,
+        replacement,
+    } in ready
+    {
         let result = (|| {
             if read_regular(&change.path)? != change.before {
                 return Err(io::Error::other(format!(
@@ -331,4 +477,125 @@ fn commit_files(changes: Vec<FileChange>) -> Result<(), Error> {
         applied.push((change.path, backup, change.after.is_some()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::world_serialization::{DynamicEntity, WorldSerializationPlugin};
+
+    #[test]
+    fn move_rewrites_labeled_scene_handles_and_relative_gltf_dependencies() {
+        let project = tempfile::tempdir().unwrap();
+        let assets = project.path().join("assets");
+        fs::create_dir_all(assets.join("models")).unwrap();
+        fs::create_dir_all(assets.join("new")).unwrap();
+        let source = assets.join("models/model.gltf");
+        let destination = assets.join("new/model.gltf");
+        let document = assets.join("test.scn.ron");
+        fs::write(
+            &source,
+            br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"mesh.bin","byteLength":4}]}"#,
+        )
+        .unwrap();
+        fs::write(assets.join("models/mesh.bin"), [1, 2, 3, 4]).unwrap();
+        fs::write(sidecar(&source), b"metadata").unwrap();
+
+        let mut app = App::new();
+        crate::project::register_asset_source(&mut app, project.path());
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+        ))
+        .init_resource::<SceneDocuments>()
+        .insert_resource(ProjectRoot(project.path().into()));
+        let world = app.world();
+        let server = world.resource::<AssetServer>();
+        let mut scene = DynamicWorld::default();
+        scene.entities.push(DynamicEntity {
+            entity: Entity::from_bits(1),
+            components: vec![
+                Box::new(Transform::default()),
+                Box::new(Name::new("project://models/model.gltf#Scene0")),
+                Box::new(WorldAssetRoot(
+                    server.load("project://models/model.gltf#Scene0"),
+                )),
+            ],
+        });
+        let text = scene
+            .serialize(&world.resource::<AppTypeRegistry>().read())
+            .unwrap();
+        fs::write(&document, text).unwrap();
+
+        let operation = AssetChangeContext::capture(world)
+            .unwrap()
+            .prepare(
+                Path::new("models/model.gltf"),
+                Some(Path::new("new/model.gltf")),
+            )
+            .unwrap();
+        assert_eq!(operation.documents, [document.clone()]);
+        operation.commit(world).unwrap();
+        assert!(!source.exists());
+        assert_eq!(fs::read(sidecar(&destination)).unwrap(), b"metadata");
+        let model = fs::read_to_string(&destination).unwrap();
+        assert!(model.contains("../models/mesh.bin"));
+        let scene = crate::scene_file::decode(world, &fs::read(&document).unwrap()).unwrap();
+        let components = &scene.entities[0].components;
+        let root = components
+            .iter()
+            .find_map(|value| value.try_downcast_ref::<WorldAssetRoot>())
+            .unwrap();
+        assert_eq!(
+            root.0.path().unwrap().to_string(),
+            "project://new/model.gltf#Scene0"
+        );
+        let name = components
+            .iter()
+            .find_map(|value| value.try_downcast_ref::<Name>())
+            .unwrap();
+        assert_eq!(name.as_str(), "project://models/model.gltf#Scene0");
+
+        let deletion = AssetChangeContext::capture(world)
+            .unwrap()
+            .prepare(Path::new("models/mesh.bin"), None)
+            .unwrap();
+        assert_eq!(deletion.models, [destination]);
+        assert!(deletion.commit(world).is_err());
+        assert!(assets.join("models/mesh.bin").exists());
+    }
+
+    #[test]
+    fn staged_write_rolls_back_when_a_later_file_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("new");
+        let document = directory.path().join("document");
+        let source = directory.path().join("old");
+        fs::write(&source, b"old").unwrap();
+        fs::write(&document, b"old reference").unwrap();
+        let changes = vec![
+            FileChange {
+                path: destination.clone(),
+                before: None,
+                after: Some(b"old".to_vec()),
+            },
+            FileChange {
+                path: document.clone(),
+                before: Some(b"old reference".to_vec()),
+                after: Some(b"new reference".to_vec()),
+            },
+            FileChange {
+                path: source.clone(),
+                before: Some(b"old".to_vec()),
+                after: None,
+            },
+        ];
+        let staged = stage_changes(changes).unwrap();
+        fs::write(&source, b"external edit").unwrap();
+        assert!(commit_files(staged).is_err());
+        assert!(!destination.exists());
+        assert_eq!(fs::read(document).unwrap(), b"old reference");
+        assert_eq!(fs::read(source).unwrap(), b"external edit");
+    }
 }

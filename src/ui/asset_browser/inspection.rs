@@ -49,11 +49,12 @@ impl AssetReader for InspectionReader {
 }
 
 #[derive(Asset, TypePath)]
-pub(in crate::ui) struct AssetDetails(pub(in crate::ui) FileLabels);
+pub(in crate::ui) struct AssetDetails(pub(in crate::ui) Result<FileLabels, String>);
 
 pub(in crate::ui) struct FileLabels {
     pub(in crate::ui) root_type: &'static str,
     pub(in crate::ui) thumbnail: Option<Handle<Image>>,
+    pub(in crate::ui) preview_scene: Option<AssetPath<'static>>,
     pub(in crate::ui) dimensions: Option<UVec2>,
     pub(in crate::ui) labels: Vec<(String, &'static str, TypeId)>,
     pub(super) root_type_id: TypeId,
@@ -80,7 +81,17 @@ impl AssetLoader for DetailsLoader {
             .ok_or("Asset inspection request has no source")?
             .to_owned();
         let path = AssetPath::from_path_buf(parts.as_path().into()).with_source(source);
-        let loaded = context.load_builder().load_untyped_value(path).await?;
+        let loaded = match context.load_builder().load_untyped_value(path).await {
+            Ok(asset) => asset,
+            Err(error) => return Ok(AssetDetails(Err(error.to_string()))),
+        };
+        let preview_scene = loaded.get::<bevy::gltf::Gltf>().and_then(|gltf| {
+            gltf.default_scene
+                .as_ref()
+                .or_else(|| gltf.scenes.first())?
+                .path()
+                .cloned()
+        });
         let image = loaded.get::<Image>();
         let dimensions = image.map(Image::size);
         let thumbnail = image.and_then(|image| {
@@ -105,13 +116,14 @@ impl AssetLoader for DetailsLoader {
             })
             .collect::<Vec<_>>();
         labels.sort_unstable_by(|(a, _, _), (b, _, _)| a.cmp(b));
-        Ok(AssetDetails(FileLabels {
+        Ok(AssetDetails(Ok(FileLabels {
             thumbnail,
+            preview_scene,
             dimensions,
             root_type: short_type(loaded.asset_type_name()),
             root_type_id: loaded.asset_type_id(),
             labels,
-        }))
+        })))
     }
 }
 
@@ -147,7 +159,7 @@ impl Inspections<'_, '_> {
             .handles
             .entry(path.clone())
             .or_insert_with(|| self.server.load(inspection_request(source, path.path())));
-        Some(&self.assets.get(handle)?.0)
+        self.assets.get(handle)?.0.as_ref().ok()
     }
 }
 

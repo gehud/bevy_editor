@@ -12,6 +12,8 @@ dev = ["bevy/dynamic_linking"]
 [dependencies]
 bevy = { workspace = true }
 bevy_ui_svg = { path = "crates/bevy_ui_svg" }
+percent-encoding = "2"
+serde_json = "1"
 rfd = "0.18"
 ron = "0.12"
 serde = "1"

@@ -1,5 +1,6 @@
 //! File operations and state for open scene tabs.
 
+mod loader;
 mod recovery;
 
 use std::{
@@ -28,7 +29,7 @@ use bevy::{
         ExtractedRectLight, PointAndSpotLightViewEntities, extract_lights,
     },
     prelude::*,
-    reflect::serde::TypedReflectSerializer,
+    reflect::{TypeRegistry, serde::TypedReflectSerializer},
     render::{Extract, ExtractSchedule, RenderApp, sync_world::RenderEntity},
     window::{PrimaryWindow, WindowCloseRequested},
     world_serialization::{WorldInstance, serde::WorldDeserializer},
@@ -42,6 +43,7 @@ use crate::{
     scene_edit::{
         DeletedScene, RootOrder, SceneHistory, cancel_previews, quarantine_deleted_children,
     },
+    scene_instance::InstanceOverrides,
 };
 
 pub struct SceneFilePlugin;
@@ -52,9 +54,13 @@ impl Plugin for SceneFilePlugin {
             .register_disabling_component::<InactiveScene>();
         app.world_mut()
             .register_disabling_component::<DeletedScene>();
-        app.init_resource::<SceneDocuments>()
+        app.register_type::<InstanceOverrides>()
+            .init_asset_loader::<loader::EditorSceneLoader>()
+            .init_resource::<SceneDocuments>()
             .init_resource::<RootOrder>()
             .init_resource::<recovery::Recovery>()
+            .init_resource::<SceneReloads>()
+            .add_systems(Update, reload_saved_scenes)
             .add_systems(Update, recovery::tick)
             .add_observer(RootOrder::record_spawn)
             .add_observer(RootOrder::forget_spawn)
@@ -65,6 +71,7 @@ impl Plugin for SceneFilePlugin {
                         .before(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
                     (
                         crate::scene_instance::remap_reloaded_instances,
+                        crate::scene_instance::sync_overrides,
                         suspend_instance_children,
                         quarantine_deleted_children,
                     )
@@ -394,7 +401,10 @@ pub(crate) fn open_tab(world: &mut World, path: &Path) {
     }
 }
 
-fn try_open_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn try_open_tab(
+    world: &mut World,
+    path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
     let path = path.canonicalize()?;
     if let Some(id) = world
         .resource::<SceneDocuments>()
@@ -533,7 +543,35 @@ fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Er
     cancel_previews(world);
     RootOrder::refresh(world);
     let entities = scene_entities(world);
-    let data = serialize(world, &entities, &destination)?.into_bytes();
+    let prior = &world.resource::<SceneDocuments>().tabs[world.resource::<SceneDocuments>().active];
+    let next = match prior.saved_bytes.as_deref() {
+        Some(bytes) => match saved_key_cursor(bytes)? {
+            Some(cursor) => cursor,
+            None => decode(world, bytes)?
+                .entities
+                .iter()
+                .map(|entry| entry.entity.to_bits())
+                .max()
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or("Scene entity keys are exhausted")?,
+        },
+        None => 1,
+    };
+    let mut keys = SaveEntityKeys {
+        by_entity: EntityHashMap::default(),
+        used: EntityHashSet::default(),
+        next,
+    };
+    let data = encode_scene_with_keys(
+        world,
+        &entities,
+        &world.resource::<RootOrder>().entities,
+        Some(&destination),
+        &mut keys,
+        true,
+    )?
+    .into_bytes();
     let temp = write_temp(&destination, &data)?;
 
     let documents = world.resource::<SceneDocuments>();
@@ -555,6 +593,14 @@ fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Er
     }
 
     temp.persist(&destination)?;
+    for (entity, key) in keys.by_entity {
+        if entities.contains(&entity)
+            && let Ok(mut entity) = world.get_entity_mut(entity)
+            && !entity.contains::<crate::scene_instance::InstanceMember>()
+        {
+            entity.insert(SceneEntityKey(key));
+        }
+    }
     let mut documents = world.resource_mut::<SceneDocuments>();
     let active = documents.active;
     let tab = &mut documents.tabs[active];
@@ -563,7 +609,92 @@ fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Er
     tab.history.mark_saved();
     let id = tab.id;
     recovery::Recovery::forget(world, id);
+    if let Some(project) = world.get_resource::<ProjectRoot>()
+        && let Ok(root) = crate::project_assets::asset_root(project)
+        && let Ok(relative) = path.strip_prefix(root)
+    {
+        let path = AssetPath::from_path_buf(relative.to_owned())
+            .with_source(crate::project::PROJECT_ASSET_SOURCE);
+        if world
+            .resource::<AssetServer>()
+            .get_handle::<DynamicWorld>(path.clone())
+            .is_some()
+            && let Some(mut reloads) = world.get_resource_mut::<SceneReloads>()
+        {
+            reloads.0.insert(path, 4);
+        }
+    }
     Ok(())
+}
+
+/// The spawner debounces successive asset events for a few frames. Start each save reload
+/// after that window and coalesce saves of the same source.
+#[derive(Resource, Default)]
+struct SceneReloads(HashMap<AssetPath<'static>, u8>);
+
+fn reload_saved_scenes(mut queued: ResMut<SceneReloads>, server: Res<AssetServer>) {
+    queued.0.retain(|path, frames| {
+        if *frames != 0 {
+            *frames -= 1;
+            return true;
+        }
+        server.reload(path.clone());
+        false
+    });
+}
+
+pub(crate) fn apply_override_to_source(
+    world: &mut World,
+    containing: u64,
+    path: &Path,
+    entry: &crate::scene_instance::FieldOverride,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = path.canonicalize()?;
+    let tabs = &world.resource::<SceneDocuments>().tabs;
+    if tabs
+        .iter()
+        .any(|tab| tab.path.as_ref() == Some(&path) && tab.history.is_dirty())
+    {
+        return Err("Save the open source scene before applying an override".into());
+    }
+    try_open_tab(world, &path)?;
+    let result = (|| {
+        let entity = world
+            .query_filtered::<(Entity, &SceneEntityKey), SceneFilter>()
+            .iter(world)
+            .find_map(|(entity, key)| (key.0.to_bits() == entry.target.source).then_some(entity))
+            .ok_or("The source entity no longer exists")?;
+        let field = entry
+            .field(world, entity)
+            .ok_or("The source component no longer exists")?;
+        let value = entry
+            .value(world)
+            .ok_or("The override value could not be decoded")?;
+        let previous = field
+            .read_unchecked(world)
+            .ok_or("The source field no longer exists")?;
+        if previous.as_any().type_id() != value.as_any().type_id() {
+            return Err("The source field changed its type".into());
+        }
+        if previous.reflect_partial_eq(value.as_partial_reflect()) == Some(true) {
+            return Ok(());
+        }
+        if !field.write(world, value.as_ref()) {
+            return Err("The source field could not be changed".into());
+        }
+        if let Err(error) = save_tab(world, &path) {
+            field.write(world, previous.as_ref());
+            return Err(error);
+        }
+        field.record_replacement(world, previous, value);
+        world
+            .resource_mut::<SceneDocuments>()
+            .active_history_mut()
+            .mark_saved();
+        Ok(())
+    })();
+    select_tab(world, containing);
+    result
 }
 
 fn write_temp(path: &Path, data: &[u8]) -> io::Result<tempfile::NamedTempFile> {
@@ -602,6 +733,7 @@ pub(crate) fn remove_entities(world: &mut World, entities: &EntityHashSet) {
     }
 }
 
+#[cfg(test)]
 fn serialize(
     world: &World,
     entities: &EntityHashSet,
@@ -664,19 +796,65 @@ impl EntityMapper for SaveEntityKeys {
 }
 
 const INSTANCE_REFERENCES_HEADER: &str = "// bevy_editor_instance_references_v1 ";
+const INSTANCE_OVERRIDES_HEADER: &str = "// bevy_editor_instance_overrides_v1 ";
+const SCENE_KEY_CURSOR_HEADER: &str = "// bevy_editor_scene_key_cursor_v1 ";
+
+fn scene_header<'a>(bytes: &'a [u8], prefix: &str) -> Option<&'a [u8]> {
+    bytes
+        .split(|&byte| byte == b'\n')
+        .take_while(|line| line.starts_with(b"//"))
+        .find_map(|line| line.strip_prefix(prefix.as_bytes()))
+}
+
+fn saved_key_cursor(bytes: &[u8]) -> Result<Option<u64>, ron::error::SpannedError> {
+    scene_header(bytes, SCENE_KEY_CURSOR_HEADER)
+        .map(ron::de::from_bytes)
+        .transpose()
+}
 
 fn instance_references(
     bytes: &[u8],
 ) -> Result<Vec<crate::scene_instance::SavedInstanceReference>, Box<dyn std::error::Error>> {
-    let first = bytes
-        .split(|&byte| byte == b'\n')
-        .next()
-        .unwrap_or_default();
-    if let Some(data) = first.strip_prefix(INSTANCE_REFERENCES_HEADER.as_bytes()) {
+    if let Some(data) = scene_header(bytes, INSTANCE_REFERENCES_HEADER) {
         Ok(ron::de::from_bytes(data)?)
     } else {
         Ok(Vec::new())
     }
+}
+
+type SavedOverrides = Vec<(u64, InstanceOverrides)>;
+
+fn overrides_header(bytes: &[u8]) -> Result<Option<SavedOverrides>, ron::error::SpannedError> {
+    scene_header(bytes, INSTANCE_OVERRIDES_HEADER)
+        .map(ron::de::from_bytes)
+        .transpose()
+}
+
+fn attach_overrides(scene: &mut DynamicWorld, bytes: &[u8]) -> Result<(), BevyError> {
+    let Some(entries) = overrides_header(bytes)? else {
+        return Ok(());
+    };
+    let count = entries.len();
+    let mut entries: HashMap<_, _> = entries.into_iter().collect();
+    if entries.len() != count {
+        return Err("Duplicate scene override root".into());
+    }
+    for entity in &mut scene.entities {
+        if let Some(data) = entries.remove(&entity.entity.to_bits()) {
+            if !entity
+                .components
+                .iter()
+                .any(|component| component.represents::<DynamicWorldRoot>())
+            {
+                return Err("Scene overrides require a linked scene root".into());
+            }
+            entity.components.push(Box::new(data));
+        }
+    }
+    if !entries.is_empty() {
+        return Err("Scene override root does not exist".into());
+    }
+    Ok(())
 }
 
 fn encode_scene(
@@ -684,6 +862,22 @@ fn encode_scene(
     entities: &EntityHashSet,
     root_order: &[Entity],
     destination: Option<&Path>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut keys = SaveEntityKeys {
+        by_entity: EntityHashMap::default(),
+        used: EntityHashSet::default(),
+        next: 1,
+    };
+    encode_scene_with_keys(world, entities, root_order, destination, &mut keys, false)
+}
+
+fn encode_scene_with_keys(
+    world: &World,
+    entities: &EntityHashSet,
+    root_order: &[Entity],
+    destination: Option<&Path>,
+    keys: &mut SaveEntityKeys,
+    persistent: bool,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let registry = world.resource::<AppTypeRegistry>();
     // Instance content is spawned again from the asset when the root is loaded.
@@ -695,6 +889,7 @@ fn encode_scene(
         .collect();
     let authored: EntityHashSet = entities.difference(&generated).copied().collect();
     let mut scene = DynamicWorldBuilder::from_world(world, &registry.read())
+        .deny_component::<InstanceOverrides>()
         .deny_component::<Children>()
         .deny_component::<ChildOf>()
         .deny_component::<GlobalTransform>()
@@ -725,27 +920,39 @@ fn encode_scene(
             e.entity,
         )
     });
-    let mut keys = SaveEntityKeys {
-        by_entity: EntityHashMap::default(),
-        used: EntityHashSet::default(),
-        next: 1,
-    };
     // Reserve original file keys before assigning keys to entities created since the file opened.
     for entity in &scene.entities {
         if let Some(&SceneEntityKey(preferred)) = world.get::<SceneEntityKey>(entity.entity) {
+            if persistent {
+                keys.next = keys.next.max(
+                    preferred
+                        .to_bits()
+                        .checked_add(1)
+                        .ok_or("Scene entity keys are exhausted")?,
+                );
+            }
             let key = keys.allocate(preferred);
             keys.set_mapped(entity.entity, key);
         }
     }
     for entity in &scene.entities {
-        keys.get_mapped(entity.entity);
+        if persistent && !keys.by_entity.contains_key(&entity.entity) {
+            let key = keys.allocate(Entity::PLACEHOLDER);
+            keys.set_mapped(entity.entity, key);
+        } else {
+            keys.get_mapped(entity.entity);
+        }
     }
 
     // Bevy otherwise silently replaces procedural asset handles with default handles.
     let processor = HandleSerializeProcessor {
         ephemeral_handle_behavior: EphemeralHandleBehavior::Error,
     };
+    let mut overrides = SavedOverrides::new();
     for entity in &mut scene.entities {
+        if let Some(data) = world.get::<InstanceOverrides>(entity.entity) {
+            overrides.push((keys.get_mapped(entity.entity).to_bits(), data.clone()));
+        }
         if let Some(parent) = world.get::<ChildOf>(entity.entity)
             && authored.contains(&parent.parent())
         {
@@ -764,11 +971,11 @@ fn encode_scene(
                 && let Some(reflect) =
                     registry.get_type_data::<ReflectComponent>(concrete.as_any().type_id())
             {
-                reflect.map_entities(concrete, &mut keys);
+                reflect.map_entities(concrete, keys);
             } else if let Some(info) = component.get_represented_type_info()
                 && let Some(reflect) = registry.get_type_data::<ReflectMapEntities>(info.type_id())
             {
-                reflect.map_entities(component.as_partial_reflect_mut(), &mut keys);
+                reflect.map_entities(component.as_partial_reflect_mut(), keys);
             }
             ron::to_string(&TypedReflectSerializer::with_processor(
                 component.as_partial_reflect(),
@@ -785,15 +992,25 @@ fn encode_scene(
         }
         entity.entity = keys.get_mapped(entity.entity);
     }
-    let text = scene.serialize(&registry)?;
+    let mut text = scene.serialize(&registry)?;
     let references =
         crate::scene_instance::save_instance_references(world, &authored, &keys.by_entity);
-    if references.is_empty() {
-        Ok(text)
-    } else {
-        let references = ron::to_string(&references)?;
-        Ok(format!("{INSTANCE_REFERENCES_HEADER}{references}\n{text}"))
+    if !references.is_empty() {
+        text = format!(
+            "{INSTANCE_REFERENCES_HEADER}{}\n{text}",
+            ron::to_string(&references)?
+        );
     }
+    if !overrides.is_empty() {
+        text = format!(
+            "{INSTANCE_OVERRIDES_HEADER}{}\n{text}",
+            ron::to_string(&overrides)?
+        );
+    }
+    if persistent {
+        text = format!("{SCENE_KEY_CURSOR_HEADER}{}\n{text}", keys.next);
+    }
+    Ok(text)
 }
 
 pub(crate) fn decode(
@@ -801,23 +1018,16 @@ pub(crate) fn decode(
     bytes: &[u8],
 ) -> Result<DynamicWorld, Box<dyn std::error::Error>> {
     let mut server = world.resource::<AssetServer>().clone();
-    decode_with(world, bytes, &mut server)
+    decode_with(world.resource::<AppTypeRegistry>(), bytes, &mut server)
 }
 
 fn decode_with(
-    world: &World,
+    registry: &AppTypeRegistry,
     bytes: &[u8],
     loader: &mut dyn LoadFromPath,
 ) -> Result<DynamicWorld, Box<dyn std::error::Error>> {
-    let registry = world.resource::<AppTypeRegistry>().read();
-    let mut de = ron::de::Deserializer::from_bytes(bytes)?;
-    let scene = WorldDeserializer {
-        type_registry: &registry,
-        load_from_path: loader,
-    }
-    .deserialize(&mut de)
-    .map_err(|e| de.span_error(e))?;
-    de.end()?;
+    let registry = registry.read();
+    let scene = read_world(&registry, bytes, loader)?;
     if !scene.resources.is_empty() {
         return Err("Editor scenes cannot replace application resources".into());
     }
@@ -840,12 +1050,28 @@ fn decode_with(
     Ok(scene)
 }
 
+fn read_world(
+    registry: &TypeRegistry,
+    bytes: &[u8],
+    loader: &mut dyn LoadFromPath,
+) -> Result<DynamicWorld, ron::error::SpannedError> {
+    let mut de = ron::de::Deserializer::from_bytes(bytes)?;
+    let scene = WorldDeserializer {
+        type_registry: registry,
+        load_from_path: loader,
+    }
+    .deserialize(&mut de)
+    .map_err(|error| de.span_error(error))?;
+    de.end().map_err(|error| de.span_error(error))?;
+    Ok(scene)
+}
+
 pub(crate) fn rewrite_asset_paths(
-    world: &World,
+    registry: &AppTypeRegistry,
     bytes: &[u8],
     mapper: &mut crate::project_assets::AssetPathChange,
 ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
-    let scene = decode_with(world, bytes, mapper)?;
+    let scene = decode_with(registry, bytes, mapper)?;
     let mut references = instance_references(bytes)?;
     for reference in &mut references {
         for (source, _) in &mut reference.sources {
@@ -857,15 +1083,21 @@ pub(crate) fn rewrite_asset_paths(
     if !mapper.has_replacement() {
         return Ok(None);
     }
-    let text = scene.serialize(&world.resource::<AppTypeRegistry>().read())?;
-    if references.is_empty() {
-        Ok(Some(text.into_bytes()))
-    } else {
-        let references = ron::to_string(&references)?;
-        Ok(Some(
-            format!("{INSTANCE_REFERENCES_HEADER}{references}\n{text}").into_bytes(),
-        ))
+    let mut text = mapper.restore_paths(scene.serialize(&registry.read())?)?;
+    if !references.is_empty() {
+        text = format!(
+            "{INSTANCE_REFERENCES_HEADER}{}\n{text}",
+            ron::to_string(&references)?
+        );
     }
+    if let Some(data) = scene_header(bytes, INSTANCE_OVERRIDES_HEADER) {
+        let data = std::str::from_utf8(data)?;
+        text = format!("{INSTANCE_OVERRIDES_HEADER}{data}\n{text}");
+    }
+    if let Some(cursor) = saved_key_cursor(bytes)? {
+        text = format!("{SCENE_KEY_CURSOR_HEADER}{cursor}\n{text}");
+    }
+    Ok(Some(text.into_bytes()))
 }
 
 fn open(
@@ -874,7 +1106,8 @@ fn open(
     bytes: &[u8],
 ) -> Result<Vec<Entity>, Box<dyn std::error::Error>> {
     let references = instance_references(bytes)?;
-    let scene = decode(world, bytes)?;
+    let mut scene = decode(world, bytes)?;
+    attach_overrides(&mut scene, bytes).map_err(|error| error.to_string())?;
     if !references.is_empty() {
         let authored: EntityHashSet = scene.entities.iter().map(|entry| entry.entity).collect();
         let mut targets = EntityHashSet::default();
@@ -978,6 +1211,181 @@ fn validate_hierarchy(scene: &DynamicWorld) -> Result<(), &'static str> {
 mod tests {
     use super::*;
     use crate::{editing::EditorOnly, scene_edit::TransformPreview};
+
+    #[test]
+    fn linked_override_survives_source_edit_move_and_reopen() {
+        use crate::{
+            project::register_asset_source,
+            project_assets::AssetChangeContext,
+            scene_edit::{SceneField, step_history},
+            scene_instance::{InstanceMember, InstanceOverrides, OverrideProblems, SceneAsset},
+        };
+        use bevy::world_serialization::WorldSerializationPlugin;
+        use std::{
+            any::TypeId,
+            time::{Duration, Instant},
+        };
+
+        fn wait_for(app: &mut App, mut condition: impl FnMut(&mut World) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                app.update();
+                if condition(app.world_mut()) {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    let world = app.world_mut();
+                    let entities = children(world);
+                    let handles = world
+                        .query::<&DynamicWorldRoot>()
+                        .iter(world)
+                        .map(|root| {
+                            (
+                                root.0.path(),
+                                world.resource::<AssetServer>().get_load_state(root.id()),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    panic!("linked scene did not reload: {entities:?}; {handles:?}");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn children(world: &mut World) -> Vec<(Entity, Entity, Transform)> {
+            world
+                .query::<(Entity, &InstanceMember, &Transform)>()
+                .iter(world)
+                .map(|(entity, member, transform)| (entity, member.root, *transform))
+                .collect()
+        }
+
+        let project = tempfile::tempdir().unwrap();
+        let assets = project.path().join("assets");
+        fs::create_dir_all(assets.join("moved")).unwrap();
+        let source = assets.join("source.scn.ron");
+        let containing = assets.join("containing.scn.ron");
+        let moved = assets.join("moved/new.scn.ron");
+        let mut app = App::new();
+        register_asset_source(&mut app, project.path());
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+            SceneFilePlugin,
+        ))
+        .init_resource::<Selection>()
+        .insert_resource(ProjectRoot(project.path().into()));
+
+        let world = app.world_mut();
+        let authored = world.spawn(Transform::default()).id();
+        save_tab(world, &source).unwrap();
+        FileAction::New.apply(world).unwrap();
+        let link = SceneAsset::Dynamic("project://source.scn.ron".into());
+        link.instantiate(world, None, Vec3::ZERO).unwrap();
+        let first = world.resource::<Selection>().primary().unwrap();
+        link.instantiate(world, None, Vec3::X).unwrap();
+        wait_for(&mut app, |world| children(world).len() == 2);
+
+        let world = app.world_mut();
+        let child = children(world)
+            .into_iter()
+            .find(|child| child.1 == first)
+            .unwrap()
+            .0;
+        let field = || SceneField {
+            entity: child,
+            component: TypeId::of::<Transform>(),
+            path: ".translation.x".into(),
+            map_keys: Vec::new(),
+        };
+        field().edit(world, Entity::PLACEHOLDER, true, |value| {
+            *value.try_downcast_mut::<f32>().unwrap() = 9.0;
+        });
+        assert_eq!(world.get::<InstanceOverrides>(first).unwrap().0.len(), 1);
+        step_history(world, false);
+        assert_eq!(world.get::<Transform>(child).unwrap().translation.x, 0.0);
+        step_history(world, true);
+        save_tab(world, &containing).unwrap();
+        let docs = world.resource::<SceneDocuments>();
+        let main_id = docs.tabs[docs.active].id;
+        let source_id = docs.tabs[0].id;
+        select_tab(world, source_id);
+        world.get_mut::<Transform>(authored).unwrap().translation.y = 4.0;
+        save_tab(world, &source).unwrap();
+        select_tab(world, main_id);
+        wait_for(&mut app, |world| {
+            let children = children(world);
+            children.len() == 2
+                && children.iter().all(|child| child.2.translation.y == 4.0)
+                && children
+                    .iter()
+                    .any(|child| child.1 == first && child.2.translation.x == 9.0)
+        });
+
+        let world = app.world_mut();
+        let plan = AssetChangeContext::capture(world)
+            .unwrap()
+            .prepare(
+                Path::new("source.scn.ron"),
+                Some(Path::new("moved/new.scn.ron")),
+            )
+            .unwrap();
+        assert!(plan.documents.contains(&containing));
+        plan.commit(world).unwrap();
+        assert!(!source.exists());
+        assert!(moved.exists());
+        close_tab(world, main_id);
+        close_tab(world, source_id);
+        try_open_tab(world, &containing).unwrap();
+        wait_for(&mut app, |world| {
+            let children = children(world);
+            children.len() == 2
+                && children.iter().all(|child| child.2.translation.y == 4.0)
+                && children
+                    .iter()
+                    .filter(|child| child.2.translation.x == 9.0)
+                    .count()
+                    == 1
+        });
+
+        let world = app.world_mut();
+        let (child, root, _) = children(world)
+            .into_iter()
+            .find(|child| child.2.translation.x == 9.0)
+            .unwrap();
+        let data = world.get::<InstanceOverrides>(root).unwrap().clone();
+        crate::scene_edit::change_overrides(world, root, |data| data.0.clear());
+        assert_eq!(world.get::<Transform>(child).unwrap().translation.x, 0.0);
+        crate::scene_edit::change_overrides(world, root, |current| *current = data);
+        let docs = world.resource::<SceneDocuments>();
+        let main_id = docs.tabs[docs.active].id;
+        let entry = world.get::<InstanceOverrides>(root).unwrap().0[0].clone();
+        apply_override_to_source(world, main_id, &moved, &entry).unwrap();
+        wait_for(&mut app, |world| {
+            let children = children(world);
+            children.len() == 2 && children.iter().all(|child| child.2.translation.x == 9.0)
+        });
+
+        let world = app.world_mut();
+        try_open_tab(world, &moved).unwrap();
+        let old = world
+            .query_filtered::<Entity, SceneFilter>()
+            .single(world)
+            .unwrap();
+        world.despawn(old);
+        world.spawn(Transform::from_xyz(17.0, 0.0, 0.0));
+        save_tab(world, &moved).unwrap();
+        select_tab(world, main_id);
+        wait_for(&mut app, |world| {
+            world
+                .get::<OverrideProblems>(root)
+                .is_some_and(|problems| problems.0.len() == 1)
+                && children(world)
+                    .iter()
+                    .all(|child| child.2.translation.x == 17.0)
+        });
+    }
 
     #[test]
     fn linked_scenes_allow_shared_children_and_reject_cycles_before_replacing_a_document() {

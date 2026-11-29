@@ -49,6 +49,7 @@ use crate::{
         clone_value, entry_defaults, entry_types, field_value, list_item_default,
         variant_available,
     },
+    scene_instance::{InstanceMember, InstanceOverrides, OverrideProblems, supports_override},
     ui::icons,
 };
 
@@ -65,10 +66,14 @@ const MAX_DEPTH: usize = 4;
 const MAX_TEXT: usize = 80;
 
 mod import;
+mod instances;
+mod model_preview;
+use instances::InstanceView;
+pub(super) use model_preview::render_preview_models;
 
 pub(super) use import::{
-    AssetSelection, AssetTarget, activate_asset, create_scene_asset, import_source,
-    refresh_asset_preview, select_asset, sync_import_settings,
+    AssetSelection, AssetTarget, activate_asset, create_scene_asset, finish_asset_change,
+    import_source, refresh_asset_preview, select_asset, sync_import_settings,
 };
 
 pub(super) fn inspector_content() -> impl Scene {
@@ -151,6 +156,7 @@ pub(super) struct Shown {
     /// The listed components and whether each card is collapsed.
     cards: Vec<(ComponentId, bool)>,
     field_shapes: Vec<FieldShape>,
+    instance: InstanceView,
     selection: Vec<Entity>,
 }
 
@@ -263,7 +269,15 @@ pub(super) fn sync_inspector(
             let Some(info) = components.get_info(id) else {
                 continue;
             };
-            if info.type_id() == Some(TypeId::of::<bevy::gltf::GltfSceneEntityKey>()) {
+            if info.type_id().is_some_and(|id| {
+                [
+                    TypeId::of::<bevy::gltf::GltfSceneEntityKey>(),
+                    TypeId::of::<InstanceMember>(),
+                    TypeId::of::<InstanceOverrides>(),
+                    TypeId::of::<OverrideProblems>(),
+                ]
+                .contains(&id)
+            }) {
                 continue;
             }
             let title = card_title(info, &registry);
@@ -293,7 +307,11 @@ pub(super) fn sync_inspector(
             }
         }
     }
+    let instance = entity
+        .map(|entity| InstanceView::read(entity, &entities))
+        .unwrap_or_default();
     let shown = Shown {
+        instance,
         field_shapes,
         selection: selection.entities().to_vec(),
         entity: entity.map(|e| e.id()),
@@ -306,7 +324,8 @@ pub(super) fn sync_inspector(
         return;
     }
 
-    let scenes: Vec<Box<dyn Scene>> = match entity {
+    let mut scenes = shown.instance.controls();
+    let cards: Vec<Box<dyn Scene>> = match entity {
         None => vec![Box::new(note("Nothing selected"))],
         Some(_) if cards.is_empty() => vec![Box::new(note("No matching components"))],
         Some(entity) => cards
@@ -323,6 +342,7 @@ pub(super) fn sync_inspector(
             })
             .collect(),
     };
+    scenes.extend(cards);
     commands
         .entity(*body)
         .despawn_related::<Children>()
@@ -395,7 +415,10 @@ fn open_add_component(
         return;
     };
     let mut items = Vec::new();
-    let selected = selection.primary().and_then(|id| entities.get(id).ok());
+    let selected = selection
+        .primary()
+        .and_then(|id| entities.get(id).ok())
+        .filter(|entity| !entity.contains::<InstanceMember>());
     if let Some(entity) = selected {
         let registry = registry.read();
         let mut choices: Vec<_> = registry
@@ -406,6 +429,7 @@ fn open_add_component(
                         .type_info()
                         .type_path()
                         .starts_with("bevy_editor::ui::")
+                    && registration.type_id() != TypeId::of::<InstanceOverrides>()
                     && ComponentAction::Add.available(entity, components, registration)
             })
             .map(|registration| {
@@ -533,6 +557,11 @@ fn card(
         Some((t, reflect.reflect(entity)?))
     });
 
+    let member = entity.get::<InstanceMember>();
+    let allow_overrides =
+        selection.len() == 1 && member.is_some_and(|member| member.source.is_some());
+    let editable = member.is_none() || allow_overrides;
+
     let mut fields: Vec<Box<dyn Scene>> = match reflected {
         None => vec![Box::new(bsn! {
             @text("Not reflected", 11.0, Weight::Regular, ink::DIM)
@@ -545,7 +574,7 @@ fn card(
                     .copied()
                     .filter(|&other| other != entity.id()),
             );
-            vec![text_field(None, binding, true)]
+            vec![text_field(None, binding, editable)]
         }
         // Its matrix is unreadable as fields: show it decomposed, read-only.
         Some((t, _)) if t == TypeId::of::<GlobalTransform>() => {
@@ -567,7 +596,8 @@ fn card(
             let cx = FieldCx {
                 entity: entity.id(),
                 component: t,
-                editable: info.mutable(),
+                editable: info.mutable() && editable,
+                override_only: allow_overrides,
                 registry,
                 selection,
                 map_keys: Vec::new(),
@@ -603,7 +633,7 @@ fn card(
         icons::CHEVRON_DOWN
     };
     let toggle = CardToggle(type_id.unwrap_or(TypeId::of::<()>()));
-    let actions: Box<dyn Scene> = if let Some(type_id) = type_id {
+    let actions: Box<dyn Scene> = if let Some(type_id) = type_id.filter(|_| member.is_none()) {
         let target = CardActions {
             entity: entity.id(),
             type_id,
@@ -705,6 +735,7 @@ struct FieldCx<'a> {
     entity: Entity,
     component: TypeId,
     editable: bool,
+    override_only: bool,
     registry: &'a TypeRegistry,
     selection: &'a [Entity],
     map_keys: Vec<MapKey>,
@@ -985,9 +1016,10 @@ fn field(
         binding
     };
 
-    if cx.editable
-        && let Some(handle) = reflected_handle(value, cx.registry)
-    {
+    let editable = cx.editable
+        && (!cx.override_only || (cx.map_keys.is_empty() && supports_override(value, &path)));
+    let structural = cx.editable && !cx.override_only;
+    if structural && let Some(handle) = reflected_handle(value, cx.registry) {
         return choice_field(caption, bind(path, FieldKind::Asset), asset_label(&handle));
     }
 
@@ -1007,27 +1039,35 @@ fn field(
             .iter()
             .map(|axis| bind(format!("{path}.{axis}"), FieldKind::Number(NumberKind::F32)))
             .collect();
-        return vector_field(caption, axes, cx.editable);
+        return vector_field(
+            caption,
+            axes,
+            structural
+                || (cx.override_only
+                    && cx.editable
+                    && cx.map_keys.is_empty()
+                    && !path.contains('[')),
+        );
     }
     if value.try_downcast_ref::<Quat>().is_some() {
         let axes = (0..3)
             .map(|axis| bind(path.clone(), FieldKind::EulerAxis(axis)))
             .collect();
-        return vector_field(caption, axes, cx.editable);
+        return vector_field(caption, axes, editable);
     }
     if let Some(kind) = NumberKind::of(value) {
-        return number_field(caption, bind(path, FieldKind::Number(kind)), cx.editable);
+        return number_field(caption, bind(path, FieldKind::Number(kind)), editable);
     }
     if value.try_downcast_ref::<bool>().is_some() {
-        return bool_field(caption, bind(path, FieldKind::Bool), cx.editable);
+        return bool_field(caption, bind(path, FieldKind::Bool), editable);
     }
     if value.try_downcast_ref::<String>().is_some() {
-        return text_field(caption, bind(path, FieldKind::Text), cx.editable);
+        return text_field(caption, bind(path, FieldKind::Text), editable);
     }
 
     match value.reflect_ref() {
         ReflectRef::Enum(variant) => {
-            let picker = if cx.editable && cx.selection.len() == 1 {
+            let picker = if structural && cx.selection.len() == 1 {
                 choice_field(
                     None,
                     bind(path.clone(), FieldKind::Enum),
@@ -1056,7 +1096,7 @@ fn field(
         ReflectRef::List(list) if depth < MAX_DEPTH => {
             let binding = bind(path.clone(), FieldKind::ReadOnly);
             let mut fields = vec![read_only_field(None, binding.clone())];
-            let can_edit = cx.editable
+            let can_edit = structural
                 && cx.selection.len() == 1
                 && value.reflect_partial_eq(value) == Some(true);
             if can_edit {
@@ -1089,7 +1129,7 @@ fn field(
             }
             return field_group(caption, fields);
         }
-        ReflectRef::Map(_) | ReflectRef::Set(_) if cx.editable && cx.selection.len() == 1 => {
+        ReflectRef::Map(_) | ReflectRef::Set(_) if structural && cx.selection.len() == 1 => {
             let binding = bind(path.clone(), FieldKind::ReadOnly);
             let mut fields = vec![read_only_field(None, binding.clone())];
             if let Some((key, member)) = entry_types(value)
@@ -2229,8 +2269,24 @@ fn commit_text(
                     .collect(),
                 text,
             );
+            let entity = binding.entity;
+            let value = input.value().to_string();
             commands.queue(move |world: &mut World| {
-                edit.commit(world);
+                if world.get::<InstanceMember>(entity).is_some() {
+                    SceneField {
+                        entity,
+                        component: TypeId::of::<Name>(),
+                        path: String::new(),
+                        map_keys: Vec::new(),
+                    }
+                    .edit(world, field, true, |target| {
+                        if let Some(name) = target.try_downcast_mut::<Name>() {
+                            *name = Name::new(value);
+                        }
+                    });
+                } else {
+                    edit.commit(world);
+                }
             });
         }
         FieldKind::CollectionKey => {

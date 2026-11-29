@@ -45,6 +45,10 @@ impl SceneField {
         if !is_active(world, self.entity) {
             return None;
         }
+        self.read_unchecked(world)
+    }
+
+    pub(crate) fn read_unchecked(&self, world: &World) -> Option<Box<dyn Reflect>> {
         let registry = world.resource::<AppTypeRegistry>().read();
         let component = registry.get_type_data::<ReflectComponent>(self.component)?;
         let root = component.reflect(world.get_entity(self.entity).ok()?)?;
@@ -54,7 +58,7 @@ impl SceneField {
         )
     }
 
-    fn write(&self, world: &mut World, new: &dyn Reflect) -> bool {
+    pub(crate) fn write(&self, world: &mut World, new: &dyn Reflect) -> bool {
         let registry = world.resource::<AppTypeRegistry>().clone();
         let registry = registry.read();
         let Some(component) = registry.get_type_data::<ReflectComponent>(self.component) else {
@@ -87,6 +91,24 @@ impl SceneField {
                 .is_some_and(|target| target.set(replacement).is_ok());
         }
         target.try_apply(new.as_partial_reflect()).is_ok()
+    }
+
+    pub(crate) fn record_replacement(
+        self,
+        world: &mut World,
+        before: Box<dyn Reflect>,
+        after: Box<dyn Reflect>,
+    ) {
+        if !same(&*before, &*after) {
+            record(
+                world,
+                HistoryEntry::Field(FieldChange {
+                    field: self,
+                    before,
+                    after,
+                }),
+            );
+        }
     }
 
     pub fn assign_asset(self, world: &mut World, source: Entity, path: AssetPath<'static>) {
@@ -235,6 +257,9 @@ impl SceneField {
         let Some(mut edits) = fields
             .into_iter()
             .map(|field| {
+                if !super::is_authored(world, field.entity) {
+                    return None;
+                }
                 let before = field.read(world)?;
                 let mut after = before.reflect_clone().ok().or_else(|| field.read(world))?;
                 update(after.as_partial_reflect_mut());
@@ -297,6 +322,15 @@ impl SceneField {
             return;
         };
         update(next.as_partial_reflect_mut());
+        let member = world
+            .get::<crate::scene_instance::InstanceMember>(self.entity)
+            .copied();
+        let entry = member.and_then(|member| {
+            crate::scene_instance::make_override(world, member, &self, next.as_ref())
+        });
+        if member.is_some() && entry.is_none() {
+            return;
+        }
         if !same(&*current, &*next) && !self.write(world, &*next) {
             return;
         }
@@ -309,7 +343,14 @@ impl SceneField {
         };
         if final_value {
             if !same(&*edit.before, &*edit.after) {
-                record(world, HistoryEntry::Field(edit));
+                if let (Some(member), Some(entry)) = (member, entry) {
+                    super::change_overrides(world, member.root, |data| {
+                        data.0.retain(|old| old.target != entry.target);
+                        data.0.push(entry);
+                    });
+                } else {
+                    record(world, HistoryEntry::Field(edit));
+                }
             }
         } else {
             world.insert_resource(FieldPreview { source, edit });

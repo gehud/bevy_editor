@@ -62,13 +62,13 @@ impl Folder {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Entry {
     pub(super) name: String,
     pub(super) kind: EntryKind,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum EntryKind {
     Folder(Folder),
     File(AssetPath<'static>),
@@ -117,7 +117,7 @@ impl Entry {
     }
 }
 
-#[derive(Default, Resource, PartialEq, Eq)]
+#[derive(Clone, Default, Resource, PartialEq, Eq)]
 pub(in crate::ui) struct Catalog(pub(super) BTreeMap<Folder, Result<Vec<Entry>, &'static str>>);
 
 impl Catalog {
@@ -145,11 +145,16 @@ impl Catalog {
 pub(super) struct Scan {
     project_assets: Option<PathBuf>,
     next: Option<Instant>,
-    task: Option<Task<(Catalog, FileStamps)>>,
-    stamps: FileStamps,
+    full_scan: Option<Instant>,
+    task: Option<Task<(Catalog, Snapshot)>>,
+    snapshot: Snapshot,
 }
 
-type FileStamps = BTreeMap<PathBuf, (SystemTime, u64)>;
+#[derive(Clone, Default)]
+struct Snapshot {
+    files: BTreeMap<PathBuf, (SystemTime, u64)>,
+    folders: BTreeMap<PathBuf, (SystemTime, Vec<PathBuf>)>,
+}
 
 pub(super) fn refresh_catalog(
     project: Option<Res<ProjectRoot>>,
@@ -162,11 +167,12 @@ pub(super) fn refresh_catalog(
         scan.project_assets = project_assets;
         scan.task = None;
         scan.next = None;
-        scan.stamps.clear();
+        scan.snapshot = Snapshot::default();
+        scan.full_scan = None;
     }
-    if let Some((result, stamps)) = scan.task.as_mut().and_then(check_ready) {
-        for (file, stamp) in &stamps {
-            if !scan.stamps.is_empty() && scan.stamps.get(file) != Some(stamp) {
+    if let Some((result, snapshot)) = scan.task.as_mut().and_then(check_ready) {
+        for (file, stamp) in &snapshot.files {
+            if scan.full_scan.is_some() && scan.snapshot.files.get(file) != Some(stamp) {
                 let source_file = if file.extension().is_some_and(|ext| ext == "meta") {
                     file.with_extension("")
                 } else {
@@ -178,9 +184,10 @@ pub(super) fn refresh_catalog(
             }
         }
         for file in scan
-            .stamps
+            .snapshot
+            .files
             .keys()
-            .filter(|file| !stamps.contains_key(*file))
+            .filter(|file| !snapshot.files.contains_key(*file))
         {
             if file.extension().is_some_and(|ext| ext == "meta") {
                 let path = AssetPath::from_path_buf(file.with_extension(""))
@@ -189,7 +196,7 @@ pub(super) fn refresh_catalog(
                 super::reload_asset_inspection(&server, &path);
             }
         }
-        scan.stamps = stamps;
+        scan.snapshot = snapshot;
         catalog.set_if_neq(result);
         scan.task = None;
     }
@@ -197,7 +204,12 @@ pub(super) fn refresh_catalog(
     if scan.task.is_none() && scan.next.is_none_or(|next| now >= next) {
         let project_assets = scan.project_assets.clone();
         let server = server.clone();
-        scan.task = Some(IoTaskPool::get().spawn(build_catalog(project_assets, server)));
+        let full = scan.full_scan.is_none_or(|deadline| now >= deadline);
+        let previous = (!full).then(|| (catalog.clone(), scan.snapshot.clone()));
+        scan.task = Some(IoTaskPool::get().spawn(build_catalog(project_assets, server, previous)));
+        if full {
+            scan.full_scan = Some(now + Duration::from_secs(30));
+        }
         scan.next = Some(now + Duration::from_secs(1));
     }
 }
@@ -205,8 +217,9 @@ pub(super) fn refresh_catalog(
 async fn build_catalog(
     project_assets: Option<PathBuf>,
     server: AssetServer,
-) -> (Catalog, FileStamps) {
-    let mut stamps = FileStamps::new();
+    previous: Option<(Catalog, Snapshot)>,
+) -> (Catalog, Snapshot) {
+    let mut snapshot = Snapshot::default();
     let mut catalog = Catalog::default();
     let project = Folder::Asset(Source::Project, PathBuf::new());
     let embedded = Folder::Asset(Source::Embedded, PathBuf::new());
@@ -218,25 +231,58 @@ async fn build_catalog(
         ]),
     );
     if let Some(root) = project_assets {
-        scan_project(&root, &mut catalog, &mut stamps);
+        scan_project(&root, &mut catalog, &mut snapshot, previous.as_ref());
     } else {
         catalog.0.insert(project, Err("No project is open"));
     }
-    if let Ok(source) = server.get_source(EMBEDDED) {
+    if let Some((previous, _)) = previous {
+        catalog.0.extend(
+            previous
+                .0
+                .into_iter()
+                .filter(|(folder, _)| matches!(folder, Folder::Asset(Source::Embedded, _))),
+        );
+    } else if let Ok(source) = server.get_source(EMBEDDED) {
         scan_embedded(source.reader(), &mut catalog).await;
     } else {
         catalog
             .0
             .insert(embedded, Err("Embedded asset source unavailable"));
     }
-    (catalog, stamps)
+    (catalog, snapshot)
 }
 
-fn scan_project(root: &Path, catalog: &mut Catalog, stamps: &mut FileStamps) {
+fn scan_project(
+    root: &Path,
+    catalog: &mut Catalog,
+    snapshot: &mut Snapshot,
+    previous: Option<&(Catalog, Snapshot)>,
+) {
     let mut pending = vec![PathBuf::new()];
     while let Some(path) = pending.pop() {
         let folder = Folder::Asset(Source::Project, path.clone());
-        let children = match fs::read_dir(root.join(&path)) {
+        let directory = root.join(&path);
+        let modified = fs::symlink_metadata(&directory)
+            .ok()
+            .filter(|metadata| metadata.is_dir())
+            .and_then(|metadata| metadata.modified().ok());
+        if let Some((old_catalog, old_snapshot)) = previous
+            && let Some((stamp, files)) = old_snapshot.folders.get(&path)
+            && Some(*stamp) == modified
+            && let Some(Ok(entries)) = old_catalog.0.get(&folder)
+        {
+            pending.extend(entries.iter().filter_map(|entry| match entry.folder() {
+                Some(Folder::Asset(Source::Project, path)) => Some(path.clone()),
+                _ => None,
+            }));
+            for file in files {
+                stamp_file(root, file, snapshot);
+            }
+            snapshot.folders.insert(path, (*stamp, files.clone()));
+            catalog.0.insert(folder, Ok(entries.clone()));
+            continue;
+        }
+        let children = match fs::read_dir(directory) {
             Ok(children) => children,
             Err(error) => {
                 let message = if error.kind() == std::io::ErrorKind::NotFound {
@@ -249,11 +295,15 @@ fn scan_project(root: &Path, catalog: &mut Catalog, stamps: &mut FileStamps) {
             }
         };
         let mut entries = Vec::new();
+        let mut files = Vec::new();
         for child in children.flatten() {
             let Ok(kind) = child.file_type() else {
                 continue;
             };
             let name = child.file_name();
+            if name.to_string_lossy().starts_with(".bevy-editor-asset-") {
+                continue;
+            }
             if kind.is_dir() {
                 let path = path.join(name);
                 entries.push(Entry::directory(Folder::Asset(
@@ -263,17 +313,28 @@ fn scan_project(root: &Path, catalog: &mut Catalog, stamps: &mut FileStamps) {
                 pending.push(path);
             } else if kind.is_file() {
                 let file = path.join(name);
-                if let Ok(metadata) = child.metadata()
-                    && let Ok(modified) = metadata.modified()
-                {
-                    stamps.insert(file.clone(), (modified, metadata.len()));
-                }
+                stamp_file(root, &file, snapshot);
+                files.push(file.clone());
                 if file.extension().is_none_or(|ext| ext != "meta") {
                     entries.push(Entry::file(file, PROJECT_ASSET_SOURCE));
                 }
             }
         }
+        if let Some(modified) = modified {
+            snapshot.folders.insert(path, (modified, files));
+        }
         save_listing(folder, entries, catalog);
+    }
+}
+
+fn stamp_file(root: &Path, file: &Path, snapshot: &mut Snapshot) {
+    if let Ok(metadata) = fs::symlink_metadata(root.join(file))
+        && metadata.is_file()
+        && let Ok(modified) = metadata.modified()
+    {
+        snapshot
+            .files
+            .insert(file.to_owned(), (modified, metadata.len()));
     }
 }
 

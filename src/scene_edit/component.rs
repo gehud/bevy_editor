@@ -58,7 +58,7 @@ impl ComponentAction {
     }
 
     pub fn commit(self, world: &mut World, entity: Entity, type_id: TypeId) -> bool {
-        if !is_active(world, entity) {
+        if !super::is_authored(world, entity) {
             return false;
         }
         cancel_previews(world);

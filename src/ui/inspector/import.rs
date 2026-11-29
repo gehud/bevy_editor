@@ -9,7 +9,7 @@ use std::{
 
 use bevy::{
     asset::{
-        AssetLoader, AssetPath, LoadState,
+        AssetEvent, AssetLoader, AssetPath, LoadState,
         meta::{AssetAction, AssetMeta, META_FORMAT_VERSION},
     },
     ecs::change_detection::Tick,
@@ -19,11 +19,12 @@ use bevy::{
     input_focus::tab_navigation::TabIndex,
     picking::events::PointerClick,
     prelude::*,
+    tasks::{IoTaskPool, Task, futures::check_ready},
     ui::Checked,
     ui_widgets::{Activate, ScrollArea, ValueChange},
 };
 
-use super::EntityInspector;
+use super::{EntityInspector, model_preview::model_node};
 use crate::{
     editing::Selection,
     project::{PROJECT_ASSET_SOURCE, ProjectRoot},
@@ -89,22 +90,16 @@ pub(in crate::ui) fn import_source(_: On<Activate>, mut commands: Commands) {
             else {
                 return Err("Import canceled".into());
             };
-            let parent = destination
-                .parent()
-                .ok_or("Missing destination folder")?
-                .canonicalize()?;
-            let relative = parent.strip_prefix(&assets)?.join(
-                destination
-                    .file_name()
-                    .ok_or("Missing destination file name")?,
-            );
+            let relative = destination.strip_prefix(&assets)?.to_owned();
+            let destination = crate::project_assets::asset_file(&assets, &relative)?;
+            let parent = destination.parent().ok_or("Missing destination folder")?;
             if source.extension() != relative.extension() {
                 return Err("Keep the source file extension when importing".into());
             }
-            let mut temp = tempfile::NamedTempFile::new_in(&parent)?;
+            let mut temp = tempfile::NamedTempFile::new_in(parent)?;
             io::copy(&mut fs::File::open(source)?, &mut temp)?;
             temp.as_file().sync_all()?;
-            temp.persist_noclobber(assets.join(&relative))?;
+            temp.persist_noclobber(destination)?;
             Ok(AssetPath::from_path_buf(relative).with_source(PROJECT_ASSET_SOURCE))
         })();
         match result {
@@ -145,18 +140,19 @@ pub(in crate::ui) fn refresh_asset_preview(
     request: Query<&PreviewRequest>,
     body: Query<Entity, With<PreviewBody>>,
     mut shown: Local<Option<(Entity, String)>>,
+    mut events: MessageReader<AssetEvent<AssetDetails>>,
     mut commands: Commands,
 ) {
     let (Ok(request), Ok(body), Some(details)) = (request.single(), body.single(), details) else {
         *shown = None;
         return;
     };
-    let result = details.get(&request.details);
+    let result = details.get(&request.details).map(|details| &details.0);
+    let data = result.and_then(|result| result.as_ref().ok());
     let description = match server.get_load_state(request.details.id()) {
         Some(LoadState::Failed(error)) => format!("Import failed: {error}"),
         _ => match result {
-            Some(details) => {
-                let data = &details.0;
+            Some(Ok(data)) => {
                 if let Some(size) = data.dimensions {
                     format!("{} × {}", size.x, size.y)
                 } else if let Some(label) = request.path.label() {
@@ -168,15 +164,19 @@ pub(in crate::ui) fn refresh_asset_preview(
                     format!("{} · {} subassets", data.root_type, data.labels.len())
                 }
             }
+            Some(Err(error)) => format!("Import failed: {error}"),
             None => "Importing…".into(),
         },
     };
-    if !details.is_changed() && shown.as_ref() == Some(&(body, description.clone())) {
+    let modified = events
+        .read()
+        .any(|event| event.is_modified(request.details.id()));
+    if !modified && shown.as_ref() == Some(&(body, description.clone())) {
         return;
     }
     *shown = Some((body, description.clone()));
     let mut children: Vec<Box<dyn Scene>> = vec![Box::new(wrapped_label(description, ink::DIM))];
-    if let Some(data) = result.map(|details| &details.0)
+    if let Some(data) = data
         && let (Some(image), Some(size)) = (&data.thumbnail, data.dimensions)
     {
         let texture = image.clone();
@@ -187,6 +187,22 @@ pub(in crate::ui) fn refresh_asset_preview(
             ImageNode { image: {texture} }
             Node { width, max_width: percent(100), aspect_ratio: {Some(ratio)}, flex_shrink: 0.0 }
         }));
+    }
+    if let Some(data) = data
+        && let Some(default_scene) = &data.preview_scene
+    {
+        let path = if let Some(label) = request.path.label() {
+            data.labels
+                .iter()
+                .any(|(name, _, id)| name == label && *id == std::any::TypeId::of::<WorldAsset>())
+                .then(|| request.path.clone())
+        } else {
+            Some(default_scene.clone())
+        };
+        if let Some(path) = path {
+            let scene = server.load::<WorldAsset>(path);
+            children.push(Box::new(model_node(scene)));
+        }
     }
     commands
         .entity(body)
@@ -396,6 +412,13 @@ pub(in crate::ui) fn sync_import_settings(
                     Node { flex_direction: FlexDirection::Column, row_gap: px(4) }
                 }),
             );
+        }
+        if project.is_some() {
+            scenes.push(Box::new(bsn! {
+                @wide_button(icons::FILE, "Import Source…")
+                TabIndex(0)
+                on(import_source)
+            }));
         }
         if path.source().as_str() == Some(PROJECT_ASSET_SOURCE) {
             let move_file = FileOperation::Move;
@@ -721,11 +744,7 @@ fn asset_operation(
     let path = path.path().to_owned();
     commands.queue(move |world: &mut World| {
         if let Err(error) = change_asset(world, &path, action) {
-            rfd::MessageDialog::new()
-                .set_title("Could not change project asset")
-                .set_description(error.to_string())
-                .set_level(rfd::MessageLevel::Error)
-                .show();
+            asset_change_error(error.to_string());
         }
     });
 }
@@ -735,12 +754,10 @@ fn change_asset(
     source: &Path,
     action: FileOperation,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::{
-        project_assets::{AssetChange, asset_root},
-        scene_file::{SceneDocuments, close_tab, open_tab, select_tab},
-    };
-    use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
-
+    use crate::project_assets::{AssetChangeContext, asset_root};
+    if world.contains_resource::<PendingAssetChange>() {
+        return Err("An asset operation is already indexing project references".into());
+    }
     let root = asset_root(world.resource::<ProjectRoot>())?;
     let destination = match action {
         FileOperation::Move => {
@@ -756,7 +773,66 @@ fn change_asset(
         }
         FileOperation::Delete => None,
     };
-    let plan = AssetChange::prepare(world, source, destination.as_deref())?;
+    let context = AssetChangeContext::capture(world)?;
+    let source = source.to_owned();
+    let task = IoTaskPool::get().spawn(async move {
+        let plan = context
+            .prepare(&source, destination.as_deref())
+            .map_err(|error| error.to_string())?;
+        Ok((plan, root, source, destination))
+    });
+    world.insert_resource(PendingAssetChange(task));
+    Ok(())
+}
+
+type AssetChangeResult = Result<
+    (
+        crate::project_assets::AssetChange,
+        PathBuf,
+        PathBuf,
+        Option<PathBuf>,
+    ),
+    String,
+>;
+
+#[derive(Resource)]
+struct PendingAssetChange(Task<AssetChangeResult>);
+
+pub(in crate::ui) fn finish_asset_change(world: &mut World) {
+    let Some(result) = world
+        .get_resource_mut::<PendingAssetChange>()
+        .and_then(|mut pending| check_ready(&mut pending.0))
+    else {
+        return;
+    };
+    world.remove_resource::<PendingAssetChange>();
+    let result = result.and_then(|(plan, root, source, destination)| {
+        confirm_asset_change(world, plan, &root, &source, destination)
+            .map_err(|error| error.to_string())
+    });
+    if let Err(error) = result {
+        asset_change_error(error);
+    }
+}
+
+fn asset_change_error(error: String) {
+    rfd::MessageDialog::new()
+        .set_title("Could not change project asset")
+        .set_description(error)
+        .set_level(rfd::MessageLevel::Error)
+        .show();
+}
+
+fn confirm_asset_change(
+    world: &mut World,
+    plan: crate::project_assets::AssetChange,
+    root: &Path,
+    source: &Path,
+    destination: Option<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::scene_file::{SceneDocuments, close_tab, open_tab, select_tab};
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
+
     let mut message = match &destination {
         Some(path) => format!("Move {} to {}?", source.display(), path.display()),
         None => format!("Permanently delete {}?", source.display()),
@@ -767,8 +843,14 @@ fn change_asset(
             message.push_str(&format!("\n{}", path.display()));
         }
     }
-    if destination.is_none() && !plan.documents.is_empty() {
-        message.push_str("\n\nRemove these scene references before deleting the file.");
+    if !plan.models.is_empty() {
+        message.push_str("\n\nAffected glTF models:");
+        for path in &plan.models {
+            message.push_str(&format!("\n{}", path.display()));
+        }
+    }
+    if destination.is_none() && (!plan.documents.is_empty() || !plan.models.is_empty()) {
+        message.push_str("\n\nRemove these asset references before deleting the file.");
         MessageDialog::new()
             .set_title("Asset is referenced")
             .set_description(message)
@@ -808,7 +890,7 @@ fn change_asset(
         })
         .collect();
     let close = plan.open_tabs.clone();
-    plan.commit(world.resource::<AssetServer>())?;
+    plan.commit(world)?;
     for id in close {
         close_tab(world, id);
     }

@@ -24,6 +24,10 @@ impl Plugin for SampleAssetsPlugin {
         // Leave the editor's default asset source available for its own icons and shaders.
         let assets = format!("{}/assets", self.project_root);
         app.register_asset_source(
+            "project",
+            AssetSourceBuilder::platform_default(&assets, None),
+        );
+        app.register_asset_source(
             "sample_project",
             AssetSourceBuilder::platform_default(&assets, None),
         );
@@ -154,9 +158,7 @@ pub fn spawn_scene(
         .insert(
             stone.id(),
             StandardMaterial {
-                base_color_texture: Some(
-                    asset_server.load("sample_project://textures/stone-checker.png"),
-                ),
+                base_color_texture: Some(asset_server.load("project://textures/stone-checker.png")),
                 perceptual_roughness: 0.85,
                 ..default()
             },
@@ -254,9 +256,10 @@ pub fn spawn_scene(
     commands.spawn(unit("Blue Archer", Team::Blue, 2.0, blue, 8.0));
     commands.spawn((
         Name::new("Low-poly Dragon"),
-        WorldAssetRoot(asset_server.load(
-            GltfAssetLabel::Scene(0).from_asset("sample_project://models/low-poly-dragon.gltf"),
-        )),
+        WorldAssetRoot(
+            asset_server
+                .load(GltfAssetLabel::Scene(0).from_asset("project://models/low-poly-dragon.gltf")),
+        ),
         Transform::from_xyz(0.0, 0.0, -2.8),
     ));
 }
