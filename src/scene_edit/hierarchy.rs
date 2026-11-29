@@ -78,7 +78,26 @@ pub(super) struct SiblingChange {
     pub after: Vec<Entity>,
 }
 
+impl SiblingChange {
+    pub fn remap_entities(&mut self, mapper: &mut impl bevy::ecs::entity::EntityMapper) {
+        use bevy::ecs::entity::MapEntities;
+        self.parent.map_entities(mapper);
+        self.before.map_entities(mapper);
+        self.after.map_entities(mapper);
+    }
+}
+
 impl HierarchyMove {
+    pub fn remap_entities(&mut self, mapper: &mut impl bevy::ecs::entity::EntityMapper) {
+        use bevy::ecs::entity::MapEntities;
+        for list in &mut self.lists {
+            list.remap_entities(mapper);
+        }
+        for (entity, _, _) in &mut self.transforms {
+            entity.map_entities(mapper);
+        }
+    }
+
     pub fn prepare(world: &World, entities: &[Entity], target: HierarchyDrop) -> Option<Self> {
         let moved: HashSet<_> = entities.iter().copied().collect();
         if moved.is_empty()

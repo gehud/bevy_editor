@@ -203,13 +203,15 @@ pub(crate) fn remap_reloaded_instances(world: &mut World) {
     if replacements.is_empty() {
         return;
     }
+    crate::scene_edit::cancel_previews(world);
     remap_references(world, &replacements);
     if let Some(mut selection) = world.get_resource_mut::<crate::editing::Selection>() {
         selection.remap(&replacements);
     }
+    let registry = world.resource::<AppTypeRegistry>().clone();
     world
         .resource_mut::<SceneDocuments>()
-        .remap_instance_selection(&replacements);
+        .remap_instance_history(&replacements, &registry.read());
 }
 
 struct ReferenceRemapper<'a> {
@@ -417,7 +419,18 @@ mod tests {
         let world = app.world_mut();
         let first_child = world.get::<Children>(first).unwrap()[0];
         let second_child = world.get::<Children>(second).unwrap()[0];
-        let first_ref = world.spawn(Reference(first_child)).id();
+        let first_ref = world
+            .spawn((Transform::default(), Reference(second_child)))
+            .id();
+        let field = crate::scene_edit::SceneField {
+            entity: first_ref,
+            component: std::any::TypeId::of::<Reference>(),
+            path: ".0".into(),
+            map_keys: Vec::new(),
+        };
+        field.edit(world, Entity::PLACEHOLDER, true, |value| {
+            *value.try_downcast_mut::<Entity>().unwrap() = first_child;
+        });
         let second_ref = world.spawn((Reference(second_child), Disabled)).id();
         world
             .resource_mut::<crate::editing::Selection>()
@@ -438,6 +451,10 @@ mod tests {
             world.resource::<crate::editing::Selection>().primary(),
             Some(new_first)
         );
+        crate::scene_edit::step_history(world, false);
+        assert_eq!(world.get::<Reference>(first_ref).unwrap().0, new_second);
+        crate::scene_edit::step_history(world, true);
+        assert_eq!(world.get::<Reference>(first_ref).unwrap().0, new_first);
     }
 
     #[test]

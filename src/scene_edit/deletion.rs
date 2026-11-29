@@ -34,6 +34,15 @@ pub(super) struct Deletion {
 }
 
 impl Deletion {
+    pub fn remap_entities(&mut self, replacements: &mut bevy::ecs::entity::EntityHashMap<Entity>) {
+        use bevy::ecs::entity::MapEntities;
+        self.roots.map_entities(replacements);
+        for list in &mut self.lists {
+            list.remap_entities(replacements);
+        }
+        self.selection.remap(replacements);
+    }
+
     pub fn prepare(world: &World, entities: &[Entity], document: u64) -> Option<Self> {
         let selected: EntityHashSet = entities.iter().copied().collect();
         if selected.is_empty() || !selected.iter().all(|&entity| is_active(world, entity)) {

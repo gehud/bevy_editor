@@ -5,7 +5,11 @@ mod deletion;
 mod field;
 mod hierarchy;
 
-use bevy::prelude::*;
+use bevy::{
+    ecs::entity::{EntityHashMap, MapEntities},
+    prelude::*,
+    reflect::TypeRegistry,
+};
 
 pub(crate) use component::ComponentAction;
 use deletion::Deletion;
@@ -106,6 +110,39 @@ impl Default for SceneHistory {
 }
 
 impl SceneHistory {
+    pub(crate) fn remap_entities(
+        &mut self,
+        replacements: &EntityHashMap<Entity>,
+        registry: &TypeRegistry,
+    ) {
+        let mut mapper = replacements.clone();
+        for entry in &mut self.entries {
+            match entry {
+                HistoryEntry::Values(changes) => {
+                    for change in changes {
+                        change.entity.map_entities(&mut mapper);
+                        for value in [&mut change.before, &mut change.after] {
+                            if let Value::Transform(_, parent) = value {
+                                parent.map_entities(&mut mapper);
+                            }
+                        }
+                    }
+                }
+                HistoryEntry::Hierarchy(edit) => edit.remap_entities(&mut mapper),
+                HistoryEntry::Field(edit) => edit.remap_entities(&mut mapper, registry),
+                HistoryEntry::Component(edit) => edit.remap_entities(&mut mapper, registry),
+                HistoryEntry::Deletion(edit) => edit.remap_entities(&mut mapper),
+                HistoryEntry::Creation {
+                    edit,
+                    previous_selection,
+                } => {
+                    edit.remap_entities(&mut mapper);
+                    previous_selection.remap(replacements);
+                }
+            }
+        }
+    }
+
     pub fn mark_saved(&mut self) {
         self.saved = Some(self.cursor);
     }

@@ -42,8 +42,10 @@ has a document to run and a game target that understands its types.
   reflected references between authored entities to those keys when saving.
 - [x] Match regenerated entities by linked root, asset and source keys, and remap live reflected
   component references and selection when the source keys survive a reload.
-- [ ] Carry generated references through scene saves and history snapshots, and define stable
-  source keys for loaders that recreate or reorder their source entities.
+- [x] Rebind scene history targets and component snapshots after linked reloads. Reflected
+  field snapshots remap entity values and field types registered with entity mapping metadata.
+- [ ] Carry generated references through scene saves and define stable source keys for loaders
+  that recreate or reorder their source entities.
 
 [Scene history](src/scene_edit.rs) · [Deletion](src/scene_edit/deletion.rs) ·
 [Scene recovery](src/scene_file/recovery.rs)

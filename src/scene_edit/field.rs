@@ -401,6 +401,32 @@ pub(super) struct FieldChange {
 }
 
 impl FieldChange {
+    pub fn remap_entities(
+        &mut self,
+        replacements: &mut bevy::ecs::entity::EntityHashMap<Entity>,
+        registry: &TypeRegistry,
+    ) {
+        use bevy::ecs::{entity::MapEntities, reflect::ReflectMapEntities};
+        self.field.entity.map_entities(replacements);
+        let mut remap = |value: &mut dyn Reflect| {
+            if let Some(entity) = value.downcast_mut::<Entity>() {
+                entity.map_entities(replacements);
+            } else if let Some(mapping) =
+                registry.get_type_data::<ReflectMapEntities>(value.as_any().type_id())
+            {
+                mapping.map_entities(value.as_partial_reflect_mut(), replacements);
+            }
+        };
+        remap(self.before.as_mut());
+        remap(self.after.as_mut());
+        for entry in &mut self.field.map_keys {
+            if let Some(mut key) = clone_value(entry.key.as_ref().as_partial_reflect(), registry) {
+                remap(key.as_mut());
+                entry.key = key.into();
+            }
+        }
+    }
+
     pub fn apply(&self, world: &mut World, forward: bool) -> bool {
         let (expected, next) = if forward {
             (&self.before, &self.after)

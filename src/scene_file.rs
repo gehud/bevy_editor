@@ -154,9 +154,14 @@ impl Default for SceneDocuments {
 }
 
 impl SceneDocuments {
-    pub(crate) fn remap_instance_selection(&mut self, replacements: &EntityHashMap<Entity>) {
+    pub(crate) fn remap_instance_history(
+        &mut self,
+        replacements: &EntityHashMap<Entity>,
+        registry: &bevy::reflect::TypeRegistry,
+    ) {
         for tab in &mut self.tabs {
             tab.selection.remap(replacements);
+            tab.history.remap_entities(replacements, registry);
         }
     }
 

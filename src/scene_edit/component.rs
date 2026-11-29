@@ -124,6 +124,20 @@ pub(super) struct ComponentChange {
 }
 
 impl ComponentChange {
+    pub fn remap_entities(
+        &mut self,
+        replacements: &mut bevy::ecs::entity::EntityHashMap<Entity>,
+        registry: &bevy::reflect::TypeRegistry,
+    ) {
+        use bevy::ecs::entity::MapEntities;
+        self.entity.map_entities(replacements);
+        if let Some(component) = registry.get_type_data::<ReflectComponent>(self.type_id) {
+            for value in [&mut self.before, &mut self.after].into_iter().flatten() {
+                component.map_entities(value.as_mut(), replacements);
+            }
+        }
+    }
+
     pub fn apply(&self, world: &mut World, forward: bool) -> bool {
         if !is_active(world, self.entity) {
             return false;
