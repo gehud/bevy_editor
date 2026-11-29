@@ -38,8 +38,9 @@ has a document to run and a game target that understands its types.
 - [x] Track a saved revision, clear the dirty marker on undo back to it, and offer Save, Discard
   and Cancel on tab close or quit. Write recovery snapshots for dirty tabs and check for external
   changes before overwriting an open scene file.
-- [ ] Add stable document identities and reference remapping for cases where Bevy recreates
-  entities with new IDs, including generated contents that reload.
+- [x] Preserve authored entity keys when reopening and resaving a Bevy RON document. Remap
+  reflected references between authored entities to those keys when saving.
+- [ ] Preserve generated entity identities and remap references when a linked instance reloads.
 
 [Scene history](src/scene_edit.rs) · [Deletion](src/scene_edit/deletion.rs) ·
 [Scene recovery](src/scene_file/recovery.rs)

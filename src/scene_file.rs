@@ -16,9 +16,10 @@ use bevy::{
         visibility::{CascadesVisibleEntities, VisibilityClass},
     },
     ecs::{
-        entity::{EntityHashMap, EntityHashSet},
+        entity::{EntityHashMap, EntityHashSet, EntityMapper},
         entity_disabling::Disabled,
         query::Allow,
+        reflect::ReflectMapEntities,
         relationship::RelationshipTarget,
     },
     light::Cascades,
@@ -599,6 +600,54 @@ fn serialize(
     )
 }
 
+/// Original key in the scene file. The game still reads standard Bevy world serialization.
+#[derive(Component)]
+struct SceneEntityKey(Entity);
+
+struct SaveEntityKeys {
+    by_entity: EntityHashMap<Entity>,
+    used: EntityHashSet,
+    next: u64,
+}
+
+impl SaveEntityKeys {
+    fn allocate(&mut self, preferred: Entity) -> Entity {
+        if preferred != Entity::PLACEHOLDER && self.used.insert(preferred) {
+            return preferred;
+        }
+        loop {
+            let bits = self.next;
+            self.next += 1;
+            if let Some(key) = Entity::try_from_bits(bits)
+                && key != Entity::PLACEHOLDER
+                && self.used.insert(key)
+            {
+                return key;
+            }
+        }
+    }
+}
+
+impl EntityMapper for SaveEntityKeys {
+    fn get_mapped(&mut self, entity: Entity) -> Entity {
+        if entity == Entity::PLACEHOLDER {
+            return entity;
+        }
+        if let Some(&key) = self.by_entity.get(&entity) {
+            return key;
+        }
+        // Reserve a distinct dangling reference for targets excluded from the file.
+        let key = self.allocate(entity);
+        self.by_entity.insert(entity, key);
+        key
+    }
+
+    fn set_mapped(&mut self, source: Entity, target: Entity) {
+        self.used.insert(target);
+        self.by_entity.insert(source, target);
+    }
+}
+
 fn encode_scene(
     world: &World,
     entities: &EntityHashSet,
@@ -639,9 +688,28 @@ fn encode_scene(
         .enumerate()
         .map(|(i, e)| (*e, i))
         .collect();
-    scene
-        .entities
-        .sort_by_key(|e| order.get(&e.entity).copied().unwrap_or(usize::MAX));
+    scene.entities.sort_by_key(|e| {
+        (
+            order.get(&e.entity).copied().unwrap_or(usize::MAX),
+            e.entity,
+        )
+    });
+    let mut keys = SaveEntityKeys {
+        by_entity: EntityHashMap::default(),
+        used: EntityHashSet::default(),
+        next: 1,
+    };
+    // Reserve original file keys before assigning keys to entities created since the file opened.
+    for entity in &scene.entities {
+        if let Some(&SceneEntityKey(preferred)) = world.get::<SceneEntityKey>(entity.entity) {
+            let key = keys.allocate(preferred);
+            keys.set_mapped(entity.entity, key);
+        }
+    }
+    for entity in &scene.entities {
+        keys.get_mapped(entity.entity);
+    }
+
     // Bevy otherwise silently replaces procedural asset handles with default handles.
     let processor = HandleSerializeProcessor {
         ephemeral_handle_behavior: EphemeralHandleBehavior::Error,
@@ -660,7 +728,17 @@ fn encode_scene(
                     .push(Box::new(Children::from_collection_risky(children)));
             }
         }
-        for component in &entity.components {
+        for component in &mut entity.components {
+            if let Some(concrete) = component.try_as_reflect_mut()
+                && let Some(reflect) =
+                    registry.get_type_data::<ReflectComponent>(concrete.as_any().type_id())
+            {
+                reflect.map_entities(concrete, &mut keys);
+            } else if let Some(info) = component.get_represented_type_info()
+                && let Some(reflect) = registry.get_type_data::<ReflectMapEntities>(info.type_id())
+            {
+                reflect.map_entities(component.as_partial_reflect_mut(), &mut keys);
+            }
             ron::to_string(&TypedReflectSerializer::with_processor(
                 component.as_partial_reflect(),
                 &registry,
@@ -674,6 +752,7 @@ fn encode_scene(
                 )
             })?;
         }
+        entity.entity = keys.get_mapped(entity.entity);
     }
     Ok(scene.serialize(&registry)?)
 }
@@ -725,6 +804,13 @@ fn open(
     if let Err(err) = scene.write_to_world(world, &mut map) {
         remove_entities(world, &map.values().copied().collect());
         return Err(err.into());
+    }
+    for entry in &scene.entities {
+        if let Some(&entity) = map.get(&entry.entity) {
+            world
+                .entity_mut(entity)
+                .insert(SceneEntityKey(entry.entity));
+        }
     }
     Ok(scene
         .entities
@@ -1061,6 +1147,43 @@ mod tests {
                 .is_dirty()
         );
         assert!(fs::read_to_string(&recovered).unwrap().contains("Edited"));
+    }
+
+    #[test]
+    fn resaving_preserves_file_keys_and_reflected_entity_references() {
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct Target(#[entities] Entity);
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_resource::<WorldInstanceSpawner>()
+            .init_resource::<RootOrder>()
+            .register_type::<Target>();
+        let world = app.world_mut();
+        let target = world
+            .spawn((Name::new("Target"), Transform::default()))
+            .id();
+        let source = world
+            .spawn((Name::new("Source"), Transform::default(), Target(target)))
+            .id();
+        let original = EntityHashSet::from_iter([source, target]);
+        let first = encode_scene(world, &original, &[source, target], None).unwrap();
+        let roots = open(world, None, first.as_bytes()).unwrap();
+        assert_ne!(roots[0], source);
+        assert_ne!(roots[1], target);
+        assert_eq!(world.get::<Target>(roots[0]).unwrap().0, roots[1]);
+
+        let reopened = roots.iter().copied().collect();
+        let second = encode_scene(world, &reopened, &roots, None).unwrap();
+        let first = decode(world, first.as_bytes()).unwrap();
+        let decoded = decode(world, second.as_bytes()).unwrap();
+        assert_eq!(first.entities.len(), decoded.entities.len());
+        for (before, after) in first.entities.iter().zip(&decoded.entities) {
+            assert_eq!(before.entity, after.entity);
+        }
+        let again = open(world, None, second.as_bytes()).unwrap();
+        assert_eq!(world.get::<Target>(again[0]).unwrap().0, again[1]);
     }
 
     #[test]
