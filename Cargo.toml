@@ -24,7 +24,7 @@ sample_project = { path = "examples/sample_project" }
 
 [workspace]
 # The Bevy fork is a git submodule with its own workspace; keep it out of ours.
-members = ["crates/*", "examples/sample_project"]
+members = ["crates/*", "examples/*_project"]
 exclude = ["bevy"]
 
 [workspace.dependencies]
