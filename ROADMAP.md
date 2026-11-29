@@ -85,8 +85,9 @@ across fresh entity allocations and distinguish separate instances of the same l
   Insertion is undoable and preserves existing keys and members.
 - [x] Edit existing reflected map values with the inspector’s field editors and undo history.
   Edits address entries by key and support nested maps.
-- [ ] Add custom map keys and set members and type-compatible handle pickers backed by the
-  asset catalog.
+- [x] Pick type-compatible assets for reflected handles from the Assets catalog, including
+  loader-produced labels. Assignment supports undo and redo.
+- [ ] Add custom map keys and set members.
 - [ ] Add duplicate and copy/paste for subtrees with internal reference remapping. Support
   editing shared components across a selection, including mixed values. Use the same edit
   operations for an inspector field, a shortcut and a viewport handle.

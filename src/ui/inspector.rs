@@ -7,7 +7,7 @@
 //!
 //! - Numbers, `bool`s, `String`s, `Vec2`/`Vec3`/`Vec4` and `Quat`s (as Euler angles in degrees)
 //!   are editable. Structs and tuple structs nest, and enum variants can be chosen when their
-//!   fields have registered defaults. Collections, handles, and immutable values are read-only.
+//!   fields have registered defaults. Supported collections and typed asset handles are editable.
 //! - `Name` is edited as text.
 //! - Click a card header to collapse it (remembered per component type).
 //! - The filter field hides cards whose name doesn't contain its text.
@@ -15,6 +15,7 @@
 use std::any::TypeId;
 
 use bevy::{
+    asset::{AssetPath, ReflectHandle},
     ecs::{
         component::{ComponentId, ComponentInfo, Components},
         world::EntityRef,
@@ -51,6 +52,7 @@ use crate::{
 };
 
 use super::{
+    asset_browser::{Catalog, Inspections, compatible_assets},
     dock::DockRoot,
     style::{Weight, colors, icon_sq, ink, text},
     widgets::{PopupMenu, filter_bar, scroll_to_focused_item, show_popup_menu, wide_button},
@@ -704,6 +706,7 @@ enum FieldKind {
         axis: usize,
     },
     Enum,
+    Asset,
     ReadOnly,
 }
 
@@ -913,6 +916,12 @@ fn field(
         binding
     };
 
+    if cx.editable
+        && let Some(handle) = reflected_handle(value, cx.registry)
+    {
+        return choice_field(caption, bind(path, FieldKind::Asset), asset_label(&handle));
+    }
+
     let vector_axes = if value.try_downcast_ref::<Vec2>().is_some() {
         2
     } else if value.try_downcast_ref::<Vec3>().is_some()
@@ -950,7 +959,7 @@ fn field(
     match value.reflect_ref() {
         ReflectRef::Enum(variant) => {
             let picker = if cx.editable {
-                enum_field(
+                choice_field(
                     None,
                     bind(path.clone(), FieldKind::Enum),
                     variant.variant_name().to_owned(),
@@ -1331,7 +1340,7 @@ struct EnumChoice {
     index: usize,
 }
 
-fn enum_field(caption: Option<String>, binding: FieldBinding, current: String) -> Box<dyn Scene> {
+fn choice_field(caption: Option<String>, binding: FieldBinding, current: String) -> Box<dyn Scene> {
     captioned(
         caption,
         Box::new(bsn! {
@@ -1347,6 +1356,7 @@ fn enum_field(caption: Option<String>, binding: FieldBinding, current: String) -
             BackgroundColor(colors::ITEM_BG)
             binding
             on(open_enum_choices)
+            on(open_asset_choices)
             Children [
                 @text(current, 11.0, Weight::Regular, ink::DCDC)
                 Pickable::IGNORE
@@ -1370,6 +1380,9 @@ fn open_enum_choices(
     let Ok((binding, node, transform)) = buttons.get(event.entity) else {
         return;
     };
+    if binding.kind != FieldKind::Enum {
+        return;
+    }
     let registry = registry.read();
     let Some(value) = entities
         .get(binding.entity)
@@ -1423,6 +1436,163 @@ fn open_enum_choices(
         "No variants available",
         &mut commands,
     );
+}
+
+fn reflected_handle(
+    value: &dyn PartialReflect,
+    registry: &TypeRegistry,
+) -> Option<bevy::asset::UntypedHandle> {
+    let value = value.try_as_reflect()?;
+    registry
+        .get_type_data::<ReflectHandle>(value.as_any().type_id())?
+        .downcast_handle_untyped(value.as_any())
+}
+
+fn asset_label(handle: &bevy::asset::UntypedHandle) -> String {
+    handle
+        .path()
+        .map_or_else(|| "Choose asset…".to_owned(), ToString::to_string)
+}
+
+#[derive(Component, Clone)]
+struct AssetChoice {
+    binding: FieldBinding,
+    path: AssetPath<'static>,
+}
+
+#[derive(Component)]
+pub(super) struct LoadingAssetChoices {
+    button: Entity,
+    asset_type: TypeId,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct AssetPicker<'w, 's> {
+    catalog: Res<'w, Catalog>,
+    inspections: Inspections<'w, 's>,
+    menus: Query<'w, 's, Entity, With<PopupMenu>>,
+    root: PopupRoot<'w, 's>,
+    buttons: Query<
+        'w,
+        's,
+        (
+            &'static FieldBinding,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
+    >,
+}
+
+impl AssetPicker<'_, '_> {
+    fn show(&mut self, button: Entity, asset_type: TypeId, wait: bool, commands: &mut Commands) {
+        let Ok((binding, node, transform)) = self.buttons.get(button) else {
+            return;
+        };
+        let (paths, pending) = compatible_assets(&self.catalog, &mut self.inspections, asset_type);
+        if wait && pending {
+            return;
+        }
+        let mut items = Vec::new();
+        // Rebuild once when all inspections settle, so a loading result cannot steal an active choice.
+        if pending || paths.is_empty() {
+            let title = if pending {
+                "Finding compatible assets…"
+            } else {
+                "No compatible assets"
+            };
+            items.push(Box::new(bsn! {
+                @FeathersMenuItem { @caption: bsn! { @menu_caption(title) Pickable::IGNORE } }
+                InteractionDisabled
+            }) as Box<dyn Scene>);
+        } else {
+            for path in paths {
+                let title = path.to_string();
+                let choice = AssetChoice {
+                    binding: binding.clone(),
+                    path,
+                };
+                items.push(Box::new(bsn! {
+                    @FeathersMenuItem { @caption: bsn! { @menu_caption(title) Pickable::IGNORE } }
+                    Node { flex_shrink: 0.0 }
+                    choice
+                    on(select_asset_choice)
+                    on(scroll_to_focused_item)
+                }));
+            }
+        }
+        let anchor = Rect::from_center_size(
+            transform.translation * node.inverse_scale_factor,
+            node.size() * node.inverse_scale_factor,
+        );
+        let menu = show_popup_menu(
+            "Asset Picker",
+            anchor,
+            *self.root,
+            &self.menus,
+            items,
+            commands,
+        );
+        if pending {
+            commands
+                .entity(menu)
+                .insert(LoadingAssetChoices { button, asset_type });
+        }
+    }
+}
+
+fn open_asset_choices(
+    event: On<Activate>,
+    mut picker: AssetPicker,
+    scene: Query<EntityRef, Without<Node>>,
+    registry: Res<AppTypeRegistry>,
+    mut commands: Commands,
+) {
+    let Ok((binding, _, _)) = picker.buttons.get(event.entity) else {
+        return;
+    };
+    if binding.kind != FieldKind::Asset {
+        return;
+    }
+    let registry = registry.read();
+    let handle = scene.get(binding.entity).ok().and_then(|entity| {
+        let root = registry
+            .get_type_data::<ReflectComponent>(binding.component)?
+            .reflect(entity)?;
+        let value = field_value(root.as_partial_reflect(), &binding.map_keys, &binding.path)?;
+        reflected_handle(value, &registry)
+    });
+    if let Some(handle) = handle {
+        picker.show(event.entity, handle.type_id(), false, &mut commands);
+    }
+}
+
+pub(super) fn refresh_asset_picker(
+    pending: Query<(Entity, &LoadingAssetChoices)>,
+    mut picker: AssetPicker,
+    mut commands: Commands,
+) {
+    for (menu, pending) in &pending {
+        if !picker.buttons.contains(pending.button) {
+            commands.entity(menu).try_despawn();
+        } else {
+            picker.show(pending.button, pending.asset_type, true, &mut commands);
+        }
+    }
+}
+
+fn select_asset_choice(event: On<Activate>, choices: Query<&AssetChoice>, mut commands: Commands) {
+    let Ok(choice) = choices.get(event.entity) else {
+        return;
+    };
+    let field = SceneField {
+        entity: choice.binding.entity,
+        component: choice.binding.component,
+        path: choice.binding.path.clone(),
+        map_keys: choice.binding.map_keys.clone(),
+    };
+    let source = event.entity;
+    let path = choice.path.clone();
+    commands.queue(move |world: &mut World| field.assign_asset(world, source, path));
 }
 
 #[derive(Component, Clone, Default)]
@@ -1632,6 +1802,7 @@ fn read_value(
                 .variant_name()
                 .to_owned(),
         ),
+        FieldKind::Asset => FieldValue::Text(asset_label(&reflected_handle(value, registry)?)),
         FieldKind::ReadOnly => FieldValue::Text(describe(value)),
         FieldKind::Name | FieldKind::GlobalPart { .. } => unreachable!(),
     })
@@ -1668,7 +1839,7 @@ pub(super) fn refresh_inspector_fields(
             .is_some_and(|f| f == field || parents.iter_ancestors(f).any(|a| a == field))
     };
     for (field, binding, number, checked, children) in &fields {
-        if binding.kind != FieldKind::Enum && editing(field) {
+        if !matches!(binding.kind, FieldKind::Enum | FieldKind::Asset) && editing(field) {
             continue;
         }
         let Some(value) = read_value(&scene, &registry, binding) else {
@@ -1695,7 +1866,7 @@ pub(super) fn refresh_inspector_fields(
                         input.editor_mut().set_text(&value);
                     }
                 } else {
-                    let label = if binding.kind == FieldKind::Enum {
+                    let label = if matches!(binding.kind, FieldKind::Enum | FieldKind::Asset) {
                         children
                             .and_then(|children| children.iter().next())
                             .unwrap_or(field)

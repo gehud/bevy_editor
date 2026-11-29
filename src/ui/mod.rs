@@ -151,6 +151,7 @@ impl Plugin for EditorUiPlugin {
                         inspector::read_inspector_filter,
                         inspector::sync_inspector,
                         inspector::refresh_inspector_fields,
+                        inspector::refresh_asset_picker,
                     )
                         .chain(),
                     (

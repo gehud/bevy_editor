@@ -1,6 +1,7 @@
 use std::{any::TypeId, sync::Arc};
 
 use bevy::{
+    asset::{AssetPath, ReflectHandle},
     prelude::*,
     reflect::{
         ReflectFromReflect, ReflectMut, ReflectPath, ReflectRef, TypeRegistry,
@@ -70,7 +71,10 @@ impl SceneField {
         if matches!(
             new.reflect_ref(),
             ReflectRef::List(_) | ReflectRef::Map(_) | ReflectRef::Set(_)
-        ) {
+        ) || registry
+            .get_type_data::<ReflectHandle>(new.as_any().type_id())
+            .is_some()
+        {
             // Applying reflected collections merges entries. Replace the whole value to replay removals.
             let Some(replacement) = clone_value(new.as_partial_reflect(), &registry) else {
                 return false;
@@ -80,6 +84,28 @@ impl SceneField {
                 .is_some_and(|target| target.set(replacement).is_ok());
         }
         target.try_apply(new.as_partial_reflect()).is_ok()
+    }
+
+    pub fn assign_asset(self, world: &mut World, source: Entity, path: AssetPath<'static>) {
+        let Some(current) = self.read(world) else {
+            return;
+        };
+        let registry = world.resource::<AppTypeRegistry>().read();
+        let Some(handle) = registry.get_type_data::<ReflectHandle>(current.as_any().type_id())
+        else {
+            return;
+        };
+        let asset = world
+            .resource::<AssetServer>()
+            .load_builder()
+            .load_erased(handle.asset_type_id(), path);
+        let replacement = handle.typed(asset);
+        drop(registry);
+        self.edit(world, source, true, |target| {
+            if let Some(target) = target.try_as_reflect_mut() {
+                let _ = target.set(replacement);
+            }
+        });
     }
 
     pub fn insert_default_entry(self, world: &mut World, source: Entity) {
@@ -511,6 +537,60 @@ mod tests {
     #[derive(Component, Reflect)]
     #[reflect(Component)]
     struct ChoiceComponent(Choice);
+
+    #[test]
+    fn asset_assignment_replays_a_typed_handle() {
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct AssetField(Handle<Image>);
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .register_type::<AssetField>()
+            .init_resource::<SceneDocuments>();
+        let world = app.world_mut();
+        let entity = world
+            .spawn((Transform::default(), AssetField(Handle::default())))
+            .id();
+        let field = SceneField {
+            entity,
+            component: TypeId::of::<AssetField>(),
+            path: ".0".into(),
+            map_keys: Vec::new(),
+        };
+        field.assign_asset(
+            world,
+            Entity::PLACEHOLDER,
+            AssetPath::parse("example.png").into_owned(),
+        );
+        assert_eq!(
+            world
+                .get::<AssetField>(entity)
+                .unwrap()
+                .0
+                .path()
+                .unwrap()
+                .to_string(),
+            "example.png"
+        );
+        step_history(world, false);
+        assert_eq!(
+            world.get::<AssetField>(entity).unwrap().0,
+            Handle::default()
+        );
+        step_history(world, true);
+        assert_eq!(
+            world
+                .get::<AssetField>(entity)
+                .unwrap()
+                .0
+                .path()
+                .unwrap()
+                .to_string(),
+            "example.png"
+        );
+    }
 
     #[test]
     fn reflected_enum_variant_changes_restore_the_previous_payload() {

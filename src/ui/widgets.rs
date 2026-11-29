@@ -114,7 +114,7 @@ pub(super) fn show_popup_menu(
     menus: &Query<Entity, With<PopupMenu>>,
     items: Vec<Box<dyn Scene>>,
     commands: &mut Commands,
-) {
+) -> Entity {
     for menu in menus {
         commands.entity(menu).try_despawn();
     }
@@ -164,7 +164,8 @@ pub(super) fn show_popup_menu(
                 MenuFocusState::Opening(NavAction::First)
                 Children [ {items} ]
             ]
-        });
+        })
+        .id()
 }
 
 fn dismiss(mut event: On<MenuEvent>, mut commands: Commands) {

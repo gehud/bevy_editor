@@ -118,7 +118,7 @@ impl Entry {
 }
 
 #[derive(Default, Resource, PartialEq, Eq)]
-pub(super) struct Catalog(pub BTreeMap<Folder, Result<Vec<Entry>, &'static str>>);
+pub(in crate::ui) struct Catalog(pub(super) BTreeMap<Folder, Result<Vec<Entry>, &'static str>>);
 
 impl Catalog {
     pub(super) fn contains_file(&self, path: &AssetPath) -> bool {

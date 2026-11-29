@@ -1,6 +1,7 @@
 //! Read-only inspection of the root asset and labels emitted by Bevy's asset loaders.
 
 use std::{
+    any::TypeId,
     collections::HashMap,
     path::{Path, PathBuf},
 };
@@ -52,7 +53,8 @@ pub(super) struct AssetDetails(Option<FileLabels>);
 
 pub(super) struct FileLabels {
     pub(super) root_type: &'static str,
-    pub(super) labels: Vec<(String, &'static str)>,
+    pub(super) labels: Vec<(String, &'static str, TypeId)>,
+    pub(super) root_type_id: TypeId,
 }
 
 #[derive(Default, TypePath)]
@@ -86,19 +88,24 @@ impl AssetLoader for DetailsLoader {
                 let asset = loaded
                     .get_labeled(label)
                     .expect("label came from the loader");
-                (label.to_owned(), short_type(asset.asset_type_name()))
+                (
+                    label.to_owned(),
+                    short_type(asset.asset_type_name()),
+                    asset.asset_type_id(),
+                )
             })
             .collect::<Vec<_>>();
-        labels.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        labels.sort_unstable_by(|(a, _, _), (b, _, _)| a.cmp(b));
         Ok(AssetDetails(Some(FileLabels {
             root_type: short_type(loaded.asset_type_name()),
+            root_type_id: loaded.asset_type_id(),
             labels,
         })))
     }
 }
 
 #[derive(SystemParam)]
-pub(super) struct Inspections<'w, 's> {
+pub(in crate::ui) struct Inspections<'w, 's> {
     server: Res<'w, AssetServer>,
     assets: Res<'w, Assets<AssetDetails>>,
     handles: Local<'s, HashMap<AssetPath<'static>, Handle<AssetDetails>>>,
@@ -111,6 +118,15 @@ impl Inspections<'_, '_> {
 
     pub(super) fn retain_files(&mut self, catalog: &Catalog) {
         self.handles.retain(|path, _| catalog.contains_file(path));
+    }
+
+    pub(super) fn pending(&self, path: &AssetPath<'static>) -> bool {
+        self.handles.get(path).is_some_and(|handle| {
+            matches!(
+                self.server.get_load_state(handle.id()),
+                None | Some(bevy::asset::LoadState::NotLoaded | bevy::asset::LoadState::Loading)
+            )
+        })
     }
 
     pub(super) fn get(&mut self, path: &AssetPath<'static>) -> Option<&FileLabels> {

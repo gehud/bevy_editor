@@ -17,9 +17,11 @@ use bevy::{
     ui_widgets::{Activate, Button, ScrollArea},
 };
 
-use self::catalog::{Catalog, Entry, EntryKind, Folder, refresh_catalog};
+pub(super) use self::catalog::Catalog;
+use self::catalog::{Entry, EntryKind, Folder, refresh_catalog};
+pub(super) use self::inspection::Inspections;
 pub(crate) use self::inspection::register_asset_inspection_source;
-use self::inspection::{AssetDetails, DetailsLoader, Inspections};
+use self::inspection::{AssetDetails, DetailsLoader};
 use super::{
     icons,
     style::{HoverBackground, colors, icon_sq, ink, label},
@@ -29,6 +31,44 @@ use crate::{
     scene_file::open_tab,
     scene_instance::{SceneAsset, scene_asset_file},
 };
+
+pub(super) fn compatible_assets(
+    catalog: &Catalog,
+    inspections: &mut Inspections,
+    asset_type: std::any::TypeId,
+) -> (Vec<AssetPath<'static>>, bool) {
+    let mut paths = Vec::new();
+    let mut pending = false;
+    for path in catalog
+        .0
+        .values()
+        .filter_map(|entries| entries.as_ref().ok())
+        .flatten()
+        .filter_map(Entry::asset_path)
+    {
+        if let Some(details) = inspections.get(path) {
+            if details.root_type_id == asset_type {
+                paths.push(path.clone());
+            }
+            paths.extend(
+                details
+                    .labels
+                    .iter()
+                    .filter(|(_, _, ty)| *ty == asset_type)
+                    .map(|(label, _, _)| path.clone().with_label(label.clone())),
+            );
+        } else {
+            pending |= inspections.pending(path);
+        }
+    }
+    paths.sort_by_cached_key(|path| {
+        (
+            path.source().as_str() != Some(crate::project::PROJECT_ASSET_SOURCE),
+            path.to_string(),
+        )
+    });
+    (paths, pending)
+}
 
 pub(super) struct AssetBrowserPlugin;
 
@@ -482,7 +522,7 @@ fn tree_rows(
             if let Some(folder) = folder {
                 tree_rows(folder, state, catalog, inspections, depth + 1, scenes);
             } else if let Some(details) = details {
-                for (name, kind) in &details.labels {
+                for (name, kind, _) in &details.labels {
                     let asset = scene_label(file, name, kind);
                     scenes.push(Box::new(label_row(
                         depth + 1,
@@ -637,7 +677,7 @@ fn folder_tiles(
             let children: Vec<Box<dyn Scene>> = details
                 .labels
                 .iter()
-                .map(|(name, kind)| {
+                .map(|(name, kind, _)| {
                     let child = tile(
                         format!("#{name}"),
                         labeled_asset_icon(kind),
