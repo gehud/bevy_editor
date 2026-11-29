@@ -1,7 +1,7 @@
 //! The Components panel: the primary selected entity's components, edited through reflection.
 //!
 //! The cards are rebuilt only when the shown entity, its set of components, a card's collapsed
-//! state or the filter change. Each field widget carries a [`FieldBinding`] (component type plus
+//! state, filter or reflected field layout changes. Each field widget carries a [`FieldBinding`] (component type plus
 //! reflection path); every frame [`refresh_inspector_fields`] copies the world's values into the
 //! widgets (except the one being typed into), and edits are written back through reflection.
 //!
@@ -119,6 +119,39 @@ pub(super) struct Shown {
     entity: Option<Entity>,
     /// The listed components and whether each card is collapsed.
     cards: Vec<(ComponentId, bool)>,
+    field_shapes: Vec<FieldShape>,
+}
+
+#[derive(PartialEq)]
+enum FieldShape {
+    Variant(usize),
+    Collection(usize),
+}
+
+fn collect_field_shapes(value: &dyn PartialReflect, depth: usize, shapes: &mut Vec<FieldShape>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let visit = |child| collect_field_shapes(child, depth + 1, shapes);
+    match value.reflect_ref() {
+        ReflectRef::Struct(value) => value.iter_fields().map(|(_, child)| child).for_each(visit),
+        ReflectRef::TupleStruct(value) => value.iter_fields().for_each(visit),
+        ReflectRef::Tuple(value) => value.iter_fields().for_each(visit),
+        ReflectRef::Enum(value) => {
+            shapes.push(FieldShape::Variant(value.variant_index()));
+            for field in value.iter_fields() {
+                collect_field_shapes(field.value(), depth + 1, shapes);
+            }
+        }
+        ReflectRef::List(value) => {
+            shapes.push(FieldShape::Collection(value.len()));
+            for item in value.iter() {
+                collect_field_shapes(item, depth + 1, shapes);
+            }
+        }
+        ReflectRef::Array(value) => value.iter().for_each(visit),
+        _ => {}
+    }
 }
 
 /// Copies the Components filter field's text into [`InspectorState::filter`].
@@ -191,7 +224,20 @@ pub(super) fn sync_inspector(
     }
     let is_collapsed =
         |info: &ComponentInfo| info.type_id().is_some_and(|t| state.collapsed.contains(&t));
+    let mut field_shapes = Vec::new();
+    if let Some(entity) = entity {
+        for (_, info, _) in &cards {
+            if !is_collapsed(info)
+                && let Some(type_id) = info.type_id()
+                && let Some(component) = registry.get_type_data::<ReflectComponent>(type_id)
+                && let Some(value) = component.reflect(entity)
+            {
+                collect_field_shapes(value.as_partial_reflect(), 0, &mut field_shapes);
+            }
+        }
+    }
     let shown = Shown {
+        field_shapes,
         entity: entity.map(|e| e.id()),
         cards: cards
             .iter()
@@ -858,14 +904,53 @@ fn field(
         return text_field(caption, bind(path, FieldKind::Text), cx.editable);
     }
 
-    if cx.editable
-        && let ReflectRef::Enum(value) = value.reflect_ref()
-    {
-        return enum_field(
-            caption,
-            bind(path, FieldKind::Enum),
-            value.variant_name().to_owned(),
-        );
+    match value.reflect_ref() {
+        ReflectRef::Enum(variant) => {
+            let picker = if cx.editable {
+                enum_field(
+                    None,
+                    bind(path.clone(), FieldKind::Enum),
+                    variant.variant_name().to_owned(),
+                )
+            } else {
+                read_only_field(None, bind(path.clone(), FieldKind::ReadOnly))
+            };
+            let mut fields = vec![picker];
+            if depth < MAX_DEPTH {
+                fields.extend(variant.iter_fields().enumerate().map(|(index, member)| {
+                    let name = member
+                        .name()
+                        .map_or_else(|| index.to_string(), str::to_owned);
+                    field(
+                        Some(self::caption(&name)),
+                        member.value(),
+                        format!("{path}.{name}"),
+                        cx,
+                        depth + 1,
+                    )
+                }));
+            }
+            return field_group(caption, fields);
+        }
+        ReflectRef::List(_) | ReflectRef::Array(_) if depth < MAX_DEPTH => {
+            let items: Vec<_> = match value.reflect_ref() {
+                ReflectRef::List(list) => list
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| collection_item(i, item, &path, cx, depth))
+                    .collect(),
+                ReflectRef::Array(array) => array
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| collection_item(i, item, &path, cx, depth))
+                    .collect(),
+                _ => unreachable!(),
+            };
+            let mut fields = vec![read_only_field(None, bind(path, FieldKind::ReadOnly))];
+            fields.extend(items);
+            return field_group(caption, fields);
+        }
+        _ => {}
     }
 
     let nested = matches!(
@@ -881,22 +966,42 @@ fn field(
             return field(caption, inner, format!("{path}.0"), cx, depth + 1);
         }
         let members = struct_fields(value, &path, cx, depth + 1);
-        return captioned(
-            caption,
-            Box::new(bsn! {
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: px(4),
-                    width: percent(100),
-                    padding: UiRect::left(px(8)),
-                    border: UiRect::left(px(1)),
-                }
-                BorderColor::all(colors::TREE_GUIDE)
-                Children [ {members} ]
-            }),
-        );
+        return field_group(caption, members);
     }
     read_only_field(caption, bind(path, FieldKind::ReadOnly))
+}
+
+fn collection_item(
+    index: usize,
+    item: &dyn PartialReflect,
+    path: &str,
+    cx: &FieldCx,
+    depth: usize,
+) -> Box<dyn Scene> {
+    field(
+        Some(format!("[{index}]")),
+        item,
+        format!("{path}[{index}]"),
+        cx,
+        depth + 1,
+    )
+}
+
+fn field_group(caption: Option<String>, members: Vec<Box<dyn Scene>>) -> Box<dyn Scene> {
+    captioned(
+        caption,
+        Box::new(bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(4),
+                width: percent(100),
+                padding: UiRect::left(px(8)),
+                border: UiRect::left(px(1)),
+            }
+            BorderColor::all(colors::TREE_GUIDE)
+            Children [ {members} ]
+        }),
+    )
 }
 
 /// Small caption above a field.

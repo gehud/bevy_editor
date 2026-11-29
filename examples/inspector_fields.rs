@@ -15,7 +15,7 @@ fn main() {
         .register_type::<Numbers>()
         .register_type::<Vectors>()
         .register_type::<Structured>()
-        .register_type::<ReadOnlyValues>()
+        .register_type::<ComplexValues>()
         .register_type::<Frozen>()
         .add_systems(Startup, spawn)
         .run();
@@ -86,10 +86,10 @@ enum Mode {
     },
 }
 
-/// Values the inspector shows as text only.
+/// Enums, collections, references and color values.
 #[derive(Component, Reflect, Default)]
 #[reflect(Component)]
-struct ReadOnlyValues {
+struct ComplexValues {
     mode: Mode,
     moving: Mode,
     maybe: Option<f32>,
@@ -147,7 +147,7 @@ fn spawn(mut commands: Commands, mut selection: ResMut<Selection>) {
             distance: Meters(12.0),
             pair: (0.25, false),
         },
-        ReadOnlyValues {
+        ComplexValues {
             moving: Mode::Moving { speed: 2.0 },
             maybe: Some(4.0),
             items: vec![1, 2, 3],

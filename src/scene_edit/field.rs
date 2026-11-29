@@ -324,6 +324,66 @@ mod tests {
     }
 
     #[test]
+    fn payload_and_collection_item_edits_survive_variant_undo() {
+        let mut app = App::new();
+        app.register_type::<ChoiceComponent>()
+            .register_type::<Collection>()
+            .init_resource::<SceneDocuments>();
+        let world = app.world_mut();
+        let entity = world
+            .spawn((
+                Transform::IDENTITY,
+                ChoiceComponent(Choice::Tuple(42)),
+                Collection {
+                    list: vec![1, 2],
+                    array: [3, 4],
+                },
+            ))
+            .id();
+        let source = world.spawn_empty().id();
+        let field = |component, path: &str| SceneField {
+            entity,
+            component,
+            path: path.into(),
+        };
+        let choice = TypeId::of::<ChoiceComponent>();
+        let collection = TypeId::of::<Collection>();
+        for (component, path) in [
+            (choice, ".0.0"),
+            (collection, ".list[1]"),
+            (collection, ".array[0]"),
+        ] {
+            field(component, path).edit(world, source, true, |value| {
+                *value.try_downcast_mut::<i32>().unwrap() = 9;
+            });
+        }
+        field(choice, ".0").select_variant(world, source, 0);
+        step_history(world, false);
+        assert_eq!(
+            world.get::<ChoiceComponent>(entity).unwrap().0,
+            Choice::Tuple(9)
+        );
+        assert_eq!(world.get::<Collection>(entity).unwrap().list, [1, 9]);
+        assert_eq!(world.get::<Collection>(entity).unwrap().array, [9, 4]);
+        for _ in 0..3 {
+            step_history(world, false);
+        }
+        assert_eq!(
+            world.get::<ChoiceComponent>(entity).unwrap().0,
+            Choice::Tuple(42)
+        );
+        assert_eq!(world.get::<Collection>(entity).unwrap().list, [1, 2]);
+        assert_eq!(world.get::<Collection>(entity).unwrap().array, [3, 4]);
+    }
+
+    #[derive(Component, Reflect)]
+    #[reflect(Component)]
+    struct Collection {
+        list: Vec<i32>,
+        array: [i32; 2],
+    }
+
+    #[test]
     fn reflected_fields_can_be_undone_without_restoring_the_whole_component() {
         let mut app = App::new();
         app.register_type::<Settings>()
