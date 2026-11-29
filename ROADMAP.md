@@ -5,16 +5,16 @@ the result. The first release target is to complete that loop for a real Bevy pr
 should be able to recover a mistaken edit, run the scene with the game's systems, diagnose a
 failure and build a standalone game from the same project.
 
-## Implemented at `db4e330`
+## Implemented at `d003249`
 
 | Area | What works today | Where to look |
 | --- | --- | --- |
 | Editor host | A thin binary accepts a project directory. The reusable `EditorPlugin` sets up Bevy, the window and editor plugins. The sample editor host compiles in the game's reflected types and asset registrations. Opening a directory in the stock binary gives access to its files. | [Editor entry point](src/lib.rs) · [Sample host](examples/open_sample_project.rs) |
 | Workspace | The Feathers UI has a borderless window, draggable and resizable dock splits, tab reordering, close/reopen menus and three viewport panels. Moving a panel preserves its contents and widget state. Layout persistence is still open. | [Dock model](src/ui/dock/layout.rs) · [Dock view](src/ui/dock/view.rs) · [Panel registry](src/ui/panels.rs) |
-| Scene Tree | Browse and filter the live hierarchy, select multiple entities, toggle visibility, create, batch rename, delete, reorder and reparent. Reparenting preserves world transforms. The tree and viewports share an ordered selection with a primary entity. | [Hierarchy](src/ui/hierarchy.rs) · [Selection](src/editing.rs) |
-| Viewports | Each viewport has its own camera with fly, pan, dolly and axis alignment, and hidden viewports suspend rendering. Visible meshes support picking and selection outlines. The primary selection has move, rotate and scale handles with optional fixed-step snapping. | [Camera](src/editor_camera.rs) · [Picking and outlines](src/scene_selection.rs) · [Transform tools](src/ui/transform_gizmo.rs) |
-| Components | The inspector reads the primary selection through reflection. Numbers, booleans, strings, vectors, quaternion rotations and nested struct fields have editors. Enums, collections and handles still need editing controls. Add Component and the card menu are unfinished. | [Inspector](src/ui/inspector.rs) · [Field examples](examples/inspector_fields.rs) |
-| Scene documents | File → New, Open, Save and Save As operate on scene tabs. Switching tabs suspends inactive entities and restores selection and root order. Scene I/O uses Bevy's reflected world format in RON, validates hierarchy links, rejects ephemeral asset handles and replaces the destination through a temporary file. Close confirmation exists. Dirty tracking and undo are still open. | [Scene files and tabs](src/scene_file.rs) · [File menu](src/ui/title_bar.rs) |
+| Scene Tree | Browse and filter the live hierarchy, select multiple entities, toggle visibility, create, batch rename, delete, reorder and reparent. Reparenting preserves world transforms. The tree and viewports share an ordered selection. The document owns root order, which survives tab switches and scene round trips. | [Hierarchy](src/ui/hierarchy.rs) · [Selection](src/editing.rs) |
+| Viewports | Each viewport has its own camera with fly, pan, dolly and orthographic axis views. Press F over a viewport to frame the selection. Hidden viewports suspend rendering. Visible meshes support picking and selection outlines. The primary selection has move, rotate and scale handles with optional fixed-step snapping. | [Camera](src/editor_camera.rs) · [Picking and outlines](src/scene_selection.rs) · [Transform tools](src/ui/transform_gizmo.rs) |
+| Components | The inspector reads the primary selection through reflection. Numbers, booleans, strings, vectors, quaternion rotations and nested struct fields have editors. The enum picker supports unit variants and variants whose fields have registered defaults. Add Component uses reflected defaults, and the card menu offers undoable Reset and Remove where supported. | [Inspector](src/ui/inspector.rs) · [Field examples](examples/inspector_fields.rs) |
+| Scene documents | File → New, Open, Save and Save As operate on scene tabs. Switching tabs suspends inactive entities and restores selection and root order. Each tab has undo/redo and a saved revision. Tabs mark unsaved edits, and close or quit offers Save, Discard and Cancel. Scene files use Bevy RON. Opening validates hierarchy links. Saving rejects ephemeral handles, detects external file changes and replaces the destination through a temporary file. File → Recover Scene opens autosave snapshots in an unsaved tab. | [Scene files and tabs](src/scene_file.rs) · [File menu](src/ui/title_bar.rs) |
 | Assets and linked scenes | The Assets pane indexes the project's `assets/` directory and read-only embedded assets in the background. It supports folder navigation, search and inspection of loader-produced labels. Drop a scene file or a glTF scene label into a viewport or the tree to create a linked instance. Saving records the instance root and omits its generated contents. Cycle checks cover file operations and spawning. | [Asset catalog](src/ui/asset_browser/catalog.rs) · [Asset browser](src/ui/asset_browser.rs) · [Scene instances](src/scene_instance.rs) |
 
 The Import, Console, Resources and Systems panes are placeholders. The title bar has Play and
@@ -22,46 +22,60 @@ Pause controls, but the sample editor host registers only the game's types, asse
 scene. The standalone sample runs the gameplay systems. [Panel definitions](src/ui/panels.rs) ·
 [Sample game entry point](examples/sample_project/src/main.rs)
 
-## Proposed milestones
+## Milestones
 
-Start with milestone 1. Component editing and asset operations both need a way to reverse a
-change. Project integration can begin alongside those tools. Play mode then has a document to run
-and a game target that understands its types. Each milestone ends with an observable check.
+Scene edit history and recovery are in place, and milestone 2 is underway. Future asset operations can build on the document edit interface. Project integration can begin alongside authoring work. Play mode then
+has a document to run and a game target that understands its types.
 
 ### 1. Make scene edits reversible and recoverable
 
-- Route rename, field edits, hierarchy moves, visibility, deletion, scene drops and transform
-  drags through one document-edit interface. Let a drag preview on every pointer move and commit
-  one history entry on release. Escape should restore the starting value.
-- Give each scene tab its own undo/redo history and saved revision. Identify edited entities
-  within the document so undoing a deletion can restore a subtree, sibling order, entity references
-  and selection even when Bevy allocates new entity IDs. Validate a multi-entity operation before
-  applying it.
-- Indicate unsaved changes on the tab. Offer Save, Discard and Cancel on close or exit. Undoing
-  back to the saved revision should clear the indicator. Add recoverable autosave snapshots and
-  detect external changes before overwriting the project file.
+- [x] Record batch rename, inspector edits, hierarchy moves, visibility changes, creation,
+  deletion, linked scene drops and transform drags in per-tab history. Transform drags and numeric
+  scrubs preview live, commit one entry on release and restore the starting value on Escape.
+- [x] Validate batch edits before applying them. Undoing deletion restores the subtree, sibling
+  order and selection. Deleted subtrees are retained while the tab is open, preserving their
+  original Bevy entity IDs and references.
+- [x] Track a saved revision, clear the dirty marker on undo back to it, and offer Save, Discard
+  and Cancel on tab close or quit. Write recovery snapshots for dirty tabs and check for external
+  changes before overwriting an open scene file.
+- [ ] Add stable document identities and reference remapping for cases where Bevy recreates
+  entities with new IDs, including generated contents that reload.
 
-**Acceptance check.** Reparent a child, drag it, then delete its parent. Undo each action in turn
-and compare the hierarchy and transforms with the saved scene. Switch tabs mid-sequence to verify
-independent histories. Interrupt the editor with unsaved changes and reopen the recovery snapshot.
+[Scene history](src/scene_edit.rs) · [Deletion](src/scene_edit/deletion.rs) ·
+[Scene recovery](src/scene_file/recovery.rs)
+
+**Verified.** Headless tests cover reparent → transform drag → delete and the reverse sequence,
+tab history isolation, recovery of an inactive dirty tab and external save conflicts. A desktop
+smoke test confirmed that deletion removes the rendered meshes and undo restores them. A forced
+editor shutdown left a recovery snapshot on disk, and a separate reopen test verified that the
+original scene file was preserved.
 
 ### 2. Finish component and viewport authoring
 
-- Build Add Component from registered reflected components with a known construction path. Give
-  the card menu remove and reset actions. Use the type registry for enum variants and collection
-  elements, and the asset catalog for type-compatible handle pickers. Explain read-only values
-  where a type is immutable or lacks the metadata needed for editing.
-- Add duplicate and copy/paste for subtrees, remapping internal references. Support editing common
-  components across a selection, including mixed values. Use the same edit operations for an
-  inspector field, a shortcut and a viewport handle.
-- Extend the current gizmo with local/world axes, a choice of pivot, group transforms and editable
-  snap increments. Add frame-selection and orthographic axis views. Test parented selections,
-  including the case where moving both a parent and its child would apply the same delta twice.
-  Address the single stretched frame when a viewport render target resizes.
+- [x] Offer Add Component for registered reflected components with a default constructor.
+  Allow Reset and Remove where reflection and component requirements permit. Record each action
+  in scene history.
+- [x] Switch enum variants through reflection. Unit variants are available, and tuple or struct
+  variants are available when their fields have registered defaults. Undo restores the previous
+  variant and payload.
+- [x] Add orthographic axis views and frame selection. Scroll zooms in an orthographic view,
+  and starting fly navigation returns that viewport to perspective.
+- [ ] Edit enum payload fields and collections. Add type-compatible handle pickers backed by
+  the asset catalog. Explain read-only fields that are immutable or lack editing metadata.
+- [ ] Add duplicate and copy/paste for subtrees with internal reference remapping. Support
+  editing shared components across a selection, including mixed values. Use the same edit
+  operations for an inspector field, a shortcut and a viewport handle.
+- [ ] Extend the gizmo with local/world axes, a choice of pivot, group transforms and editable
+  snap increments. Verify that selecting both a parent and child applies the group delta once.
+  Fix the stretched frame when a viewport render target resizes.
 
-**Acceptance check.** Add a sample game component, change its enum, assign a compatible asset and
-duplicate its entity. Transform the copies as a group in two viewports. Undo the operation, then
-save and reopen to verify the values and references.
+**Verified.** The sample editor picker added `Health` and changed `Team` from Red to Blue. Tests
+cover component requirements, restoring enum payloads and framing wide selections in narrow
+viewports. A desktop check showed an orthographic top view alongside perspective viewports.
+
+**Remaining acceptance check.** Assign a compatible asset, duplicate the entity and transform
+the copies as a group in two viewports. Undo the operation, then save and reopen to verify the
+values and remapped references.
 
 ### 3. Manage assets and reusable scenes
 
@@ -139,7 +153,7 @@ in the game and opens again with its custom panel restored.
 
 | Decision | Implementation direction and reason |
 | --- | --- |
-| Keep ECS as the editable model | Panels read the active Bevy world. Keep widget focus, expansion and hover in UI state. Move document-owned data such as root order out of `SceneTreeState` as history is introduced, so a headless save or undo can use it without a hierarchy panel. |
+| Keep ECS as the editable model | Panels read the active Bevy world. Keep widget focus, expansion and hover in UI state. The document layer owns root order, so a headless save or undo can use it without a hierarchy panel. |
 | Give scene mutations one owner | UI observers translate input into edit requests. The document layer validates and applies them, records inverses and advances the revision. Refresh the inspector, tree and outlines after edits commit. Camera navigation, panel docking and game simulation have separate lifetimes from scene history. |
 | Preserve the scene format and its boundaries | Keep Bevy RON scenes readable by the game. Use the type registry for reflected data and source-qualified handles for assets. Specify migration and round-trip behavior before persisting new identities or overrides. Preserve existing files and report unsupported data before a save can discard it. |
 | Register tools behind the existing shell | Keep the dock model independent of Bevy UI nodes and retain the existing panel-content lifetime. Convert fixed `PanelKind` cases to registrations as callers appear. Keep editor behavior in the editor crate, generic Feathers or engine improvements in the pinned Bevy fork, and reusable SVG rendering in its existing crate. |
