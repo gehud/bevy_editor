@@ -65,8 +65,10 @@ original scene file was preserved.
 - [x] Append an item to a reflected list when its type has a registered default, and remove
   individual items. Both actions record undo history.
 - [x] Remove reflected map entries and set members by key, with undo and redo.
-- [ ] Add map and set insertion, edit existing map values, and add type-compatible handle
-  pickers backed by the asset catalog.
+- [x] Insert a default map entry or set member when the types supply registered defaults.
+  Insertion is undoable and preserves existing keys and members.
+- [ ] Add custom map keys and set members, editing for existing map values, and type-compatible
+  handle pickers backed by the asset catalog.
 - [ ] Add duplicate and copy/paste for subtrees with internal reference remapping. Support
   editing shared components across a selection, including mixed values. Use the same edit
   operations for an inspector field, a shortcut and a viewport handle.

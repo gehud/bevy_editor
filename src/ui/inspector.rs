@@ -45,7 +45,7 @@ use crate::{
     editing::{SceneFilter, Selection},
     scene_edit::{
         CanceledScrub, ComponentAction, FieldPreview, ListAction, SceneEdit, SceneField,
-        clone_value, list_item_default, variant_available,
+        clone_value, entry_defaults, list_item_default, variant_available,
     },
     ui::icons,
 };
@@ -985,19 +985,30 @@ fn field(
         }
         ReflectRef::Map(_) | ReflectRef::Set(_) if cx.editable => {
             let binding = bind(path, FieldKind::ReadOnly);
-            let count = read_only_field(None, binding.clone());
-            return field_group(
-                caption,
-                vec![
-                    count,
-                    Box::new(bsn! {
-                        @wide_button(icons::MINUS, "Remove Entry")
-                        EntryPicker(binding)
-                        on(open_entry_choices)
-                    }),
-                ],
-            );
+            let mut fields = vec![read_only_field(None, binding.clone())];
+            let picker = EntryPicker(binding);
+            let add_picker = picker.clone();
+            let has_defaults = entry_defaults(value, cx.registry).is_some();
+            let disabled = (!has_defaults).then_some(bsn! { InteractionDisabled });
+            fields.push(Box::new(bsn! {
+                @wide_button(icons::PLUS, "Add Default Entry")
+                add_picker
+                @{disabled}
+                on(insert_default_entry)
+            }));
+            if !has_defaults {
+                fields.push(Box::new(bsn! {
+                    @text("Entry type lacks a default", 11.0, Weight::Regular, ink::DIM)
+                }));
+            }
+            fields.push(Box::new(bsn! {
+                @wide_button(icons::MINUS, "Remove Entry")
+                picker
+                on(open_entry_choices)
+            }));
+            return field_group(caption, fields);
         }
+
         ReflectRef::Array(array) if depth < MAX_DEPTH => {
             let mut fields = vec![read_only_field(
                 None,
@@ -1361,6 +1372,19 @@ struct EntryPicker(FieldBinding);
 struct EntryChoice {
     binding: FieldBinding,
     key: std::sync::Arc<dyn Reflect>,
+}
+
+fn insert_default_entry(event: On<Activate>, pickers: Query<&EntryPicker>, mut commands: Commands) {
+    let Ok(EntryPicker(binding)) = pickers.get(event.entity) else {
+        return;
+    };
+    let field = SceneField {
+        entity: binding.entity,
+        component: binding.component,
+        path: binding.path.clone(),
+    };
+    let source = event.entity;
+    commands.queue(move |world: &mut World| field.insert_default_entry(world, source));
 }
 
 fn open_entry_choices(

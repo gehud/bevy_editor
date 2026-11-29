@@ -76,6 +76,42 @@ impl SceneField {
         target.try_apply(new.as_partial_reflect()).is_ok()
     }
 
+    pub fn insert_default_entry(self, world: &mut World, source: Entity) {
+        let Some(current) = self.read(world) else {
+            return;
+        };
+        if !same(&*current, &*current) {
+            return;
+        }
+        let (key, value) = {
+            let registry = world.resource::<AppTypeRegistry>().read();
+            let Some((key, value)) = entry_defaults(current.as_partial_reflect(), &registry) else {
+                return;
+            };
+            (key.default(), value.map(ReflectDefault::default))
+        };
+        if !same(&*key, &*key)
+            || value
+                .as_ref()
+                .is_some_and(|value| !same(&**value, &**value))
+        {
+            return;
+        }
+        self.edit(world, source, true, |target| {
+            match (target.reflect_mut(), value) {
+                (ReflectMut::Map(map), Some(value))
+                    if map.get(key.as_partial_reflect()).is_none() =>
+                {
+                    map.insert_boxed(key.into_partial_reflect(), value.into_partial_reflect());
+                }
+                (ReflectMut::Set(set), None) if !set.contains(key.as_partial_reflect()) => {
+                    set.insert_boxed(key.into_partial_reflect());
+                }
+                _ => {}
+            }
+        });
+    }
+
     pub fn remove_entry(self, world: &mut World, source: Entity, key: &dyn PartialReflect) {
         let Some(current) = self.read(world) else {
             return;
@@ -193,6 +229,21 @@ pub(crate) fn clone_value(
             .get_type_data::<ReflectFromReflect>(id)?
             .from_reflect(value)
     })
+}
+
+pub(crate) fn entry_defaults<'a>(
+    value: &dyn PartialReflect,
+    registry: &'a TypeRegistry,
+) -> Option<(&'a ReflectDefault, Option<&'a ReflectDefault>)> {
+    let default = |ty: TypeId| registry.get_type_data::<ReflectDefault>(ty);
+    match value.get_represented_type_info()? {
+        bevy::reflect::TypeInfo::Map(map) => Some((
+            default(map.key_ty().id())?,
+            Some(default(map.value_ty().id())?),
+        )),
+        bevy::reflect::TypeInfo::Set(set) => Some((default(set.value_ty().id())?, None)),
+        _ => None,
+    }
 }
 
 pub(crate) fn list_item_default<'a>(
@@ -479,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn map_and_set_removals_replay_in_both_directions() {
+    fn map_and_set_edits_replay_in_both_directions() {
         use bevy::platform::collections::{HashMap, HashSet};
 
         #[derive(Component, Reflect)]
@@ -491,6 +542,8 @@ mod tests {
 
         let mut app = App::new();
         app.register_type::<Keyed>()
+            .register_type_data::<String, ReflectDefault>()
+            .register_type_data::<i32, ReflectDefault>()
             .init_resource::<SceneDocuments>();
         let world = app.world_mut();
         let key = String::from("first");
@@ -526,6 +579,36 @@ mod tests {
         let keyed = world.get::<Keyed>(entity).unwrap();
         assert!(!keyed.map.contains_key(&key));
         assert!(keyed.set.is_empty());
+        let field = |path: &str| SceneField {
+            entity,
+            component: TypeId::of::<Keyed>(),
+            path: path.into(),
+        };
+        field(".map").insert_default_entry(world, source);
+        field(".set").insert_default_entry(world, source);
+        field(".map").insert_default_entry(world, source);
+        field(".set").insert_default_entry(world, source);
+        let keyed = world.get::<Keyed>(entity).unwrap();
+        assert_eq!(keyed.map[""], 0);
+        assert!(keyed.set.contains(""));
+        step_history(world, false);
+        step_history(world, false);
+        let keyed = world.get::<Keyed>(entity).unwrap();
+        assert!(!keyed.map.contains_key(""));
+        assert!(keyed.set.is_empty());
+        step_history(world, true);
+        step_history(world, true);
+        let keyed = world.get::<Keyed>(entity).unwrap();
+        assert_eq!(keyed.map[""], 0);
+        assert!(keyed.set.contains(""));
+        *world
+            .get_mut::<Keyed>(entity)
+            .unwrap()
+            .map
+            .get_mut("")
+            .unwrap() = 41;
+        field(".map").insert_default_entry(world, source);
+        assert_eq!(world.get::<Keyed>(entity).unwrap().map[""], 41);
     }
 
     #[test]
