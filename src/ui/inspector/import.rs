@@ -397,6 +397,24 @@ pub(in crate::ui) fn sync_import_settings(
                 }),
             );
         }
+        if path.source().as_str() == Some(PROJECT_ASSET_SOURCE) {
+            let move_file = FileOperation::Move;
+            let delete_file = FileOperation::Delete;
+            scenes.extend([
+                Box::new(bsn! {
+                    @wide_button(icons::FILE, "Move / Rename…")
+                    move_file
+                    TabIndex(0)
+                    on(asset_operation)
+                }) as Box<dyn Scene>,
+                Box::new(bsn! {
+                    @wide_button(icons::FILE, "Delete Asset…")
+                    delete_file
+                    TabIndex(0)
+                    on(asset_operation)
+                }),
+            ]);
+        }
         match Draft::read(project.as_deref(), path) {
             Ok(draft) => {
                 let options = match &draft.settings {
@@ -680,4 +698,171 @@ mod tests {
         );
         assert!(world.get::<ImportDraft>(asset_view).is_none());
     }
+}
+
+#[derive(Component, Clone, Copy)]
+enum FileOperation {
+    Move,
+    Delete,
+}
+
+fn asset_operation(
+    event: On<Activate>,
+    actions: Query<&FileOperation>,
+    selection: Res<AssetSelection>,
+    mut commands: Commands,
+) {
+    let (Ok(&action), Some((path, _))) = (actions.get(event.entity), &selection.0) else {
+        return;
+    };
+    if path.source().as_str() != Some(PROJECT_ASSET_SOURCE) {
+        return;
+    }
+    let path = path.path().to_owned();
+    commands.queue(move |world: &mut World| {
+        if let Err(error) = change_asset(world, &path, action) {
+            rfd::MessageDialog::new()
+                .set_title("Could not change project asset")
+                .set_description(error.to_string())
+                .set_level(rfd::MessageLevel::Error)
+                .show();
+        }
+    });
+}
+
+fn change_asset(
+    world: &mut World,
+    source: &Path,
+    action: FileOperation,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        project_assets::{AssetChange, asset_root},
+        scene_file::{SceneDocuments, close_tab, open_tab, select_tab},
+    };
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
+
+    let root = asset_root(world.resource::<ProjectRoot>())?;
+    let destination = match action {
+        FileOperation::Move => {
+            let Some(destination) = rfd::FileDialog::new()
+                .set_title("Move or rename project asset")
+                .set_directory(root.join(source.parent().unwrap_or(Path::new(""))))
+                .set_file_name(source.file_name().unwrap_or_default().to_string_lossy())
+                .save_file()
+            else {
+                return Ok(());
+            };
+            Some(destination.strip_prefix(&root)?.to_owned())
+        }
+        FileOperation::Delete => None,
+    };
+    let plan = AssetChange::prepare(world, source, destination.as_deref())?;
+    let mut message = match &destination {
+        Some(path) => format!("Move {} to {}?", source.display(), path.display()),
+        None => format!("Permanently delete {}?", source.display()),
+    };
+    if !plan.documents.is_empty() {
+        message.push_str("\n\nAffected scene documents:");
+        for path in &plan.documents {
+            message.push_str(&format!("\n{}", path.display()));
+        }
+    }
+    if destination.is_none() && !plan.documents.is_empty() {
+        message.push_str("\n\nRemove these scene references before deleting the file.");
+        MessageDialog::new()
+            .set_title("Asset is referenced")
+            .set_description(message)
+            .show();
+        return Ok(());
+    }
+    if !plan.open_tabs.is_empty() {
+        message.push_str("\n\nAffected open scenes will reload with a fresh undo history.");
+    }
+    if MessageDialog::new()
+        .set_title("Project asset change")
+        .set_description(message)
+        .set_buttons(MessageButtons::YesNo)
+        .show()
+        != MessageDialogResult::Yes
+    {
+        return Ok(());
+    }
+
+    let active_id = {
+        let docs = world.resource::<SceneDocuments>();
+        docs.tabs[docs.active].id
+    };
+    let tabs: Vec<_> = world
+        .resource::<SceneDocuments>()
+        .tabs
+        .iter()
+        .filter_map(|tab| {
+            if !plan.open_tabs.contains(&tab.id) {
+                return None;
+            }
+            let mut path = tab.path.clone()?;
+            if path == root.join(source) {
+                path = root.join(destination.as_ref()?);
+            }
+            Some((tab.id, path))
+        })
+        .collect();
+    let close = plan.open_tabs.clone();
+    plan.commit(world.resource::<AssetServer>())?;
+    for id in close {
+        close_tab(world, id);
+    }
+    for (_, path) in tabs
+        .iter()
+        .filter(|(id, _)| *id != active_id)
+        .chain(tabs.iter().filter(|(id, _)| *id == active_id))
+    {
+        open_tab(world, path);
+    }
+    select_tab(world, active_id);
+    let selected = destination.map(|path| {
+        let tick = world.resource_ref::<Selection>().last_changed();
+        (
+            AssetPath::from_path_buf(path).with_source(PROJECT_ASSET_SOURCE),
+            tick,
+        )
+    });
+    world.resource_mut::<AssetSelection>().0 = selected;
+    Ok(())
+}
+
+pub(in crate::ui) fn create_scene_asset(_: On<Activate>, mut commands: Commands) {
+    commands.queue(|world: &mut World| {
+        use crate::project_assets::{asset_file, asset_root, create_scene};
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let project = world
+                .get_resource::<ProjectRoot>()
+                .ok_or("No project is open")?;
+            fs::create_dir_all(project.0.join("assets"))?;
+            let root = asset_root(project)?;
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("Create reusable scene")
+                .set_directory(&root)
+                .set_file_name("New Scene.scn.ron")
+                .add_filter("Bevy scene", &["scn.ron"])
+                .save_file()
+            else {
+                return Ok(());
+            };
+            let path = asset_file(&root, path.strip_prefix(&root)?)?;
+            if !path.to_string_lossy().ends_with(".scn.ron") {
+                return Err("Give the scene a .scn.ron extension".into());
+            }
+            create_scene(world, &path)?;
+            crate::scene_file::open_tab(world, &path);
+            Ok(())
+        })();
+        if let Err(error) = result {
+            rfd::MessageDialog::new()
+                .set_title("Could not create scene asset")
+                .set_description(error.to_string())
+                .set_level(rfd::MessageLevel::Error)
+                .show();
+        }
+    });
 }

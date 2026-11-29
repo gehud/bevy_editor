@@ -25,7 +25,7 @@ pub(crate) use self::inspection::register_asset_inspection_source;
 pub(super) use self::inspection::{Inspections, inspection_request, reload_asset_inspection};
 use super::{
     icons,
-    inspector::{AssetTarget, activate_asset, import_source, select_asset},
+    inspector::{AssetTarget, activate_asset, create_scene_asset, import_source, select_asset},
     style::{HoverBackground, colors, icon_sq, ink, label},
     widgets::{search_field, wide_button},
 };
@@ -227,6 +227,11 @@ pub(super) fn asset_browser_content() -> impl Scene {
                     align_items: AlignItems::Center,
                     overflow: Overflow::clip(),
                 }
+                --
+                @wide_button(icons::FILE, "New Scene…")
+                Node { flex_grow: 0.0, width: Val::Auto }
+                TabIndex(0)
+                on(create_scene_asset)
                 --
                 @wide_button(icons::FILE, "Import…")
                 Node { flex_grow: 0.0, width: Val::Auto }

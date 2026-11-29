@@ -10,7 +10,7 @@ use std::{
 };
 
 use bevy::{
-    asset::{EphemeralHandleBehavior, HandleSerializeProcessor},
+    asset::{AssetPath, EphemeralHandleBehavior, HandleSerializeProcessor, LoadFromPath},
     camera::{
         primitives::CascadesFrusta,
         visibility::{CascadesVisibleEntities, VisibilityClass},
@@ -800,12 +800,20 @@ pub(crate) fn decode(
     world: &World,
     bytes: &[u8],
 ) -> Result<DynamicWorld, Box<dyn std::error::Error>> {
-    let registry = world.resource::<AppTypeRegistry>().read();
     let mut server = world.resource::<AssetServer>().clone();
+    decode_with(world, bytes, &mut server)
+}
+
+fn decode_with(
+    world: &World,
+    bytes: &[u8],
+    loader: &mut dyn LoadFromPath,
+) -> Result<DynamicWorld, Box<dyn std::error::Error>> {
+    let registry = world.resource::<AppTypeRegistry>().read();
     let mut de = ron::de::Deserializer::from_bytes(bytes)?;
     let scene = WorldDeserializer {
         type_registry: &registry,
-        load_from_path: &mut server,
+        load_from_path: loader,
     }
     .deserialize(&mut de)
     .map_err(|e| de.span_error(e))?;
@@ -830,6 +838,34 @@ pub(crate) fn decode(
     }
     validate_hierarchy(&scene)?;
     Ok(scene)
+}
+
+pub(crate) fn rewrite_asset_paths(
+    world: &World,
+    bytes: &[u8],
+    mapper: &mut crate::project_assets::AssetPathChange,
+) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+    let scene = decode_with(world, bytes, mapper)?;
+    let mut references = instance_references(bytes)?;
+    for reference in &mut references {
+        for (source, _) in &mut reference.sources {
+            if let Some(path) = mapper.rewrite(&AssetPath::parse(source).into_owned()) {
+                *source = path.to_string();
+            }
+        }
+    }
+    if !mapper.has_replacement() {
+        return Ok(None);
+    }
+    let text = scene.serialize(&world.resource::<AppTypeRegistry>().read())?;
+    if references.is_empty() {
+        Ok(Some(text.into_bytes()))
+    } else {
+        let references = ron::to_string(&references)?;
+        Ok(Some(
+            format!("{INSTANCE_REFERENCES_HEADER}{references}\n{text}").into_bytes(),
+        ))
+    }
 }
 
 fn open(

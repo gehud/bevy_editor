@@ -67,8 +67,8 @@ const MAX_TEXT: usize = 80;
 mod import;
 
 pub(super) use import::{
-    AssetSelection, AssetTarget, activate_asset, import_source, refresh_asset_preview,
-    select_asset, sync_import_settings,
+    AssetSelection, AssetTarget, activate_asset, create_scene_asset, import_source,
+    refresh_asset_preview, select_asset, sync_import_settings,
 };
 
 pub(super) fn inspector_content() -> impl Scene {
