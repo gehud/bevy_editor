@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use bevy::{
@@ -145,8 +145,11 @@ impl Catalog {
 pub(super) struct Scan {
     project_assets: Option<PathBuf>,
     next: Option<Instant>,
-    task: Option<Task<Catalog>>,
+    task: Option<Task<(Catalog, FileStamps)>>,
+    stamps: FileStamps,
 }
+
+type FileStamps = BTreeMap<PathBuf, (SystemTime, u64)>;
 
 pub(super) fn refresh_catalog(
     project: Option<Res<ProjectRoot>>,
@@ -159,8 +162,34 @@ pub(super) fn refresh_catalog(
         scan.project_assets = project_assets;
         scan.task = None;
         scan.next = None;
+        scan.stamps.clear();
     }
-    if let Some(result) = scan.task.as_mut().and_then(check_ready) {
+    if let Some((result, stamps)) = scan.task.as_mut().and_then(check_ready) {
+        for (file, stamp) in &stamps {
+            if !scan.stamps.is_empty() && scan.stamps.get(file) != Some(stamp) {
+                let source_file = if file.extension().is_some_and(|ext| ext == "meta") {
+                    file.with_extension("")
+                } else {
+                    file.clone()
+                };
+                let path = AssetPath::from_path_buf(source_file).with_source(PROJECT_ASSET_SOURCE);
+                server.reload(path.clone());
+                super::reload_asset_inspection(&server, &path);
+            }
+        }
+        for file in scan
+            .stamps
+            .keys()
+            .filter(|file| !stamps.contains_key(*file))
+        {
+            if file.extension().is_some_and(|ext| ext == "meta") {
+                let path = AssetPath::from_path_buf(file.with_extension(""))
+                    .with_source(PROJECT_ASSET_SOURCE);
+                server.reload(path.clone());
+                super::reload_asset_inspection(&server, &path);
+            }
+        }
+        scan.stamps = stamps;
         catalog.set_if_neq(result);
         scan.task = None;
     }
@@ -173,7 +202,11 @@ pub(super) fn refresh_catalog(
     }
 }
 
-async fn build_catalog(project_assets: Option<PathBuf>, server: AssetServer) -> Catalog {
+async fn build_catalog(
+    project_assets: Option<PathBuf>,
+    server: AssetServer,
+) -> (Catalog, FileStamps) {
+    let mut stamps = FileStamps::new();
     let mut catalog = Catalog::default();
     let project = Folder::Asset(Source::Project, PathBuf::new());
     let embedded = Folder::Asset(Source::Embedded, PathBuf::new());
@@ -185,7 +218,7 @@ async fn build_catalog(project_assets: Option<PathBuf>, server: AssetServer) -> 
         ]),
     );
     if let Some(root) = project_assets {
-        scan_project(&root, &mut catalog);
+        scan_project(&root, &mut catalog, &mut stamps);
     } else {
         catalog.0.insert(project, Err("No project is open"));
     }
@@ -196,10 +229,10 @@ async fn build_catalog(project_assets: Option<PathBuf>, server: AssetServer) -> 
             .0
             .insert(embedded, Err("Embedded asset source unavailable"));
     }
-    catalog
+    (catalog, stamps)
 }
 
-fn scan_project(root: &Path, catalog: &mut Catalog) {
+fn scan_project(root: &Path, catalog: &mut Catalog, stamps: &mut FileStamps) {
     let mut pending = vec![PathBuf::new()];
     while let Some(path) = pending.pop() {
         let folder = Folder::Asset(Source::Project, path.clone());
@@ -228,9 +261,16 @@ fn scan_project(root: &Path, catalog: &mut Catalog) {
                     path.clone(),
                 )));
                 pending.push(path);
-            } else if kind.is_file() && Path::new(&name).extension().is_none_or(|ext| ext != "meta")
-            {
-                entries.push(Entry::file(path.join(name), PROJECT_ASSET_SOURCE));
+            } else if kind.is_file() {
+                let file = path.join(name);
+                if let Ok(metadata) = child.metadata()
+                    && let Ok(modified) = metadata.modified()
+                {
+                    stamps.insert(file.clone(), (modified, metadata.len()));
+                }
+                if file.extension().is_none_or(|ext| ext != "meta") {
+                    entries.push(Entry::file(file, PROJECT_ASSET_SOURCE));
+                }
             }
         }
         save_listing(folder, entries, catalog);

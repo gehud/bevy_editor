@@ -151,6 +151,7 @@ impl Plugin for EditorUiPlugin {
                         inspector::cancel_lost_field_preview,
                         inspector::read_inspector_filter,
                         inspector::sync_import_settings,
+                        inspector::refresh_asset_preview,
                         inspector::sync_inspector,
                         inspector::refresh_inspector_fields,
                         inspector::refresh_mixed_values,

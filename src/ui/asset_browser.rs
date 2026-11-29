@@ -19,14 +19,15 @@ use bevy::{
 
 pub(super) use self::catalog::Catalog;
 use self::catalog::{Entry, EntryKind, Folder, refresh_catalog};
+pub(super) use self::inspection::AssetDetails;
+use self::inspection::DetailsLoader;
 pub(crate) use self::inspection::register_asset_inspection_source;
-use self::inspection::{AssetDetails, DetailsLoader};
-pub(super) use self::inspection::{Inspections, reload_asset_inspection};
+pub(super) use self::inspection::{Inspections, inspection_request, reload_asset_inspection};
 use super::{
     icons,
-    inspector::{AssetTarget, activate_asset, select_asset},
+    inspector::{AssetTarget, activate_asset, import_source, select_asset},
     style::{HoverBackground, colors, icon_sq, ink, label},
-    widgets::search_field,
+    widgets::{search_field, wide_button},
 };
 use crate::{
     scene_file::open_tab,
@@ -226,6 +227,11 @@ pub(super) fn asset_browser_content() -> impl Scene {
                     align_items: AlignItems::Center,
                     overflow: Overflow::clip(),
                 }
+                --
+                @wide_button(icons::FILE, "Import…")
+                Node { flex_grow: 0.0, width: Val::Auto }
+                TabIndex(0)
+                on(import_source)
                 --
                 @search_field("Search...", icons::SEARCH, 15.0, ink::B1B1)
                 AssetFilter

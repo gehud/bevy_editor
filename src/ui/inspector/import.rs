@@ -9,7 +9,7 @@ use std::{
 
 use bevy::{
     asset::{
-        AssetLoader, AssetPath,
+        AssetLoader, AssetPath, LoadState,
         meta::{AssetAction, AssetMeta, META_FORMAT_VERSION},
     },
     ecs::change_detection::Tick,
@@ -28,7 +28,7 @@ use crate::{
     editing::Selection,
     project::{PROJECT_ASSET_SOURCE, ProjectRoot},
     ui::{
-        asset_browser::reload_asset_inspection,
+        asset_browser::{AssetDetails, inspection_request, reload_asset_inspection},
         icons,
         style::{ink, label},
         widgets::wide_button,
@@ -65,11 +65,134 @@ pub(in crate::ui) fn activate_asset(
     }
 }
 
+pub(in crate::ui) fn import_source(_: On<Activate>, mut commands: Commands) {
+    commands.queue(|world: &mut World| {
+        let Some(project) = world.get_resource::<ProjectRoot>() else {
+            return;
+        };
+        let Some(source) = rfd::FileDialog::new()
+            .add_filter("Textures", ImageLoader::SUPPORTED_FILE_EXTENSIONS)
+            .add_filter("glTF models", &["glb", "gltf"])
+            .pick_file()
+        else {
+            return;
+        };
+        let result = (|| -> Result<AssetPath<'static>, Box<dyn std::error::Error>> {
+            let assets = project.0.join("assets");
+            fs::create_dir_all(&assets)?;
+            let assets = assets.canonicalize()?;
+            let name = source.file_name().ok_or("Source has no file name")?;
+            let Some(destination) = rfd::FileDialog::new()
+                .set_directory(&assets)
+                .set_file_name(name.to_string_lossy())
+                .save_file()
+            else {
+                return Err("Import canceled".into());
+            };
+            let parent = destination
+                .parent()
+                .ok_or("Missing destination folder")?
+                .canonicalize()?;
+            let relative = parent.strip_prefix(&assets)?.join(
+                destination
+                    .file_name()
+                    .ok_or("Missing destination file name")?,
+            );
+            if source.extension() != relative.extension() {
+                return Err("Keep the source file extension when importing".into());
+            }
+            let mut temp = tempfile::NamedTempFile::new_in(&parent)?;
+            io::copy(&mut fs::File::open(source)?, &mut temp)?;
+            temp.as_file().sync_all()?;
+            temp.persist_noclobber(assets.join(&relative))?;
+            Ok(AssetPath::from_path_buf(relative).with_source(PROJECT_ASSET_SOURCE))
+        })();
+        match result {
+            Ok(path) => {
+                let tick = world.resource_ref::<Selection>().last_changed();
+                world.resource_mut::<AssetSelection>().0 = Some((path, tick));
+            }
+            Err(error) if error.to_string() == "Import canceled" => {}
+            Err(error) => {
+                rfd::MessageDialog::new()
+                    .set_title("Could not import source")
+                    .set_description(error.to_string())
+                    .set_level(rfd::MessageLevel::Error)
+                    .show();
+            }
+        }
+    });
+}
+
 #[derive(Component, Clone, Default)]
 pub(in crate::ui) struct ImportBody;
 
 #[derive(Component, Clone, Default)]
 struct SettingsStatus;
+
+#[derive(Component)]
+pub(in crate::ui) struct PreviewRequest {
+    path: AssetPath<'static>,
+    details: Handle<AssetDetails>,
+}
+
+#[derive(Component, Clone, Default)]
+pub(in crate::ui) struct PreviewBody;
+
+pub(in crate::ui) fn refresh_asset_preview(
+    server: Res<AssetServer>,
+    details: Option<Res<Assets<AssetDetails>>>,
+    request: Query<&PreviewRequest>,
+    body: Query<Entity, With<PreviewBody>>,
+    mut shown: Local<Option<(Entity, String)>>,
+    mut commands: Commands,
+) {
+    let (Ok(request), Ok(body), Some(details)) = (request.single(), body.single(), details) else {
+        *shown = None;
+        return;
+    };
+    let result = details.get(&request.details);
+    let description = match server.get_load_state(request.details.id()) {
+        Some(LoadState::Failed(error)) => format!("Import failed: {error}"),
+        _ => match result {
+            Some(details) => {
+                let data = &details.0;
+                if let Some(size) = data.dimensions {
+                    format!("{} × {}", size.x, size.y)
+                } else if let Some(label) = request.path.label() {
+                    match data.labels.iter().find(|(name, _, _)| name == label) {
+                        Some((_, kind, _)) => format!("{label} · {kind}"),
+                        None => format!("Import did not produce {label}"),
+                    }
+                } else {
+                    format!("{} · {} subassets", data.root_type, data.labels.len())
+                }
+            }
+            None => "Importing…".into(),
+        },
+    };
+    if !details.is_changed() && shown.as_ref() == Some(&(body, description.clone())) {
+        return;
+    }
+    *shown = Some((body, description.clone()));
+    let mut children: Vec<Box<dyn Scene>> = vec![Box::new(wrapped_label(description, ink::DIM))];
+    if let Some(data) = result.map(|details| &details.0)
+        && let (Some(image), Some(size)) = (&data.thumbnail, data.dimensions)
+    {
+        let texture = image.clone();
+        let scale = (192.0 / size.max_element() as f32).min(1.0);
+        let width = px(size.x as f32 * scale);
+        let ratio = size.x as f32 / size.y as f32;
+        children.push(Box::new(bsn! {
+            ImageNode { image: {texture} }
+            Node { width, max_width: percent(100), aspect_ratio: {Some(ratio)}, flex_shrink: 0.0 }
+        }));
+    }
+    commands
+        .entity(body)
+        .despawn_related::<Children>()
+        .apply_scene(bsn! { Children [ {children} ] });
+}
 
 pub(super) fn content() -> impl Scene {
     bsn! {
@@ -221,6 +344,7 @@ pub(in crate::ui) fn sync_import_settings(
     project: Option<Res<ProjectRoot>>,
     mut entity_view: Single<&mut Node, (With<EntityInspector>, Without<ImportBody>)>,
     mut asset_view: Single<(Entity, &mut Node, &mut ScrollPosition), With<ImportBody>>,
+    server: Res<AssetServer>,
     mut shown: Local<Option<(AssetPath<'static>, PathBuf)>>,
     mut commands: Commands,
 ) {
@@ -250,13 +374,29 @@ pub(in crate::ui) fn sync_import_settings(
     let mut container = commands.entity(asset_view.0);
     container
         .despawn_related::<Children>()
-        .remove::<ImportDraft>();
+        .remove::<ImportDraft>()
+        .remove::<PreviewRequest>();
     if let Some((path, _)) = &next {
         let heading = path.to_string();
         let mut scenes: Vec<Box<dyn Scene>> = vec![
             Box::new(wrapped_label(heading, ink::E6)),
             Box::new(label("Import Settings", ink::E6)),
         ];
+        if let Some(source) = path.source().as_str()
+            && server.get_source("editor_inspection").is_ok()
+        {
+            container.insert(PreviewRequest {
+                path: path.clone(),
+                details: server.load(inspection_request(source, path.path())),
+            });
+            scenes.insert(
+                1,
+                Box::new(bsn! {
+                    PreviewBody
+                    Node { flex_direction: FlexDirection::Column, row_gap: px(4) }
+                }),
+            );
+        }
         match Draft::read(project.as_deref(), path) {
             Ok(draft) => {
                 let options = match &draft.settings {

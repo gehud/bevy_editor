@@ -49,11 +49,13 @@ impl AssetReader for InspectionReader {
 }
 
 #[derive(Asset, TypePath)]
-pub(super) struct AssetDetails(Option<FileLabels>);
+pub(in crate::ui) struct AssetDetails(pub(in crate::ui) FileLabels);
 
-pub(super) struct FileLabels {
-    pub(super) root_type: &'static str,
-    pub(super) labels: Vec<(String, &'static str, TypeId)>,
+pub(in crate::ui) struct FileLabels {
+    pub(in crate::ui) root_type: &'static str,
+    pub(in crate::ui) thumbnail: Option<Handle<Image>>,
+    pub(in crate::ui) dimensions: Option<UVec2>,
+    pub(in crate::ui) labels: Vec<(String, &'static str, TypeId)>,
     pub(super) root_type_id: TypeId,
 }
 
@@ -78,10 +80,17 @@ impl AssetLoader for DetailsLoader {
             .ok_or("Asset inspection request has no source")?
             .to_owned();
         let path = AssetPath::from_path_buf(parts.as_path().into()).with_source(source);
-        let Ok(loaded) = context.load_builder().load_untyped_value(path).await else {
-            // The catalog includes regular files that Bevy may not know how to load.
-            return Ok(AssetDetails(None));
-        };
+        let loaded = context.load_builder().load_untyped_value(path).await?;
+        let image = loaded.get::<Image>();
+        let dimensions = image.map(Image::size);
+        let thumbnail = image.and_then(|image| {
+            let srgb = image.texture_descriptor.format.is_srgb();
+            let pixels = image.clone().try_into_dynamic().ok()?.thumbnail(192, 192);
+            Some(
+                context
+                    .add_labeled_asset("Thumbnail", Image::from_dynamic(pixels, srgb, default())),
+            )
+        });
         let mut labels = loaded
             .iter_labels()
             .map(|label| {
@@ -96,11 +105,13 @@ impl AssetLoader for DetailsLoader {
             })
             .collect::<Vec<_>>();
         labels.sort_unstable_by(|(a, _, _), (b, _, _)| a.cmp(b));
-        Ok(AssetDetails(Some(FileLabels {
+        Ok(AssetDetails(FileLabels {
+            thumbnail,
+            dimensions,
             root_type: short_type(loaded.asset_type_name()),
             root_type_id: loaded.asset_type_id(),
             labels,
-        })))
+        }))
     }
 }
 
@@ -136,7 +147,7 @@ impl Inspections<'_, '_> {
             .handles
             .entry(path.clone())
             .or_insert_with(|| self.server.load(inspection_request(source, path.path())));
-        self.assets.get(handle)?.0.as_ref()
+        Some(&self.assets.get(handle)?.0)
     }
 }
 
@@ -146,7 +157,7 @@ pub(in crate::ui) fn reload_asset_inspection(server: &AssetServer, path: &AssetP
     }
 }
 
-fn inspection_request(source: &str, path: &Path) -> AssetPath<'static> {
+pub(in crate::ui) fn inspection_request(source: &str, path: &Path) -> AssetPath<'static> {
     AssetPath::from_path_buf(PathBuf::from(source).join(path)).with_source(INSPECTION_SOURCE)
 }
 
