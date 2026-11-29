@@ -585,9 +585,41 @@ fn saved_dock_survives_registration_order_and_missing_panels() {
         SavedDock::capture(&restored, restored.root(), &reordered),
         saved
     );
-    reordered.0.retain(|kind| *kind != PanelKind::SceneTree);
+    reordered.0.retain(|kind| !kind.is(PanelKind::SceneTree));
     let restored = saved.restore(&reordered);
     let encoded =
         ron::to_string(&SavedDock::capture(&restored, restored.root(), &reordered)).unwrap();
     assert!(!encoded.contains("scene-tree"));
+}
+
+#[cfg(test)]
+#[test]
+fn extension_panel_survives_workspace_restore() {
+    use crate::extensions::{EditorAppExt, Extensions};
+    use crate::ui::panels::{Panel, Panels};
+
+    let mut app = App::new();
+    app.register_editor_panel("sample.tools", "Sample Tools", || bsn! { Node {} });
+    let mut panels = Panels::default();
+    panels.0.extend(
+        app.world()
+            .resource::<Extensions>()
+            .panels
+            .iter()
+            .cloned()
+            .map(Panel::Extension),
+    );
+    let panel = panels.ids().last().unwrap();
+    let mut layout = DockLayout::default();
+    let root = layout.add_leaf(vec![panel]);
+    layout.set_root(root);
+    let saved = SavedDock::capture(&layout, layout.root(), &panels);
+    let encoded = ron::to_string(&saved).unwrap();
+    let saved: SavedDock = ron::from_str(&encoded).unwrap();
+    panels.0.reverse();
+    let restored = saved.restore(&panels);
+    assert_eq!(
+        saved,
+        SavedDock::capture(&restored, restored.root(), &panels)
+    );
 }

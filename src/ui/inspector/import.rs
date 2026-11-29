@@ -24,7 +24,7 @@ use bevy::{
     ui_widgets::{Activate, ScrollArea, ValueChange},
 };
 
-use super::{EntityInspector, model_preview::model_node};
+use super::EntityInspector;
 use crate::{
     editing::Selection,
     project::{PROJECT_ASSET_SOURCE, ProjectRoot, ProjectSettings},
@@ -182,12 +182,14 @@ pub(in crate::ui) struct PreviewRequest {
 #[derive(Component, Clone, Default)]
 pub(in crate::ui) struct PreviewBody;
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 pub(in crate::ui) fn refresh_asset_preview(
     server: Res<AssetServer>,
     details: Option<Res<Assets<AssetDetails>>>,
     request: Query<&PreviewRequest>,
     body: Query<Entity, With<PreviewBody>>,
-    mut shown: Local<Option<(Entity, String)>>,
+    mut shown: Local<Option<(Entity, AssetPath<'static>, String)>>,
+    extensions: Res<crate::extensions::Extensions>,
     mut events: MessageReader<AssetEvent<AssetDetails>>,
     mut commands: Commands,
 ) {
@@ -219,10 +221,11 @@ pub(in crate::ui) fn refresh_asset_preview(
     let modified = events
         .read()
         .any(|event| event.is_modified(request.details.id()));
-    if !modified && shown.as_ref() == Some(&(body, description.clone())) {
+    let current = (body, request.path.clone(), description.clone());
+    if !modified && shown.as_ref() == Some(&current) {
         return;
     }
-    *shown = Some((body, description.clone()));
+    *shown = Some(current);
     let mut children: Vec<Box<dyn Scene>> = vec![Box::new(wrapped_label(description, ink::DIM))];
     if let Some(data) = data
         && let (Some(image), Some(size)) = (&data.thumbnail, data.dimensions)
@@ -236,20 +239,21 @@ pub(in crate::ui) fn refresh_asset_preview(
             Node { width, max_width: percent(100), aspect_ratio: {Some(ratio)}, flex_shrink: 0.0 }
         }));
     }
-    if let Some(data) = data
-        && let Some(default_scene) = &data.preview_scene
-    {
-        let path = if let Some(label) = request.path.label() {
+    if let Some(data) = data {
+        let preview = if let Some(label) = request.path.label() {
             data.labels
                 .iter()
-                .any(|(name, _, id)| name == label && *id == std::any::TypeId::of::<WorldAsset>())
-                .then(|| request.path.clone())
+                .find(|(name, _, _)| name == label)
+                .map(|(_, _, kind)| (*kind, request.path.clone()))
+        } else if let Some(path) = &data.preview_scene {
+            Some((std::any::TypeId::of::<WorldAsset>(), path.clone()))
         } else {
-            Some(default_scene.clone())
+            Some((data.root_type_id, request.path.clone()))
         };
-        if let Some(path) = path {
-            let scene = server.load::<WorldAsset>(path);
-            children.push(Box::new(model_node(scene)));
+        if let Some((kind, path)) = preview
+            && let Some(draw) = extensions.preview(kind)
+        {
+            children.push(draw(&server, path));
         }
     }
     commands

@@ -19,8 +19,7 @@ use super::{
 pub struct ViewportSlot(pub u8);
 
 /// A viewport panel with a tool bar above a live 3D view.
-pub fn viewport_content(index: u8) -> impl Scene {
-    let handles = transform_gizmo::handles();
+pub fn viewport_content(index: u8, overlays: Vec<Box<dyn Scene>>) -> impl Scene {
     bsn! {
         Node {
             flex_grow: 1.0,
@@ -44,7 +43,7 @@ pub fn viewport_content(index: u8) -> impl Scene {
             ViewportSlot(index)
             on(super::drop_scene_asset)
             on(crate::scene_selection::pick_scene)
-            Children [ @axis_gizmo() -- {handles} ]
+            Children [ @axis_gizmo() -- {overlays} ]
         ]
     }
 }

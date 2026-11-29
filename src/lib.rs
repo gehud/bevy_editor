@@ -7,6 +7,7 @@
 mod dev;
 pub mod editing;
 mod editor_camera;
+pub mod extensions;
 mod game_package;
 pub mod game_runtime;
 mod game_session;
@@ -14,6 +15,7 @@ mod grid;
 mod project;
 mod project_assets;
 mod project_host;
+mod scene_animation;
 mod scene_edit;
 mod scene_file;
 mod scene_instance;
@@ -27,6 +29,7 @@ use bevy::{prelude::*, window::WindowResolution};
 
 pub use project::ProjectRoot;
 pub use project_host::{run_editor, run_project_editor};
+pub use scene_animation::{TransformClip, TransformKeyframe};
 
 /// Everything the editor needs, including Bevy's `DefaultPlugins` and the editor window.
 pub struct EditorPlugin {

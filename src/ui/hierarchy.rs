@@ -647,6 +647,9 @@ pub(super) fn scene_tree_shortcuts(
     {
         return;
     }
+    if keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) {
+        return;
+    }
     let modifier = if cfg!(target_os = "macos") {
         keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight])
     } else {

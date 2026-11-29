@@ -334,7 +334,7 @@ fn reopening_workspace_restores_saved_health_edit_tabs_and_dock() {
     let panels = world.resource::<Panels>();
     let console = panels
         .ids()
-        .find(|id| panels.get(*id) == PanelKind::Console)
+        .find(|id| panels.get(*id).is(PanelKind::Console))
         .unwrap();
     let mut dock = world.resource_mut::<DockLayout>();
     dock.remove_panel(console);

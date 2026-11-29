@@ -406,7 +406,7 @@ pub(crate) fn show_console(world: &mut World) {
     let panels = world.resource::<Panels>();
     let Some(panel) = panels
         .ids()
-        .find(|id| panels.get(*id) == PanelKind::Console)
+        .find(|id| panels.get(*id).is(PanelKind::Console))
     else {
         return;
     };

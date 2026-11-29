@@ -43,7 +43,8 @@ use bevy::{
 };
 
 use crate::{
-    editing::{SceneFilter, Selection},
+    editing::{SceneContent, SceneFilter, Selection},
+    extensions::{EditorAppExt, Extensions, FieldEditorContext},
     scene_edit::{
         CanceledScrub, ComponentAction, FieldPreview, ListAction, MapKey, SceneEdit, SceneField,
         clone_value, entry_defaults, entry_types, field_value, list_item_default,
@@ -65,6 +66,7 @@ const MAX_DEPTH: usize = 4;
 /// Longest read-only value text, in characters.
 const MAX_TEXT: usize = 80;
 
+mod audio_preview;
 mod import;
 mod instances;
 mod model_preview;
@@ -75,6 +77,38 @@ pub(super) use import::{
     AssetSelection, AssetTarget, activate_asset, create_scene_asset, finish_asset_change,
     finish_source_import, import_source, refresh_asset_preview, select_asset, sync_import_settings,
 };
+
+pub(super) fn register_extensions(app: &mut App) {
+    app.register_asset_preview::<WorldAsset, _>(|server, path| {
+        model_preview::model_node(model_preview::PreviewAsset::Scene(server.load(path)))
+    })
+    .register_asset_preview::<StandardMaterial, _>(|server, path| {
+        model_preview::model_node(model_preview::PreviewAsset::Material(server.load(path)))
+    })
+    .register_asset_preview::<bevy::audio::AudioSource, _>(|server, path| {
+        audio_preview::content(server.load(path))
+    })
+    .add_systems(
+        PostUpdate,
+        audio_preview::cleanup.after(bevy::ui::UiSystems::Layout),
+    )
+    .register_field_editor::<GlobalTransform, _>(|ctx, _| {
+        let rows = ["Translation", "Rotation", "Scale"]
+            .into_iter()
+            .enumerate()
+            .map(|(part, caption)| {
+                let axes = (0..3)
+                    .map(|axis| {
+                        let kind = FieldKind::GlobalPart { part, axis };
+                        FieldBinding::new(ctx.entity, ctx.component, String::new(), kind)
+                    })
+                    .collect();
+                vector_field(Some(caption.to_owned()), axes, false)
+            })
+            .collect::<Vec<_>>();
+        bsn! { Node { flex_direction: FlexDirection::Column } Children [ {rows} ] }
+    });
+}
 
 pub(super) fn inspector_content() -> impl Scene {
     bsn! {
@@ -251,6 +285,7 @@ pub(super) fn sync_inspector(
     components: &Components,
     registry: Res<AppTypeRegistry>,
     state: Res<InspectorState>,
+    extensions: Res<Extensions>,
     mut last: Local<Option<Shown>>,
 ) {
     let registry = registry.read();
@@ -272,6 +307,7 @@ pub(super) fn sync_inspector(
             if info.type_id().is_some_and(|id| {
                 [
                     TypeId::of::<bevy::gltf::GltfSceneEntityKey>(),
+                    TypeId::of::<SceneContent>(),
                     TypeId::of::<InstanceMember>(),
                     TypeId::of::<InstanceOverrides>(),
                     TypeId::of::<OverrideProblems>(),
@@ -338,6 +374,7 @@ pub(super) fn sync_inspector(
                     is_collapsed(info),
                     &registry,
                     selection.entities(),
+                    &extensions,
                 )
             })
             .collect(),
@@ -550,6 +587,7 @@ fn card(
     collapsed: bool,
     registry: &TypeRegistry,
     selection: &[Entity],
+    extensions: &Extensions,
 ) -> Box<dyn Scene> {
     let type_id = info.type_id();
     let reflected = type_id.and_then(|t| {
@@ -566,6 +604,22 @@ fn card(
         None => vec![Box::new(bsn! {
             @text("Not reflected", 11.0, Weight::Regular, ink::DIM)
         })],
+        Some((t, value))
+            if (selection.len() == 1 || t == TypeId::of::<GlobalTransform>())
+                && extensions.field(t).is_some() =>
+        {
+            let context = FieldEditorContext {
+                entity: entity.id(),
+                component: t,
+                editable: info.mutable()
+                    && member.is_none()
+                    && t != TypeId::of::<GlobalTransform>(),
+            };
+            vec![extensions.field(t).unwrap()(
+                context,
+                value.as_partial_reflect(),
+            )]
+        }
         Some((t, _)) if t == TypeId::of::<Name>() => {
             let mut binding = FieldBinding::new(entity.id(), t, String::new(), FieldKind::Name);
             binding.peers.extend(
@@ -575,22 +629,6 @@ fn card(
                     .filter(|&other| other != entity.id()),
             );
             vec![text_field(None, binding, editable)]
-        }
-        // Its matrix is unreadable as fields: show it decomposed, read-only.
-        Some((t, _)) if t == TypeId::of::<GlobalTransform>() => {
-            ["Translation", "Rotation", "Scale"]
-                .into_iter()
-                .enumerate()
-                .map(|(part, caption)| {
-                    let axes = (0..3)
-                        .map(|axis| {
-                            let kind = FieldKind::GlobalPart { part, axis };
-                            FieldBinding::new(entity.id(), t, String::new(), kind)
-                        })
-                        .collect();
-                    vector_field(Some(caption.to_owned()), axes, false)
-                })
-                .collect()
         }
         Some((t, value)) => {
             let cx = FieldCx {
@@ -1388,13 +1426,18 @@ fn with_mixed_values(content: Box<dyn Scene>, fields: Vec<FieldBinding>) -> Box<
     })
 }
 
+#[expect(
+    clippy::type_complexity,
+    reason = "disjoint inspector and scene access"
+)]
 pub(super) fn refresh_mixed_values(
-    mut indicators: Query<(&MixedValues, &mut Node, &mut Text)>,
-    scene: Query<EntityRef, crate::editing::SceneFilter>,
+    indicators: Query<(Entity, &MixedValues)>,
+    mut widgets: ParamSet<(Query<EntityRef, SceneFilter>, Query<(&mut Node, &mut Text)>)>,
     registry: Res<AppTypeRegistry>,
 ) {
     let registry = registry.read();
-    for (bindings, mut node, mut label) in &mut indicators {
+    for (indicator, bindings) in &indicators {
+        let scene = widgets.p0();
         let mut mixed = false;
         let mut unavailable = false;
         for binding in &bindings.0 {
@@ -1411,6 +1454,10 @@ pub(super) fn refresh_mixed_values(
             Display::Flex
         } else {
             Display::None
+        };
+        let mut indicators = widgets.p1();
+        let Ok((mut node, mut label)) = indicators.get_mut(indicator) else {
+            continue;
         };
         if node.display != display {
             node.display = display;
@@ -2033,7 +2080,10 @@ type FieldWidgets<'w, 's> = Query<
 >;
 
 /// Copies the world's values into the field widgets, except the one being edited.
-#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
+#[expect(
+    clippy::type_complexity,
+    reason = "disjoint inspector and scene access"
+)]
 pub(super) fn refresh_inspector_fields(
     mut commands: Commands,
     fields: FieldWidgets,

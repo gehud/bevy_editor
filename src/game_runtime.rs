@@ -70,7 +70,9 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
         }),
     );
     scene_file::register_scene_loader(app);
-    app.init_schedule(GameUpdate)
+    app.register_type::<crate::TransformClip>()
+        .add_systems(GameUpdate, crate::scene_animation::play_scene_clips)
+        .init_schedule(GameUpdate)
         .add_systems(RunGameUpdate, run_game_update)
         .world_mut()
         .resource_mut::<MainScheduleOrder>()

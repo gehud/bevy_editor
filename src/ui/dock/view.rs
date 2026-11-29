@@ -89,7 +89,11 @@ pub struct DockTabStrip(pub NodeId);
 pub struct DragsPanel(pub PanelId);
 
 /// Creates the stash and spawns every panel's contents into it.
-pub(super) fn setup_dock(mut commands: Commands, panels: Res<Panels>) {
+pub(super) fn setup_dock(
+    mut commands: Commands,
+    panels: Res<Panels>,
+    extensions: Res<crate::extensions::Extensions>,
+) {
     let stash = commands
         .spawn((
             Name::new("Dock Stash"),
@@ -114,7 +118,7 @@ pub(super) fn setup_dock(mut commands: Commands, panels: Res<Panels>) {
                 },
                 ChildOf(stash),
             ))
-            .queue_apply_scene(panels.get(id).content());
+            .queue_apply_scene(panels.get(id).content(&extensions));
     }
 }
 
@@ -376,7 +380,7 @@ fn tab_bar(
         .collect::<Vec<_>>();
     let grip = tabs
         .get(active)
-        .map(|panel| grip(panels.get(*panel) == PanelKind::Assets))
+        .map(|panel| grip(panels.get(*panel).is(PanelKind::Assets)))
         .into_iter()
         .collect::<Vec<_>>();
     let scroll = ScrollPosition(Vec2::new(scroll_offset, 0.0));

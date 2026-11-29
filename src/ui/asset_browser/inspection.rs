@@ -59,7 +59,7 @@ pub(in crate::ui) struct FileLabels {
     pub(in crate::ui) preview_scene: Option<AssetPath<'static>>,
     pub(in crate::ui) dimensions: Option<UVec2>,
     pub(in crate::ui) labels: Vec<(String, &'static str, TypeId)>,
-    pub(super) root_type_id: TypeId,
+    pub(in crate::ui) root_type_id: TypeId,
 }
 
 #[derive(Default, TypePath)]

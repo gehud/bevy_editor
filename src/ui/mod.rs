@@ -13,6 +13,7 @@
 //! └ status bar ─────────────────────────────────────────────────────────────┘
 //! ```
 
+mod animation;
 mod asset_browser;
 mod axis_gizmo;
 pub(crate) mod dock;
@@ -43,6 +44,7 @@ use bevy::{
     ui::{UiGlobalTransform, widget::ViewportNode},
 };
 
+use crate::extensions::EditorAppExt;
 use crate::{scene_edit::RootOrder, scene_file::handle_window_close, scene_instance::SceneAsset};
 use hierarchy::SceneTreeState;
 use style::colors;
@@ -111,17 +113,16 @@ pub struct EditorUiPlugin;
 impl Plugin for EditorUiPlugin {
     fn build(&self, app: &mut App) {
         transform_gizmo::install(app);
-        let panels = panels::Panels::default();
-        let layout = app
-            .world()
-            .resource::<crate::workspace::Workspace>()
-            .dock(&panels)
-            .unwrap_or_else(|| panels::default_layout(&panels));
+        app.register_viewport_tool("bevy.transform", |_| transform_gizmo::handles())
+            .register_editor_command("bevy.save-scene", Some(KeyCode::KeyS), |world| {
+                crate::scene_file::FileAction::Save.run(world);
+            });
+        inspector::register_extensions(app);
+        animation::register(app);
         app.add_plugins((FeathersPlugins, bevy_ui_svg::SvgPlugin, dock::DockPlugin))
             .add_plugins(asset_browser::AssetBrowserPlugin)
             .insert_resource(UiTheme(editor_theme()))
-            .insert_resource(panels)
-            .insert_resource(layout)
+            .add_systems(PreStartup, panels::restore_layout)
             .init_resource::<window_frame::WindowMaximized>()
             .init_resource::<hierarchy::SceneTreeState>()
             .init_resource::<inspector::InspectorState>()
@@ -147,6 +148,7 @@ impl Plugin for EditorUiPlugin {
                 Update,
                 (
                     style::update_hover_backgrounds,
+                    crate::extensions::shortcuts.run_if(not(project_menu::settings_open)),
                     project_menu::init_settings_fields,
                     project_menu::refresh_console,
                     title_bar::update_scene_tabs,

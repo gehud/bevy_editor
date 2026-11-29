@@ -391,7 +391,8 @@ fn camera_under_cursor(
 }
 
 /// Maps a window-space pointer into the image target of a viewport camera.
-pub(crate) fn viewport_ray(
+/// Convert a logical editor-window pointer position into a ray through a viewport.
+pub fn viewport_ray(
     pointer: Vec2,
     viewport: &ViewportNode,
     node: &ComputedNode,
@@ -581,7 +582,8 @@ fn frame_selection(
         With<EditorCamera>,
     >,
 ) {
-    if !crate::workspace::pressed(&keys, &workspace.shortcuts.frame)
+    if keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
+        || !crate::workspace::pressed(&keys, &workspace.shortcuts.frame)
         || selection.entities().is_empty()
         || navigation.active.is_some()
         || focus

@@ -154,7 +154,13 @@ fn file_menu() -> impl Scene {
 
 fn file_action(event: On<Activate>, actions: Query<&FileAction>, mut commands: Commands) {
     if let Ok(&action) = actions.get(event.entity) {
-        commands.queue(move |world: &mut World| action.run(world));
+        commands.queue(move |world: &mut World| {
+            if matches!(action, FileAction::Save) {
+                crate::extensions::run_editor_command(world, "bevy.save-scene");
+            } else {
+                action.run(world);
+            }
+        });
     }
 }
 

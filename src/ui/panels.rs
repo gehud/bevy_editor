@@ -1,5 +1,6 @@
 //! The editor's panels and the default dock arrangement.
 
+use crate::extensions::{Extensions, PanelRegistration};
 use bevy::prelude::*;
 
 use super::{
@@ -56,10 +57,13 @@ impl PanelKind {
     }
 
     /// The panel's contents. Spawned once and kept alive while the layout changes.
-    pub fn content(self) -> Box<dyn Scene> {
+    fn content(self, extensions: &Extensions) -> Box<dyn Scene> {
         match self {
             PanelKind::SceneTree => Box::new(hierarchy::scene_tree_content()),
-            PanelKind::Viewport(index) => Box::new(viewport::viewport_content(index)),
+            PanelKind::Viewport(index) => Box::new(viewport::viewport_content(
+                index,
+                extensions.overlays(index),
+            )),
             PanelKind::Assets => Box::new(asset_browser::asset_browser_content()),
             PanelKind::Inspector => Box::new(inspector::inspector_content()),
             PanelKind::Console => Box::new(super::project_menu::console_content()),
@@ -73,17 +77,57 @@ impl PanelKind {
     }
 }
 
+#[derive(Clone)]
+pub(crate) enum Panel {
+    Builtin(PanelKind),
+    Extension(PanelRegistration),
+}
+
+impl Panel {
+    pub(crate) fn is(&self, kind: PanelKind) -> bool {
+        matches!(self, Self::Builtin(panel) if *panel == kind)
+    }
+
+    pub(crate) fn key(&self) -> PanelKey {
+        match self {
+            Self::Builtin(kind) => kind.key(),
+            Self::Extension(panel) => PanelKey {
+                kind: panel.id.into(),
+                instance: 0,
+            },
+        }
+    }
+
+    pub(crate) fn title(&self) -> String {
+        match self {
+            Self::Builtin(kind) => kind.title(),
+            Self::Extension(panel) => panel.title.into(),
+        }
+    }
+
+    pub(crate) fn content(&self, extensions: &Extensions) -> Box<dyn Scene> {
+        match self {
+            Self::Builtin(kind) => kind.content(extensions),
+            Self::Extension(panel) => (panel.scene)(),
+        }
+    }
+}
+
 /// All panels; a [`PanelId`] indexes into this list.
 #[derive(Resource)]
-pub struct Panels(pub Vec<PanelKind>);
+pub struct Panels(pub(crate) Vec<Panel>);
 
 impl Panels {
-    pub fn get(&self, id: PanelId) -> PanelKind {
-        self.0[id.0 as usize]
+    pub(crate) fn get(&self, id: PanelId) -> &Panel {
+        &self.0[id.0 as usize]
     }
 
     pub fn ids(&self) -> impl Iterator<Item = PanelId> + '_ {
         (0..self.0.len() as u32).map(PanelId)
+    }
+
+    pub(crate) fn has_kind(&self, kind: &str) -> bool {
+        self.0.iter().any(|panel| panel.key().kind == kind)
     }
 
     pub(crate) fn resolve(&self, key: &PanelKey) -> Option<PanelId> {
@@ -91,24 +135,47 @@ impl Panels {
     }
 
     fn id_of(&self, kind: PanelKind) -> PanelId {
-        PanelId(self.0.iter().position(|k| *k == kind).unwrap() as u32)
+        self.ids().find(|&id| self.get(id).is(kind)).unwrap()
     }
 }
 
 impl Default for Panels {
     fn default() -> Self {
-        Self(vec![
-            PanelKind::SceneTree,
-            PanelKind::Viewport(0),
-            PanelKind::Viewport(1),
-            PanelKind::Viewport(2),
-            PanelKind::Console,
-            PanelKind::Assets,
-            PanelKind::Inspector,
-            PanelKind::Resources,
-            PanelKind::Systems,
-        ])
+        Self(
+            [
+                PanelKind::SceneTree,
+                PanelKind::Viewport(0),
+                PanelKind::Viewport(1),
+                PanelKind::Viewport(2),
+                PanelKind::Console,
+                PanelKind::Assets,
+                PanelKind::Inspector,
+                PanelKind::Resources,
+                PanelKind::Systems,
+            ]
+            .into_iter()
+            .map(Panel::Builtin)
+            .collect(),
+        )
     }
+}
+
+pub(super) fn restore_layout(world: &mut World) {
+    let mut panels = Panels::default();
+    panels.0.extend(
+        world
+            .resource::<Extensions>()
+            .panels
+            .iter()
+            .cloned()
+            .map(Panel::Extension),
+    );
+    let layout = world
+        .resource::<crate::workspace::Workspace>()
+        .dock(&panels)
+        .unwrap_or_else(|| default_layout(&panels));
+    world.insert_resource(panels);
+    world.insert_resource(layout);
 }
 
 /// The arrangement from the design. Sizes are the design's pixel sizes, used as weights.
