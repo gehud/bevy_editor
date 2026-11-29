@@ -19,7 +19,7 @@ use bevy::{
 
 pub(super) use self::catalog::Catalog;
 use self::catalog::{Entry, EntryKind, Folder, refresh_catalog};
-pub(super) use self::inspection::Inspections;
+pub(super) use self::inspection::{Inspections, reload_asset_inspection};
 pub(crate) use self::inspection::register_asset_inspection_source;
 use self::inspection::{AssetDetails, DetailsLoader};
 use super::{

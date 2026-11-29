@@ -132,13 +132,22 @@ impl Inspections<'_, '_> {
     pub(super) fn get(&mut self, path: &AssetPath<'static>) -> Option<&FileLabels> {
         // Inspect files when the browser lists them, and keep the result across view changes.
         let source = path.source().as_str()?;
-        let handle = self.handles.entry(path.clone()).or_insert_with(|| {
-            let request = AssetPath::from_path_buf(PathBuf::from(source).join(path.path()))
-                .with_source(INSPECTION_SOURCE);
-            self.server.load(request)
-        });
+        let handle = self
+            .handles
+            .entry(path.clone())
+            .or_insert_with(|| self.server.load(inspection_request(source, path.path())));
         self.assets.get(handle)?.0.as_ref()
     }
+}
+
+pub(in crate::ui) fn reload_asset_inspection(server: &AssetServer, path: &AssetPath) {
+    if let Some(source) = path.source().as_str() {
+        server.reload(inspection_request(source, path.path()));
+    }
+}
+
+fn inspection_request(source: &str, path: &Path) -> AssetPath<'static> {
+    AssetPath::from_path_buf(PathBuf::from(source).join(path)).with_source(INSPECTION_SOURCE)
 }
 
 fn short_type(name: &str) -> &str {

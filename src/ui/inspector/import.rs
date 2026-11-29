@@ -28,6 +28,7 @@ use crate::{
     editing::Selection,
     project::{PROJECT_ASSET_SOURCE, ProjectRoot},
     ui::{
+        asset_browser::reload_asset_inspection,
         icons,
         style::{ink, label},
         widgets::wide_button,
@@ -384,7 +385,8 @@ fn apply_settings(
     }
     status.0 = match draft.data.save() {
         Ok(()) => {
-            server.reload(path.clone().without_label());
+            server.reload(path.without_label());
+            reload_asset_inspection(&server, path);
             "Import settings saved.".into()
         }
         Err(err) => format!("Could not save import settings: {err}"),
