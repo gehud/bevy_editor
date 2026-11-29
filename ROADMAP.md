@@ -64,7 +64,9 @@ original scene file was preserved.
 - [x] Explain why computed, immutable and unsupported fields are read-only.
 - [x] Append an item to a reflected list when its type has a registered default, and remove
   individual items. Both actions record undo history.
-- [ ] Add map and set editing and type-compatible handle pickers backed by the asset catalog.
+- [x] Remove reflected map entries and set members by key, with undo and redo.
+- [ ] Add map and set insertion, edit existing map values, and add type-compatible handle
+  pickers backed by the asset catalog.
 - [ ] Add duplicate and copy/paste for subtrees with internal reference remapping. Support
   editing shared components across a selection, including mixed values. Use the same edit
   operations for an inspector field, a shortcut and a viewport handle.

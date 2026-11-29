@@ -45,7 +45,7 @@ use crate::{
     editing::{SceneFilter, Selection},
     scene_edit::{
         CanceledScrub, ComponentAction, FieldPreview, ListAction, SceneEdit, SceneField,
-        list_item_default, variant_available,
+        clone_value, list_item_default, variant_available,
     },
     ui::icons,
 };
@@ -983,6 +983,21 @@ fn field(
             }
             return field_group(caption, fields);
         }
+        ReflectRef::Map(_) | ReflectRef::Set(_) if cx.editable => {
+            let binding = bind(path, FieldKind::ReadOnly);
+            let count = read_only_field(None, binding.clone());
+            return field_group(
+                caption,
+                vec![
+                    count,
+                    Box::new(bsn! {
+                        @wide_button(icons::MINUS, "Remove Entry")
+                        EntryPicker(binding)
+                        on(open_entry_choices)
+                    }),
+                ],
+            );
+        }
         ReflectRef::Array(array) if depth < MAX_DEPTH => {
             let mut fields = vec![read_only_field(
                 None,
@@ -1337,6 +1352,92 @@ fn open_enum_choices(
         "No variants available",
         &mut commands,
     );
+}
+
+#[derive(Component, Clone, Default)]
+struct EntryPicker(FieldBinding);
+
+#[derive(Component, Clone)]
+struct EntryChoice {
+    binding: FieldBinding,
+    key: std::sync::Arc<dyn Reflect>,
+}
+
+fn open_entry_choices(
+    event: On<Activate>,
+    buttons: Query<(&EntryPicker, &ComputedNode, &UiGlobalTransform)>,
+    root: PopupRoot,
+    menus: Query<Entity, With<PopupMenu>>,
+    entities: Query<EntityRef, SceneFilter>,
+    registry: Res<AppTypeRegistry>,
+    mut commands: Commands,
+) {
+    let Ok((EntryPicker(binding), node, transform)) = buttons.get(event.entity) else {
+        return;
+    };
+    let registry = registry.read();
+    let Some(value) = entities.get(binding.entity).ok().and_then(|entity| {
+        let component = registry.get_type_data::<ReflectComponent>(binding.component)?;
+        at_path(
+            component.reflect(entity)?.as_partial_reflect(),
+            &binding.path,
+        )
+    }) else {
+        return;
+    };
+    let mut choices: Vec<_> = if value.reflect_partial_eq(value) != Some(true) {
+        Vec::new()
+    } else {
+        let keys: Box<dyn Iterator<Item = &dyn PartialReflect>> = match value.reflect_ref() {
+            ReflectRef::Map(map) => Box::new(map.iter().map(|(key, _)| key)),
+            ReflectRef::Set(set) => set.iter(),
+            _ => return,
+        };
+        keys.filter_map(|key| Some((format!("{key:?}"), clone_value(key, &registry)?)))
+            .collect()
+    };
+    choices.sort_by(|a, b| a.0.cmp(&b.0));
+    let items = choices
+        .into_iter()
+        .map(|(title, key)| {
+            let choice = EntryChoice {
+                binding: binding.clone(),
+                key: key.into(),
+            };
+            Box::new(bsn! {
+                @FeathersMenuItem { @caption: bsn! { @menu_caption(title) Pickable::IGNORE } }
+                Node { flex_shrink: 0.0 }
+                choice
+                on(remove_entry_choice)
+                on(scroll_to_focused_item)
+            }) as Box<dyn Scene>
+        })
+        .collect();
+    show_component_menu(
+        node,
+        transform,
+        *root,
+        &menus,
+        items,
+        "No removable entries",
+        &mut commands,
+    );
+}
+
+fn remove_entry_choice(event: On<Activate>, choices: Query<&EntryChoice>, mut commands: Commands) {
+    let Ok(choice) = choices.get(event.entity) else {
+        return;
+    };
+    let field = SceneField {
+        entity: choice.binding.entity,
+        component: choice.binding.component,
+        path: choice.binding.path.clone(),
+    };
+    let source = event.entity;
+    let key = choice.key.clone();
+    commands.queue(move |world: &mut World| {
+        field.remove_entry(world, source, key.as_partial_reflect())
+    });
 }
 
 fn select_enum_choice(event: On<Activate>, choices: Query<&EnumChoice>, mut commands: Commands) {

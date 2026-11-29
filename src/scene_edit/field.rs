@@ -3,7 +3,7 @@ use std::any::TypeId;
 use bevy::{
     prelude::*,
     reflect::{
-        ReflectFromReflect, ReflectPath, TypeRegistry,
+        ReflectFromReflect, ReflectMut, ReflectPath, ReflectRef, TypeRegistry,
         enums::{DynamicEnum, DynamicVariant, VariantInfo},
         list::List,
         std_traits::ReflectDefault,
@@ -61,8 +61,11 @@ impl SceneField {
         let Some(target) = target else {
             return false;
         };
-        if new.reflect_ref().as_list().is_ok() {
-            // List application merges elements and cannot remove a trailing item.
+        if matches!(
+            new.reflect_ref(),
+            ReflectRef::List(_) | ReflectRef::Map(_) | ReflectRef::Set(_)
+        ) {
+            // Applying reflected collections merges entries. Replace the whole value to replay removals.
             let Some(replacement) = clone_value(new.as_partial_reflect(), &registry) else {
                 return false;
             };
@@ -71,6 +74,24 @@ impl SceneField {
                 .is_some_and(|target| target.set(replacement).is_ok());
         }
         target.try_apply(new.as_partial_reflect()).is_ok()
+    }
+
+    pub fn remove_entry(self, world: &mut World, source: Entity, key: &dyn PartialReflect) {
+        let Some(current) = self.read(world) else {
+            return;
+        };
+        if !same(&*current, &*current) {
+            return;
+        }
+        self.edit(world, source, true, |target| match target.reflect_mut() {
+            ReflectMut::Map(map) => {
+                map.remove(key);
+            }
+            ReflectMut::Set(set) => {
+                set.remove(key);
+            }
+            _ => {}
+        });
     }
 
     pub fn select_variant(self, world: &mut World, source: Entity, index: usize) {
@@ -162,7 +183,10 @@ impl SceneField {
     }
 }
 
-fn clone_value(value: &dyn PartialReflect, registry: &TypeRegistry) -> Option<Box<dyn Reflect>> {
+pub(crate) fn clone_value(
+    value: &dyn PartialReflect,
+    registry: &TypeRegistry,
+) -> Option<Box<dyn Reflect>> {
     value.reflect_clone().ok().or_else(|| {
         let id = value.get_represented_type_info()?.type_id();
         registry
@@ -452,6 +476,56 @@ mod tests {
         );
         assert_eq!(world.get::<Collection>(entity).unwrap().list, [1, 2]);
         assert_eq!(world.get::<Collection>(entity).unwrap().array, [3, 4]);
+    }
+
+    #[test]
+    fn map_and_set_removals_replay_in_both_directions() {
+        use bevy::platform::collections::{HashMap, HashSet};
+
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct Keyed {
+            map: HashMap<String, i32>,
+            set: HashSet<String>,
+        }
+
+        let mut app = App::new();
+        app.register_type::<Keyed>()
+            .init_resource::<SceneDocuments>();
+        let world = app.world_mut();
+        let key = String::from("first");
+        let entity = world
+            .spawn((
+                Transform::IDENTITY,
+                Keyed {
+                    map: HashMap::from_iter([(key.clone(), 17), (String::from("second"), 33)]),
+                    set: HashSet::from_iter([key.clone()]),
+                },
+            ))
+            .id();
+        let source = world.spawn_empty().id();
+        for path in [".map", ".set"] {
+            SceneField {
+                entity,
+                component: TypeId::of::<Keyed>(),
+                path: path.into(),
+            }
+            .remove_entry(world, source, &key);
+        }
+        let keyed = world.get::<Keyed>(entity).unwrap();
+        assert_eq!(keyed.map.len(), 1);
+        assert_eq!(keyed.map["second"], 33);
+        assert!(keyed.set.is_empty());
+        step_history(world, false);
+        step_history(world, false);
+        let keyed = world.get::<Keyed>(entity).unwrap();
+        assert_eq!(keyed.map[&key], 17);
+        assert!(keyed.set.contains(&key));
+        step_history(world, true);
+        step_history(world, true);
+        let keyed = world.get::<Keyed>(entity).unwrap();
+        assert!(!keyed.map.contains_key(&key));
+        assert!(keyed.set.is_empty());
     }
 
     #[test]
