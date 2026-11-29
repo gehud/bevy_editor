@@ -1,0 +1,291 @@
+use std::any::TypeId;
+
+use bevy::{
+    camera::{primitives::Aabb, visibility::VisibilityClass},
+    ecs::component::{ComponentId, Components},
+    prelude::*,
+    reflect::{ReflectFromReflect, TypeRegistration, std_traits::ReflectDefault},
+    world_serialization::WorldInstance,
+};
+
+use crate::editing::EditorOnly;
+
+use super::{HistoryEntry, cancel_previews, is_active, record};
+
+#[derive(Clone, Copy)]
+pub(crate) enum ComponentAction {
+    Add,
+    Remove,
+    Reset,
+}
+
+impl ComponentAction {
+    pub fn available(
+        self,
+        entity: EntityRef,
+        components: &Components,
+        registration: &TypeRegistration,
+    ) -> bool {
+        let type_id = registration.type_id();
+        if editor_managed(type_id) {
+            return false;
+        }
+        let Some(component) = registration.data::<ReflectComponent>() else {
+            return false;
+        };
+        let present = component.contains(entity);
+        let default = registration.data::<ReflectDefault>().is_some();
+        match self {
+            Self::Add => {
+                default
+                    && !present
+                    && components
+                        .get_id(type_id)
+                        .is_none_or(|id| valid_requirements(components, id))
+            }
+            Self::Remove => {
+                present
+                    && type_id != TypeId::of::<Transform>()
+                    && components
+                        .get_id(type_id)
+                        .is_some_and(|id| removable(entity, components, &[id]))
+                    && clone_component(registration, component, entity).is_some()
+            }
+            Self::Reset => {
+                default && present && clone_component(registration, component, entity).is_some()
+            }
+        }
+    }
+
+    pub fn commit(self, world: &mut World, entity: Entity, type_id: TypeId) -> bool {
+        if !is_active(world, entity) {
+            return false;
+        }
+        cancel_previews(world);
+        let registry = world.resource::<AppTypeRegistry>().clone();
+        let registry = registry.read();
+        let Some(registration) = registry.get(type_id) else {
+            return false;
+        };
+        let target = world.entity(entity);
+        if !self.available(target, world.components(), registration) {
+            return false;
+        }
+        let component = registration.data::<ReflectComponent>().unwrap();
+        let before = clone_component(registration, component, target);
+        let after = match self {
+            Self::Remove => None,
+            Self::Add | Self::Reset => {
+                Some(registration.data::<ReflectDefault>().unwrap().default())
+            }
+        };
+        if let (Some(before), Some(after)) = (&before, &after)
+            && before.reflect_partial_eq(after.as_partial_reflect()) == Some(true)
+        {
+            return false;
+        }
+        let id = component.register_component(world);
+        if matches!(self, Self::Add) && !valid_requirements(world.components(), id) {
+            return false;
+        }
+        let mut added = vec![id];
+        if matches!(self, Self::Add) {
+            let target = world.entity(entity);
+            let info = world.components().get_info(id).unwrap();
+            added.extend(
+                info.required_components()
+                    .iter_ids()
+                    .filter(|&id| !target.contains_id(id)),
+            );
+        }
+        let edit = ComponentChange {
+            entity,
+            type_id,
+            before,
+            after,
+            added,
+        };
+        drop(registry);
+        if !edit.apply(world, true) {
+            return false;
+        }
+        record(world, HistoryEntry::Component(edit));
+        true
+    }
+}
+
+pub(super) struct ComponentChange {
+    entity: Entity,
+    type_id: TypeId,
+    before: Option<Box<dyn Reflect>>,
+    after: Option<Box<dyn Reflect>>,
+    /// The edited component and, for Add, requirements inserted alongside it.
+    added: Vec<ComponentId>,
+}
+
+impl ComponentChange {
+    pub fn apply(&self, world: &mut World, forward: bool) -> bool {
+        if !is_active(world, self.entity) {
+            return false;
+        }
+        let registry = world.resource::<AppTypeRegistry>().clone();
+        let registry = registry.read();
+        let Some(component) = registry.get_type_data::<ReflectComponent>(self.type_id) else {
+            return false;
+        };
+        let (expected, next) = if forward {
+            (&self.before, &self.after)
+        } else {
+            (&self.after, &self.before)
+        };
+        let target = world.entity(self.entity);
+        match (expected, component.reflect(target)) {
+            (None, None) => {}
+            (Some(expected), Some(current))
+                if current.reflect_partial_eq(expected.as_partial_reflect()) != Some(false) => {}
+            _ => return false,
+        }
+        if let Some(value) = next {
+            // Replaying an insertion must preserve any requirements the entity already had.
+            if expected.is_none() {
+                let info = world.components().get_info(self.added[0]).unwrap();
+                if info
+                    .required_components()
+                    .iter_ids()
+                    .any(|id| target.contains_id(id) == self.added.contains(&id))
+                {
+                    return false;
+                }
+            }
+            component.insert(
+                &mut world.entity_mut(self.entity),
+                value.as_partial_reflect(),
+                &registry,
+            );
+        } else {
+            if !removable(target, world.components(), &self.added) {
+                return false;
+            }
+            world.entity_mut(self.entity).remove_by_ids(&self.added);
+        }
+        true
+    }
+}
+
+fn clone_component(
+    registration: &TypeRegistration,
+    component: &ReflectComponent,
+    entity: EntityRef,
+) -> Option<Box<dyn Reflect>> {
+    let value = component.reflect(entity)?;
+    value.reflect_clone().ok().or_else(|| {
+        registration
+            .data::<ReflectFromReflect>()?
+            .from_reflect(value.as_partial_reflect())
+    })
+}
+
+fn removable(entity: EntityRef, components: &Components, removing: &[ComponentId]) -> bool {
+    entity.archetype().components().iter().all(|id| {
+        removing.contains(id)
+            || components.get_info(*id).is_some_and(|info| {
+                info.required_components()
+                    .iter_ids()
+                    .all(|required| !removing.contains(&required))
+            })
+    })
+}
+
+fn valid_requirements(components: &Components, id: ComponentId) -> bool {
+    let excluded = [
+        TypeId::of::<Node>(),
+        TypeId::of::<EditorOnly>(),
+        TypeId::of::<bevy::ecs::entity_disabling::Disabled>(),
+    ];
+    components.get_info(id).is_none_or(|info| {
+        info.required_components().iter_ids().all(|id| {
+            components
+                .get_info(id)
+                .and_then(|info| info.type_id())
+                .is_none_or(|type_id| !excluded.contains(&type_id))
+        })
+    })
+}
+
+fn editor_managed(type_id: TypeId) -> bool {
+    [
+        TypeId::of::<Aabb>(),
+        TypeId::of::<ChildOf>(),
+        TypeId::of::<Children>(),
+        TypeId::of::<DynamicWorldRoot>(),
+        TypeId::of::<EditorOnly>(),
+        TypeId::of::<GlobalTransform>(),
+        TypeId::of::<InheritedVisibility>(),
+        TypeId::of::<Node>(),
+        TypeId::of::<ViewVisibility>(),
+        TypeId::of::<VisibilityClass>(),
+        TypeId::of::<WorldAssetRoot>(),
+        TypeId::of::<WorldInstance>(),
+        TypeId::of::<bevy::ecs::entity_disabling::Disabled>(),
+    ]
+    .contains(&type_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene_edit::{SceneDocuments, step_history};
+
+    #[derive(Component, Default)]
+    struct Requirement;
+
+    #[derive(Component, Reflect, Default, PartialEq)]
+    #[reflect(Component, Default, PartialEq)]
+    #[require(Requirement)]
+    struct TestComponent {
+        value: i32,
+    }
+
+    #[test]
+    fn add_reset_and_remove_replay_with_requirements() {
+        let mut app = App::new();
+        app.register_type::<TestComponent>()
+            .init_resource::<SceneDocuments>();
+        let world = app.world_mut();
+        let entity = world.spawn(Transform::IDENTITY).id();
+        let id = TypeId::of::<TestComponent>();
+        assert!(ComponentAction::Add.commit(world, entity, id));
+        assert!(world.get::<Requirement>(entity).is_some());
+        step_history(world, false);
+        assert!(world.get::<TestComponent>(entity).is_none());
+        assert!(world.get::<Requirement>(entity).is_none());
+        step_history(world, true);
+        assert!(world.get::<TestComponent>(entity).is_some());
+        assert!(world.get::<Requirement>(entity).is_some());
+
+        world.get_mut::<TestComponent>(entity).unwrap().value = 25;
+        assert!(ComponentAction::Reset.commit(world, entity, id));
+        assert_eq!(world.get::<TestComponent>(entity).unwrap().value, 0);
+        step_history(world, false);
+        assert_eq!(world.get::<TestComponent>(entity).unwrap().value, 25);
+
+        assert!(ComponentAction::Remove.commit(world, entity, id));
+        assert!(world.get::<TestComponent>(entity).is_none());
+        assert!(world.get::<Requirement>(entity).is_some());
+        step_history(world, false);
+        assert_eq!(world.get::<TestComponent>(entity).unwrap().value, 25);
+    }
+
+    #[test]
+    fn undo_add_keeps_an_existing_required_component() {
+        let mut app = App::new();
+        app.register_type::<TestComponent>()
+            .init_resource::<SceneDocuments>();
+        let world = app.world_mut();
+        let entity = world.spawn((Transform::IDENTITY, Requirement)).id();
+        assert!(ComponentAction::Add.commit(world, entity, TypeId::of::<TestComponent>()));
+        step_history(world, false);
+        assert!(world.get::<TestComponent>(entity).is_none());
+        assert!(world.get::<Requirement>(entity).is_some());
+    }
+}

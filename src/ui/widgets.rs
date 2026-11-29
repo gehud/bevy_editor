@@ -2,11 +2,19 @@
 
 use bevy::{
     feathers::{
-        controls::{FeathersTextInput, FeathersTextInputContainer, text_input_placeholder},
+        controls::{
+            FeathersMenuPopup, FeathersTextInput, FeathersTextInputContainer,
+            text_input_placeholder,
+        },
         theme::InheritableThemeTextColor,
     },
+    input_focus::{FocusGained, tab_navigation::NavAction},
     prelude::*,
-    ui_widgets::Button,
+    ui::UiGlobalTransform,
+    ui_widgets::{
+        Button, MenuAction, MenuEvent, MenuFocusState, ScrollArea, ScrollIntoView,
+        popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
+    },
 };
 
 use crate::ui::icons;
@@ -94,4 +102,80 @@ pub fn vertical_divider() -> impl Scene {
         Node { width: px(1), align_self: AlignSelf::Stretch, flex_shrink: 0.0 }
         BackgroundColor(colors::DIVIDER)
     }
+}
+
+#[derive(Component)]
+pub(super) struct PopupMenu;
+
+pub(super) fn show_popup_menu(
+    name: &'static str,
+    anchor: Rect,
+    (root, node, transform): (Entity, &ComputedNode, &UiGlobalTransform),
+    menus: &Query<Entity, With<PopupMenu>>,
+    items: Vec<Box<dyn Scene>>,
+    commands: &mut Commands,
+) {
+    for menu in menus {
+        commands.entity(menu).try_despawn();
+    }
+
+    // Keep the popup outside the clipped panel or tab strip.
+    let origin = (transform.translation - node.size() * 0.5) * node.inverse_scale_factor;
+    let position = anchor.min - origin;
+    let placements = [
+        (PopoverSide::Bottom, PopoverAlign::Start),
+        (PopoverSide::Bottom, PopoverAlign::End),
+        (PopoverSide::Top, PopoverAlign::Start),
+        (PopoverSide::Top, PopoverAlign::End),
+    ]
+    .map(|(side, align)| PopoverPlacement {
+        side,
+        align,
+        gap: 2.0,
+    })
+    .to_vec();
+    commands
+        .spawn((
+            Name::new(name),
+            PopupMenu,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(position.x),
+                top: px(position.y),
+                width: px(anchor.width()),
+                height: px(anchor.height()),
+                ..default()
+            },
+            ChildOf(root),
+            Pickable::IGNORE,
+        ))
+        .observe(dismiss)
+        .apply_scene(bsn! {
+            Children [
+                @FeathersMenuPopup
+                Node {
+                    min_width: px(100),
+                    max_height: Val::Vh(42.0),
+                    overflow: Overflow::scroll_y(),
+                }
+                Popover { positions: placements }
+                ScrollArea
+                Visibility::Visible
+                MenuFocusState::Opening(NavAction::First)
+                Children [ {items} ]
+            ]
+        });
+}
+
+fn dismiss(mut event: On<MenuEvent>, mut commands: Commands) {
+    if matches!(event.action, MenuAction::CloseAll) {
+        event.propagate(false);
+        commands.entity(event.source).try_despawn();
+    }
+}
+
+pub(super) fn scroll_to_focused_item(event: On<FocusGained>, mut commands: Commands) {
+    commands.trigger(ScrollIntoView {
+        entity: event.entity,
+    });
 }

@@ -74,11 +74,21 @@ pub struct Spinner {
 }
 
 #[derive(Component, Reflect, Clone)]
-#[reflect(Component)]
+#[reflect(Component, Default)]
 pub struct Health {
     pub current: u32,
     pub max: u32,
     pub regenerating: bool,
+}
+
+impl Default for Health {
+    fn default() -> Self {
+        Self {
+            current: 100,
+            max: 100,
+            regenerating: false,
+        }
+    }
 }
 
 #[derive(Reflect, Clone, Copy, Default, PartialEq, Eq, Debug)]

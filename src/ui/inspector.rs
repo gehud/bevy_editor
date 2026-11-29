@@ -21,9 +21,10 @@ use bevy::{
     },
     feathers::{
         controls::{
-            FeathersCheckbox, FeathersNumberInput, FeathersTextInput, FeathersTextInputContainer,
-            NumberInputValue,
+            FeathersCheckbox, FeathersMenuItem, FeathersNumberInput, FeathersTextInput,
+            FeathersTextInputContainer, NumberInputValue,
         },
+        display::caption as menu_caption,
         palette,
         theme::ThemeToken,
         tokens as feathers_tokens,
@@ -35,20 +36,21 @@ use bevy::{
     prelude::*,
     reflect::{ReflectPath, ReflectRef, TypeRegistry},
     text::EditableText,
-    ui::{Checked, InteractionDisabled},
-    ui_widgets::{Button, ScrollArea, ValueChange},
+    ui::{Checked, InteractionDisabled, UiGlobalTransform},
+    ui_widgets::{Activate, Button, ScrollArea, ValueChange},
     window::WindowFocused,
 };
 
 use crate::{
-    editing::Selection,
-    scene_edit::{CanceledScrub, FieldPreview, SceneEdit, SceneField},
+    editing::{SceneFilter, Selection},
+    scene_edit::{CanceledScrub, ComponentAction, FieldPreview, SceneEdit, SceneField},
     ui::icons,
 };
 
 use super::{
+    dock::DockRoot,
     style::{Weight, colors, icon_sq, ink, text},
-    widgets::{filter_bar, wide_button},
+    widgets::{PopupMenu, filter_bar, scroll_to_focused_item, show_popup_menu, wide_button},
 };
 
 /// Nesting depth below which structs are no longer expanded.
@@ -73,6 +75,8 @@ pub fn components_content() -> impl Scene {
                 InspectorFilter
                 --
                 @wide_button(icons::PACKAGE_PLUS, "Add Component")
+                AddComponentButton
+                on(open_add_component)
             ]
             --
             Node {
@@ -219,6 +223,174 @@ fn note(message: &'static str) -> impl Scene {
     }
 }
 
+#[derive(Component, Default, Clone)]
+struct AddComponentButton;
+
+#[derive(Component, Clone, Copy)]
+struct ComponentMenuItem {
+    entity: Entity,
+    type_id: TypeId,
+    action: ComponentAction,
+}
+
+#[derive(Component, Clone, Copy)]
+struct CardActions {
+    entity: Entity,
+    type_id: TypeId,
+}
+
+fn component_menu_item(action: ComponentMenuItem, title: String) -> Box<dyn Scene> {
+    Box::new(bsn! {
+        @FeathersMenuItem { @caption: bsn! { @menu_caption(title) Pickable::IGNORE } }
+        Node { flex_shrink: 0.0 }
+        action
+        on(apply_component_action)
+        on(scroll_to_focused_item)
+    })
+}
+
+fn apply_component_action(
+    event: On<Activate>,
+    menu: Query<&ComponentMenuItem>,
+    mut commands: Commands,
+) {
+    if let Ok(&item) = menu.get(event.entity) {
+        commands.queue(move |world: &mut World| {
+            item.action.commit(world, item.entity, item.type_id);
+        });
+    }
+}
+
+type PopupRoot<'w, 's> =
+    Single<'w, 's, (Entity, &'static ComputedNode, &'static UiGlobalTransform), With<DockRoot>>;
+
+#[expect(clippy::too_many_arguments, reason = "a Bevy observer")]
+fn open_add_component(
+    event: On<Activate>,
+    buttons: Query<(&ComputedNode, &UiGlobalTransform), With<AddComponentButton>>,
+    root: PopupRoot,
+    menus: Query<Entity, With<PopupMenu>>,
+    selection: Res<Selection>,
+    entities: Query<EntityRef, SceneFilter>,
+    components: &Components,
+    registry: Res<AppTypeRegistry>,
+    mut commands: Commands,
+) {
+    let Ok((node, transform)) = buttons.get(event.entity) else {
+        return;
+    };
+    let mut items = Vec::new();
+    let selected = selection.primary().and_then(|id| entities.get(id).ok());
+    if let Some(entity) = selected {
+        let registry = registry.read();
+        let mut choices: Vec<_> = registry
+            .iter()
+            .filter(|registration| {
+                registration.data::<ReflectResource>().is_none()
+                    && !registration
+                        .type_info()
+                        .type_path()
+                        .starts_with("bevy_editor::ui::")
+                    && ComponentAction::Add.available(entity, components, registration)
+            })
+            .map(|registration| {
+                let path = registration.type_info().type_path_table();
+                (path.short_path(), path.path(), registration.type_id())
+            })
+            .collect();
+        choices.sort_unstable();
+        for (index, &(short, full, type_id)) in choices.iter().enumerate() {
+            let duplicate = index.checked_sub(1).is_some_and(|i| choices[i].0 == short)
+                || choices
+                    .get(index + 1)
+                    .is_some_and(|choice| choice.0 == short);
+            let action = ComponentMenuItem {
+                entity: entity.id(),
+                type_id,
+                action: ComponentAction::Add,
+            };
+            items.push(component_menu_item(
+                action,
+                if duplicate { full } else { short }.to_owned(),
+            ));
+        }
+    }
+    let empty = if selected.is_some() {
+        "No components to add"
+    } else {
+        "Select an entity"
+    };
+    show_component_menu(node, transform, *root, &menus, items, empty, &mut commands);
+}
+
+#[expect(clippy::too_many_arguments, reason = "a Bevy observer")]
+fn open_card_actions(
+    event: On<Activate>,
+    buttons: Query<(&CardActions, &ComputedNode, &UiGlobalTransform)>,
+    root: PopupRoot,
+    menus: Query<Entity, With<PopupMenu>>,
+    entities: Query<EntityRef, SceneFilter>,
+    components: &Components,
+    registry: Res<AppTypeRegistry>,
+    mut commands: Commands,
+) {
+    let Ok((&CardActions { entity, type_id }, node, transform)) = buttons.get(event.entity) else {
+        return;
+    };
+    let registry = registry.read();
+    let mut items = Vec::new();
+    if let Ok(target) = entities.get(entity)
+        && let Some(registration) = registry.get(type_id)
+    {
+        for (action, title) in [
+            (ComponentAction::Reset, "Reset"),
+            (ComponentAction::Remove, "Remove"),
+        ] {
+            if action.available(target, components, registration) {
+                items.push(component_menu_item(
+                    ComponentMenuItem {
+                        entity,
+                        type_id,
+                        action,
+                    },
+                    title.to_owned(),
+                ));
+            }
+        }
+    }
+    show_component_menu(
+        node,
+        transform,
+        *root,
+        &menus,
+        items,
+        "No component actions available",
+        &mut commands,
+    );
+}
+
+fn show_component_menu(
+    node: &ComputedNode,
+    transform: &UiGlobalTransform,
+    root: (Entity, &ComputedNode, &UiGlobalTransform),
+    menus: &Query<Entity, With<PopupMenu>>,
+    mut items: Vec<Box<dyn Scene>>,
+    empty: &'static str,
+    commands: &mut Commands,
+) {
+    if items.is_empty() {
+        items.push(Box::new(bsn! {
+            @FeathersMenuItem { @caption: bsn! { @menu_caption(empty) Pickable::IGNORE } }
+            InteractionDisabled
+        }));
+    }
+    let anchor = Rect::from_center_size(
+        transform.translation * node.inverse_scale_factor,
+        node.size() * node.inverse_scale_factor,
+    );
+    show_popup_menu("Component Menu", anchor, root, menus, items, commands);
+}
+
 // --- Cards ------------------------------------------------------------------------------------
 
 /// Identifies the component type a card header collapses.
@@ -292,6 +464,21 @@ fn card(
         icons::CHEVRON_DOWN
     };
     let toggle = CardToggle(type_id.unwrap_or(TypeId::of::<()>()));
+    let actions: Box<dyn Scene> = if let Some(type_id) = type_id {
+        let target = CardActions {
+            entity: entity.id(),
+            type_id,
+        };
+        Box::new(bsn! {
+            Button
+            Node { width: px(18), height: px(18), align_items: AlignItems::Center, justify_content: JustifyContent::Center }
+            target
+            on(open_card_actions)
+            Children [ @icon_sq(icons::ELLIPSIS, 15.0, ink::C4C4) Pickable::IGNORE ]
+        })
+    } else {
+        Box::new(bsn! { @icon_sq(icons::ELLIPSIS, 15.0, ink::DIM) Pickable::IGNORE })
+    };
 
     let mut children: Vec<Box<dyn Scene>> = vec![Box::new(bsn! {
         Button
@@ -321,8 +508,7 @@ fn card(
                 Pickable::IGNORE
             ]
             --
-            @icon_sq(icons::ELLIPSIS, 15.0, ink::C4C4)
-            Pickable::IGNORE
+            @{actions}
         ]
     })];
     if !collapsed {

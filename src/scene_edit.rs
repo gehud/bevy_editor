@@ -1,11 +1,13 @@
 //! Reversible edits to the active scene document.
 
+mod component;
 mod deletion;
 mod field;
 mod hierarchy;
 
 use bevy::prelude::*;
 
+pub(crate) use component::ComponentAction;
 use deletion::Deletion;
 pub(crate) use deletion::{DeletedScene, quarantine_deleted_children};
 pub(crate) use field::{CanceledScrub, FieldPreview, SceneField, cancel_previews};
@@ -74,6 +76,7 @@ enum HistoryEntry {
     Values(Vec<Change>),
     Hierarchy(HierarchyMove),
     Field(field::FieldChange),
+    Component(component::ComponentChange),
     Deletion(Deletion),
     Creation {
         edit: Deletion,
@@ -322,6 +325,7 @@ pub(crate) fn step_history(world: &mut World, redo: bool) {
             }
             HistoryEntry::Values(changes) => apply_values(world, changes, redo),
             HistoryEntry::Field(edit) => edit.apply(world, redo),
+            HistoryEntry::Component(edit) => edit.apply(world, redo),
             HistoryEntry::Deletion(edit) => {
                 RootOrder::refresh(world);
                 edit.apply(world, redo)

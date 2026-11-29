@@ -1,32 +1,23 @@
 //! Menus for closing and adding dock tabs and configuring the active pane.
 
 use bevy::{
-    feathers::{
-        controls::{FeathersMenuItem, FeathersMenuPopup},
-        display::caption,
-    },
-    input_focus::{FocusGained, tab_navigation::NavAction},
+    feathers::{controls::FeathersMenuItem, display::caption},
     picking::events::PointerClick,
     prelude::*,
     ui::{InteractionDisabled, UiGlobalTransform},
-    ui_widgets::{
-        Activate, MenuAction, MenuEvent, MenuFocusState, ScrollArea, ScrollIntoView,
-        popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
-    },
+    ui_widgets::Activate,
 };
 
 use crate::ui::{
     asset_browser::{AssetBrowserState, AssetColumn},
     panels::Panels,
+    widgets::{PopupMenu, scroll_to_focused_item, show_popup_menu},
 };
 
 use super::{
     layout::{DockLayout, NodeId, PanelId},
     view::{DockRoot, DockTabStrip, DragsPanel},
 };
-
-#[derive(Component)]
-pub(super) struct TabMenu;
 
 #[derive(Component, Clone)]
 struct CloseTab(PanelId);
@@ -53,7 +44,7 @@ pub(super) fn open(
     mut click: On<PointerClick>,
     tabs: Query<&DragsPanel>,
     root: Single<(Entity, &ComputedNode, &UiGlobalTransform), With<DockRoot>>,
-    menus: Query<Entity, With<TabMenu>>,
+    menus: Query<Entity, With<PopupMenu>>,
     mut commands: Commands,
 ) {
     if click.button != PointerButton::Secondary {
@@ -72,7 +63,8 @@ pub(super) fn open(
         close
         on(close_tab)
     };
-    show_menu(
+    show_popup_menu(
+        "Dock Tab Menu",
         Rect::from_corners(cursor, cursor),
         *root,
         &menus,
@@ -85,7 +77,7 @@ pub(super) fn open_add(
     activate: On<Activate>,
     buttons: Query<(&AddTabButton, &ComputedNode, &UiGlobalTransform)>,
     root: Single<(Entity, &ComputedNode, &UiGlobalTransform), With<DockRoot>>,
-    menus: Query<Entity, With<TabMenu>>,
+    menus: Query<Entity, With<PopupMenu>>,
     panels: Res<Panels>,
     layout: Res<DockLayout>,
     mut commands: Commands,
@@ -122,14 +114,14 @@ pub(super) fn open_add(
         transform.translation * node.inverse_scale_factor,
         node.size() * node.inverse_scale_factor,
     );
-    show_menu(anchor, *root, &menus, items, &mut commands);
+    show_popup_menu("Dock Tab Menu", anchor, *root, &menus, items, &mut commands);
 }
 
 pub(super) fn open_assets_options(
     activate: On<Activate>,
     buttons: Query<(&ComputedNode, &UiGlobalTransform), With<AssetsOptionsButton>>,
     root: Single<(Entity, &ComputedNode, &UiGlobalTransform), With<DockRoot>>,
-    menus: Query<Entity, With<TabMenu>>,
+    menus: Query<Entity, With<PopupMenu>>,
     browser: Res<AssetBrowserState>,
     mut commands: Commands,
 ) {
@@ -163,7 +155,7 @@ pub(super) fn open_assets_options(
         transform.translation * node.inverse_scale_factor,
         node.size() * node.inverse_scale_factor,
     );
-    show_menu(anchor, *root, &menus, items, &mut commands);
+    show_popup_menu("Dock Tab Menu", anchor, *root, &menus, items, &mut commands);
 }
 
 fn toggle_asset_column(
@@ -173,72 +165,6 @@ fn toggle_asset_column(
 ) {
     if let Ok(&ToggleAssetColumn(column)) = items.get(activate.entity) {
         browser.toggle_column(column);
-    }
-}
-
-fn show_menu(
-    anchor: Rect,
-    (root, node, transform): (Entity, &ComputedNode, &UiGlobalTransform),
-    menus: &Query<Entity, With<TabMenu>>,
-    items: Vec<Box<dyn Scene>>,
-    commands: &mut Commands,
-) {
-    for menu in menus {
-        commands.entity(menu).try_despawn();
-    }
-
-    // Place the anchor in dock-local coordinates, outside the clipped tab strip.
-    let origin = (transform.translation - node.size() * 0.5) * node.inverse_scale_factor;
-    let position = anchor.min - origin;
-    let placements = [
-        (PopoverSide::Bottom, PopoverAlign::Start),
-        (PopoverSide::Bottom, PopoverAlign::End),
-        (PopoverSide::Top, PopoverAlign::Start),
-        (PopoverSide::Top, PopoverAlign::End),
-    ]
-    .map(|(side, align)| PopoverPlacement {
-        side,
-        align,
-        gap: 2.0,
-    })
-    .to_vec();
-    commands
-        .spawn((
-            Name::new("Dock Tab Menu"),
-            TabMenu,
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(position.x),
-                top: px(position.y),
-                width: px(anchor.width()),
-                height: px(anchor.height()),
-                ..default()
-            },
-            ChildOf(root),
-            Pickable::IGNORE,
-        ))
-        .observe(dismiss)
-        .apply_scene(bsn! {
-            Children [
-                @FeathersMenuPopup
-                Node {
-                    min_width: px(100),
-                    max_height: Val::Vh(42.0),
-                    overflow: Overflow::scroll_y(),
-                }
-                Popover { positions: placements }
-                ScrollArea
-                Visibility::Visible
-                MenuFocusState::Opening(NavAction::First)
-                Children [ {items} ]
-            ]
-        });
-}
-
-fn dismiss(mut event: On<MenuEvent>, mut commands: Commands) {
-    if matches!(event.action, MenuAction::CloseAll) {
-        event.propagate(false);
-        commands.entity(event.source).try_despawn();
     }
 }
 
@@ -259,12 +185,6 @@ fn add_tab(
     {
         added.write(PaneAdded(action.leaf));
     }
-}
-
-fn scroll_to_focused_item(event: On<FocusGained>, mut commands: Commands) {
-    commands.trigger(ScrollIntoView {
-        entity: event.entity,
-    });
 }
 
 pub(super) fn reveal_added_tab(
