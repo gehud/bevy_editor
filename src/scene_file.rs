@@ -63,7 +63,11 @@ impl Plugin for SceneFilePlugin {
                 (
                     crate::scene_instance::stop_recursive_instances
                         .before(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
-                    (suspend_instance_children, quarantine_deleted_children)
+                    (
+                        crate::scene_instance::remap_reloaded_instances,
+                        suspend_instance_children,
+                        quarantine_deleted_children,
+                    )
                         .chain()
                         .after(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
                 ),
@@ -150,6 +154,12 @@ impl Default for SceneDocuments {
 }
 
 impl SceneDocuments {
+    pub(crate) fn remap_instance_selection(&mut self, replacements: &EntityHashMap<Entity>) {
+        for tab in &mut self.tabs {
+            tab.selection.remap(replacements);
+        }
+    }
+
     pub fn active_history_mut(&mut self) -> &mut SceneHistory {
         &mut self.tabs[self.active].history
     }

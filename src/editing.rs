@@ -64,6 +64,14 @@ impl Selection {
         self.0.push(entity);
     }
 
+    pub(crate) fn remap(&mut self, replacements: &bevy::ecs::entity::EntityHashMap<Entity>) {
+        for entity in &mut self.0 {
+            if let Some(&replacement) = replacements.get(entity) {
+                *entity = replacement;
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         self.0.clear();
     }

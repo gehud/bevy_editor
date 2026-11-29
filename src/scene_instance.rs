@@ -1,12 +1,17 @@
 //! Linked scene instances and cycle checks shared by drag-and-drop and scene files.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
 use bevy::{
-    asset::{AssetPath, io::file::FileAssetReader},
+    asset::{AssetPath, UntypedAssetId, io::file::FileAssetReader},
+    ecs::{
+        entity::{EntityHashMap, EntityMapper},
+        entity_disabling::Disabled,
+        query::Allow,
+    },
     prelude::*,
     tasks::block_on,
     world_serialization::WorldInstance,
@@ -133,6 +138,150 @@ pub(crate) fn stop_recursive_instances(
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct InstanceEntityKey {
+    root: Entity,
+    sources: Vec<(UntypedAssetId, Entity)>,
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct InstanceEntityKeys(HashMap<InstanceEntityKey, Entity>);
+
+/// Use source IDs scoped to the linked root and its nested assets. Runtime IDs
+/// may change when Bevy reconstructs an instance.
+pub(crate) fn remap_reloaded_instances(world: &mut World) {
+    let roots: Vec<_> = world
+        .query_filtered::<(
+            Entity,
+            &WorldInstance,
+            Option<&DynamicWorldRoot>,
+            Option<&WorldAssetRoot>,
+        ), Allow<Disabled>>()
+        .iter(world)
+        .filter_map(|(root, instance, dynamic, asset)| {
+            let asset = dynamic
+                .map(|root| root.id().untyped())
+                .or_else(|| asset.map(|root| root.id().untyped()))?;
+            Some((root, **instance, asset))
+        })
+        .collect();
+    let scene_world = &*world;
+    let spawner = scene_world.resource::<WorldInstanceSpawner>();
+    let members: EntityHashMap<_> = roots
+        .into_iter()
+        .flat_map(|(root, instance, asset)| {
+            spawner
+                .iter_instance_entity_mappings(instance)
+                .filter(move |&(_, entity)| scene_world.get_entity(entity).is_ok())
+                .map(move |(source, entity)| (entity, (root, (asset, source))))
+        })
+        .collect();
+
+    let mut previous = world
+        .remove_resource::<InstanceEntityKeys>()
+        .unwrap_or_default();
+    previous
+        .0
+        .retain(|key, _| world.get_entity(key.root).is_ok());
+    let mut replacements = EntityHashMap::default();
+    for (&entity, &(mut root, source)) in &members {
+        let mut sources = vec![source];
+        while let Some(&(parent, source)) = members.get(&root) {
+            root = parent;
+            sources.push(source);
+        }
+        sources.reverse();
+        let key = InstanceEntityKey { root, sources };
+        if let Some(old) = previous.0.insert(key, entity)
+            && old != entity
+            && world.get_entity(old).is_err()
+        {
+            replacements.insert(old, entity);
+        }
+    }
+    world.insert_resource(previous);
+    if replacements.is_empty() {
+        return;
+    }
+    remap_references(world, &replacements);
+    if let Some(mut selection) = world.get_resource_mut::<crate::editing::Selection>() {
+        selection.remap(&replacements);
+    }
+    world
+        .resource_mut::<SceneDocuments>()
+        .remap_instance_selection(&replacements);
+}
+
+struct ReferenceRemapper<'a> {
+    replacements: &'a EntityHashMap<Entity>,
+    changed: bool,
+}
+
+impl EntityMapper for ReferenceRemapper<'_> {
+    fn get_mapped(&mut self, entity: Entity) -> Entity {
+        if let Some(&replacement) = self.replacements.get(&entity) {
+            self.changed = true;
+            replacement
+        } else {
+            entity
+        }
+    }
+
+    fn set_mapped(&mut self, _: Entity, _: Entity) {}
+}
+
+fn remap_references(world: &mut World, replacements: &EntityHashMap<Entity>) {
+    let registry = world.resource::<AppTypeRegistry>().clone();
+    let registry = registry.read();
+    let entities: Vec<_> = world
+        .query_filtered::<Entity, Allow<Disabled>>()
+        .iter(world)
+        .collect();
+    for entity in entities {
+        let mut entity = world.entity_mut(entity);
+        let components: Vec<_> = entity
+            .archetype()
+            .components()
+            .iter()
+            .filter_map(|&id| {
+                let info = entity.world().components().get_info(id)?;
+                // The spawner owns the generated hierarchy and its relationship hooks.
+                if Some(id) == entity.world().component_id::<ChildOf>()
+                    || Some(id) == entity.world().component_id::<Children>()
+                {
+                    return None;
+                }
+                Some((
+                    registry.get_type_data::<ReflectComponent>(info.type_id()?)?,
+                    info.mutable(),
+                ))
+            })
+            .collect();
+        for (component, mutable) in components {
+            let mut mapper = ReferenceRemapper {
+                replacements,
+                changed: false,
+            };
+            if mutable {
+                if let Some(mut value) = component.reflect_mut(&mut entity) {
+                    component.map_entities(value.bypass_change_detection(), &mut mapper);
+                    if mapper.changed {
+                        value.set_changed();
+                    }
+                }
+            } else if let Some(value) = component.reflect(&entity)
+                && let Some(mut copy) =
+                    crate::scene_edit::clone_value(value.as_partial_reflect(), &registry)
+            {
+                component.map_entities(copy.as_mut(), &mut mapper);
+                if mapper.changed {
+                    component.insert(&mut entity, copy.as_ref().as_partial_reflect(), &registry);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn links(scene: &DynamicWorld) -> Vec<AssetPath<'static>> {
     scene
         .entities
@@ -234,6 +383,62 @@ pub(crate) fn validate_links(
 mod tests {
     use super::*;
     use bevy::world_serialization::{DynamicEntity, WorldSerializationPlugin};
+
+    #[test]
+    fn reload_remaps_reflected_references_and_selection_by_source_and_instance() {
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct Reference(#[entities] Entity);
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+            crate::scene_file::SceneFilePlugin,
+        ))
+        .register_type::<Reference>()
+        .init_resource::<crate::editing::Selection>();
+        let world = app.world_mut();
+        let source = Entity::from_bits(1);
+        let scene = || DynamicWorld {
+            entities: vec![DynamicEntity {
+                entity: source,
+                components: vec![Box::new(Transform::default())],
+            }],
+            resources: vec![],
+        };
+        let handle = world.resource_mut::<Assets<DynamicWorld>>().add(scene());
+        let first = world.spawn(DynamicWorldRoot(handle.clone())).id();
+        let second = world.spawn(DynamicWorldRoot(handle.clone())).id();
+        for _ in 0..4 {
+            app.update();
+        }
+        let world = app.world_mut();
+        let first_child = world.get::<Children>(first).unwrap()[0];
+        let second_child = world.get::<Children>(second).unwrap()[0];
+        let first_ref = world.spawn(Reference(first_child)).id();
+        let second_ref = world.spawn((Reference(second_child), Disabled)).id();
+        world
+            .resource_mut::<crate::editing::Selection>()
+            .select(first_child);
+        world.resource_scope(|world, mut spawner: Mut<WorldInstanceSpawner>| {
+            spawner
+                .update_spawned_dynamic_worlds(world, &[handle.id()])
+                .unwrap();
+        });
+        remap_reloaded_instances(world);
+        let new_first = world.get::<Children>(first).unwrap()[0];
+        let new_second = world.get::<Children>(second).unwrap()[0];
+        assert_ne!(first_child, new_first);
+        assert_ne!(second_child, new_second);
+        assert_eq!(world.get::<Reference>(first_ref).unwrap().0, new_first);
+        assert_eq!(world.get::<Reference>(second_ref).unwrap().0, new_second);
+        assert_eq!(
+            world.resource::<crate::editing::Selection>().primary(),
+            Some(new_first)
+        );
+    }
 
     #[test]
     fn runtime_guard_stops_generated_cycles_but_allows_sibling_instances() {

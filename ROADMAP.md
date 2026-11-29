@@ -40,7 +40,10 @@ has a document to run and a game target that understands its types.
   changes before overwriting an open scene file.
 - [x] Preserve authored entity keys when reopening and resaving a Bevy RON document. Remap
   reflected references between authored entities to those keys when saving.
-- [ ] Preserve generated entity identities and remap references when a linked instance reloads.
+- [x] Match regenerated entities by linked root, asset and source keys, and remap live reflected
+  component references and selection when the source keys survive a reload.
+- [ ] Carry generated references through scene saves and history snapshots, and define stable
+  source keys for loaders that recreate or reorder their source entities.
 
 [Scene history](src/scene_edit.rs) · [Deletion](src/scene_edit/deletion.rs) ·
 [Scene recovery](src/scene_file/recovery.rs)
