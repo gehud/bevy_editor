@@ -14,11 +14,10 @@ use super::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelKind {
     SceneTree,
-    Import,
     Viewport(u8),
     Console,
     Assets,
-    Components,
+    Inspector,
     Resources,
     Systems,
 }
@@ -27,11 +26,10 @@ impl PanelKind {
     pub fn title(self) -> String {
         match self {
             PanelKind::SceneTree => "Scene Tree".into(),
-            PanelKind::Import => "Import".into(),
             PanelKind::Viewport(index) => format!("Viewport {}", index + 1),
             PanelKind::Console => "Console".into(),
             PanelKind::Assets => "Assets".into(),
-            PanelKind::Components => "Components".into(),
+            PanelKind::Inspector => "Inspector".into(),
             PanelKind::Resources => "Resources".into(),
             PanelKind::Systems => "Systems".into(),
         }
@@ -43,8 +41,8 @@ impl PanelKind {
             PanelKind::SceneTree => Box::new(hierarchy::scene_tree_content()),
             PanelKind::Viewport(index) => Box::new(viewport::viewport_content(index)),
             PanelKind::Assets => Box::new(asset_browser::asset_browser_content()),
-            PanelKind::Components => Box::new(inspector::components_content()),
-            PanelKind::Import | PanelKind::Console | PanelKind::Resources | PanelKind::Systems => {
+            PanelKind::Inspector => Box::new(inspector::inspector_content()),
+            PanelKind::Console | PanelKind::Resources | PanelKind::Systems => {
                 Box::new(empty_panel())
             }
         }
@@ -73,13 +71,12 @@ impl Default for Panels {
     fn default() -> Self {
         Self(vec![
             PanelKind::SceneTree,
-            PanelKind::Import,
             PanelKind::Viewport(0),
             PanelKind::Viewport(1),
             PanelKind::Viewport(2),
             PanelKind::Console,
             PanelKind::Assets,
-            PanelKind::Components,
+            PanelKind::Inspector,
             PanelKind::Resources,
             PanelKind::Systems,
         ])
@@ -92,7 +89,7 @@ pub fn default_layout(panels: &Panels) -> DockLayout {
     let id = |kind| panels.id_of(kind);
     let mut layout = DockLayout::default();
 
-    let scene_tree = layout.add_leaf(vec![id(SceneTree), id(Import)]);
+    let scene_tree = layout.add_leaf(vec![id(SceneTree)]);
 
     let main_view = layout.add_leaf(vec![id(Viewport(0))]);
     let side_view_top = layout.add_leaf(vec![id(Viewport(1))]);
@@ -110,7 +107,7 @@ pub fn default_layout(panels: &Panels) -> DockLayout {
     layout.activate(assets, 1);
     let middle = layout.add_split(Axis::Vertical, vec![(views, 573.0), (assets, 245.0)]);
 
-    let inspector = layout.add_leaf(vec![id(Components), id(Resources), id(Systems)]);
+    let inspector = layout.add_leaf(vec![id(Inspector), id(Resources), id(Systems)]);
 
     let root = layout.add_split(
         Axis::Horizontal,

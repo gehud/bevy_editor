@@ -118,6 +118,7 @@ impl Plugin for EditorUiPlugin {
             .init_resource::<window_frame::WindowMaximized>()
             .init_resource::<hierarchy::SceneTreeState>()
             .init_resource::<inspector::InspectorState>()
+            .init_resource::<inspector::AssetSelection>()
             .add_systems(
                 Startup,
                 (
@@ -149,6 +150,7 @@ impl Plugin for EditorUiPlugin {
                     (
                         inspector::cancel_lost_field_preview,
                         inspector::read_inspector_filter,
+                        inspector::sync_import_settings,
                         inspector::sync_inspector,
                         inspector::refresh_inspector_fields,
                         inspector::refresh_mixed_values,

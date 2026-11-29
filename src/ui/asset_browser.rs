@@ -24,6 +24,7 @@ pub(crate) use self::inspection::register_asset_inspection_source;
 use self::inspection::{AssetDetails, DetailsLoader};
 use super::{
     icons,
+    inspector::{AssetTarget, activate_asset, select_asset},
     style::{HoverBackground, colors, icon_sq, ink, label},
     widgets::search_field,
 };
@@ -94,7 +95,7 @@ impl Plugin for AssetBrowserPlugin {
 
 /// Inspection and catalog results arrive asynchronously. Keep the pressed source
 /// entity alive until picking has delivered its drop.
-fn browser_can_rebuild(state: Res<PointerState>, assets: Query<(), With<SceneAsset>>) -> bool {
+fn browser_can_rebuild(state: Res<PointerState>, assets: Query<(), With<AssetTarget>>) -> bool {
     !state.pointer_buttons.values().any(|button| {
         button
             .pressing
@@ -521,15 +522,10 @@ fn tree_rows(
         if expanded == Some(true) {
             if let Some(folder) = folder {
                 tree_rows(folder, state, catalog, inspections, depth + 1, scenes);
-            } else if let Some(details) = details {
+            } else if let Some((details, file)) = details.zip(file) {
                 for (name, kind, _) in &details.labels {
-                    let asset = scene_label(file, name, kind);
-                    scenes.push(Box::new(label_row(
-                        depth + 1,
-                        format!("#{name}"),
-                        kind,
-                        asset,
-                    )));
+                    let path = file.clone().with_label(name.clone());
+                    scenes.push(Box::new(label_row(depth + 1, path, kind)));
                 }
             }
         }
@@ -602,24 +598,21 @@ fn tree_row(
     }
 }
 
-fn scene_label(file: Option<&AssetPath<'static>>, name: &str, kind: &str) -> Option<SceneAsset> {
-    let path = file?.clone().with_label(name.to_owned());
-    (kind == "WorldAsset").then_some(SceneAsset::World(path))
+fn label_target(path: AssetPath<'static>, kind: &str) -> Box<dyn Scene> {
+    if kind == "WorldAsset" {
+        let asset = SceneAsset::World(path.clone());
+        let target = AssetTarget(path);
+        Box::new(bsn! { asset target on(select_asset) })
+    } else {
+        let target = AssetTarget(path);
+        Box::new(bsn! { Button TabIndex(0) target on(activate_asset) })
+    }
 }
 
-fn label_row(
-    depth: usize,
-    name: String,
-    kind: &'static str,
-    asset: Option<SceneAsset>,
-) -> impl Scene {
+fn label_row(depth: usize, path: AssetPath<'static>, kind: &'static str) -> impl Scene {
+    let name = format!("#{}", path.label().unwrap_or_default());
+    let target = label_target(path, kind);
     let left = depth as f32 * 16.0 + 46.0;
-    let picking = if asset.is_some() {
-        Pickable::default()
-    } else {
-        Pickable::IGNORE
-    };
-    let source = asset.map(|asset| bsn! { asset });
     bsn! {
         Node {
             min_height: px(24),
@@ -628,8 +621,8 @@ fn label_row(
             align_items: AlignItems::Center,
             column_gap: px(5),
         }
-        picking
-        @{source}
+        @{target}
+        HoverBackground { normal: Color::NONE, hover: colors::ITEM_BG_ACTIVE }
         Children [
             @label(name, ink::E6)
             TextLayout { linebreak: LineBreak::WordOrCharacter }
@@ -673,16 +666,16 @@ fn folder_tiles(
             expanded,
             None,
         );
-        if let Some(details) = details.filter(|_| expanded == Some(true)) {
+        if let Some((details, file)) = details.zip(file).filter(|_| expanded == Some(true)) {
             let children: Vec<Box<dyn Scene>> = details
                 .labels
                 .iter()
                 .map(|(name, kind, _)| {
+                    let path = file.clone().with_label(name.clone());
                     let child = tile(
                         format!("#{name}"),
                         labeled_asset_icon(kind),
-                        scene_label(file, name, kind)
-                            .map(|asset| Box::new(bsn! { asset }) as Box<dyn Scene>),
+                        Some(label_target(path, kind)),
                         None,
                         Some(kind),
                     );
@@ -715,18 +708,29 @@ fn entry_button(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
             if entry.name.ends_with(".scn.ron") || entry.name.ends_with(".scn") =>
         {
             let asset = SceneAsset::Dynamic(path.clone());
-            Some(Box::new(bsn! { asset on(open_scene_asset) }))
+            let path = AssetTarget(path.clone());
+            Some(Box::new(
+                bsn! { asset path on(open_scene_asset) on(select_asset) },
+            ))
         }
         EntryKind::File(path) if expandable => {
             let action = ToggleFile(path.clone());
+            let path = AssetTarget(path.clone());
             Some(Box::new(bsn! {
                 Button
                 TabIndex(0)
                 action
+                path
+                on(activate_asset)
                 on(toggle_file)
             }))
         }
-        EntryKind::File(_) => None,
+        EntryKind::File(path) => {
+            let path = AssetTarget(path.clone());
+            Some(Box::new(
+                bsn! { Button TabIndex(0) path on(activate_asset) },
+            ))
+        }
     }
 }
 

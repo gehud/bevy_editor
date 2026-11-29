@@ -228,7 +228,8 @@ fn scan_project(root: &Path, catalog: &mut Catalog) {
                     path.clone(),
                 )));
                 pending.push(path);
-            } else if kind.is_file() {
+            } else if kind.is_file() && Path::new(&name).extension().is_none_or(|ext| ext != "meta")
+            {
                 entries.push(Entry::file(path.join(name), PROJECT_ASSET_SOURCE));
             }
         }

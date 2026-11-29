@@ -54,7 +54,7 @@ pub fn search_field(
     }
 }
 
-/// Filter field with a funnel icon plus a trailing "more" button (Scene Tree, Components).
+/// Filter field with a funnel icon plus a trailing "more" button (Scene Tree, Inspector).
 pub fn filter_bar() -> impl Scene {
     bsn! {
         Node {

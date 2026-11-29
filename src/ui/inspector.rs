@@ -1,4 +1,4 @@
-//! The Components panel: the primary selected entity's components, edited through reflection.
+//! The Inspector's component cards and selection-aware panel layout.
 //!
 //! The cards are rebuilt only when the shown entity, its set of components, a card's collapsed
 //! state, filter or reflected field layout changes. Each field widget carries a [`FieldBinding`] (component type plus
@@ -64,9 +64,35 @@ const MAX_DEPTH: usize = 4;
 /// Longest read-only value text, in characters.
 const MAX_TEXT: usize = 80;
 
-/// Components panel contents: filter, "Add Component" and the component cards.
-pub fn components_content() -> impl Scene {
+mod import;
+
+pub(super) use import::{
+    AssetSelection, AssetTarget, activate_asset, select_asset, sync_import_settings,
+};
+
+pub(super) fn inspector_content() -> impl Scene {
     bsn! {
+        Node {
+            flex_grow: 1.0,
+            min_height: px(0),
+            flex_direction: FlexDirection::Column,
+        }
+        BackgroundColor(colors::PANE_BG)
+        Children [
+            @entity_content()
+            --
+            @import::content()
+        ]
+    }
+}
+
+#[derive(Component, Clone, Default)]
+pub(super) struct EntityInspector;
+
+/// Filter, "Add Component" and the component cards.
+fn entity_content() -> impl Scene {
+    bsn! {
+        EntityInspector
         Node {
             flex_grow: 1.0,
             min_height: px(0),
@@ -104,11 +130,11 @@ pub fn components_content() -> impl Scene {
 #[derive(Component, Clone, Default)]
 pub(super) struct InspectorBody;
 
-/// Marks the Components panel's filter bar (the text input is inside it).
+/// Marks the Inspector's filter bar (the text input is inside it).
 #[derive(Component, Clone, Default)]
 pub(super) struct InspectorFilter;
 
-/// Components panel state.
+/// Component card state.
 #[derive(Resource, Default)]
 pub struct InspectorState {
     /// Component types whose cards are collapsed.

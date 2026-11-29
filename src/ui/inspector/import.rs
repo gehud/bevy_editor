@@ -1,0 +1,541 @@
+//! Asset context and project-local Bevy loader settings.
+
+use std::{
+    any::type_name,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use bevy::{
+    asset::{
+        AssetLoader, AssetPath,
+        meta::{AssetAction, AssetMeta, META_FORMAT_VERSION},
+    },
+    ecs::change_detection::Tick,
+    feathers::controls::FeathersCheckbox,
+    gltf::{GltfLoader, GltfLoaderSettings},
+    image::{ImageLoader, ImageLoaderSettings},
+    input_focus::tab_navigation::TabIndex,
+    picking::events::PointerClick,
+    prelude::*,
+    ui::Checked,
+    ui_widgets::{Activate, ScrollArea, ValueChange},
+};
+
+use super::EntityInspector;
+use crate::{
+    editing::Selection,
+    project::{PROJECT_ASSET_SOURCE, ProjectRoot},
+    ui::{
+        icons,
+        style::{ink, label},
+        widgets::wide_button,
+    },
+};
+
+#[derive(Resource, Default)]
+pub(in crate::ui) struct AssetSelection(Option<(AssetPath<'static>, Tick)>);
+
+#[derive(Component, Clone)]
+pub(in crate::ui) struct AssetTarget(pub AssetPath<'static>);
+
+pub(in crate::ui) fn select_asset(
+    event: On<PointerClick>,
+    assets: Query<&AssetTarget>,
+    entities: Res<Selection>,
+    mut selection: ResMut<AssetSelection>,
+) {
+    if event.button == PointerButton::Primary
+        && let Ok(target) = assets.get(event.entity)
+    {
+        selection.0 = Some((target.0.clone(), entities.last_changed()));
+    }
+}
+
+pub(in crate::ui) fn activate_asset(
+    event: On<Activate>,
+    assets: Query<&AssetTarget>,
+    entities: Res<Selection>,
+    mut selection: ResMut<AssetSelection>,
+) {
+    if let Ok(target) = assets.get(event.entity) {
+        selection.0 = Some((target.0.clone(), entities.last_changed()));
+    }
+}
+
+#[derive(Component, Clone, Default)]
+pub(in crate::ui) struct ImportBody;
+
+#[derive(Component, Clone, Default)]
+struct SettingsStatus;
+
+pub(super) fn content() -> impl Scene {
+    bsn! {
+        ImportBody
+        ScrollArea
+        Node {
+            display: Display::None,
+            flex_grow: 1.0,
+            flex_direction: FlexDirection::Column,
+            min_height: px(0),
+            padding: UiRect::all(px(8)),
+            row_gap: px(8),
+            overflow: Overflow::scroll_y(),
+        }
+    }
+}
+
+enum LoaderSettings {
+    Image(ImageLoaderSettings),
+    Gltf(GltfLoaderSettings),
+}
+
+struct Draft {
+    file: PathBuf,
+    original: Option<Vec<u8>>,
+    settings: LoaderSettings,
+}
+
+impl Draft {
+    fn read(project: Option<&ProjectRoot>, path: &AssetPath) -> Result<Self, String> {
+        if path.source().as_str() != Some(PROJECT_ASSET_SOURCE) {
+            return Err("This asset source is read-only.".into());
+        }
+        let project = project.ok_or("No project is open.")?;
+        let extension = path
+            .path()
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default();
+        let image = match extension {
+            "gltf" | "glb" => false,
+            ext if ImageLoader::SUPPORTED_FILE_EXTENSIONS.contains(&ext) => true,
+            _ => return Err("No import settings are available for this file type.".into()),
+        };
+        let root = project
+            .0
+            .join("assets")
+            .canonicalize()
+            .map_err(|err| err.to_string())?;
+        let source = root
+            .join(path.path())
+            .canonicalize()
+            .map_err(|err| err.to_string())?;
+        if !source.starts_with(&root) || source != root.join(path.path()) {
+            return Err("Import settings require a regular project asset path.".into());
+        }
+        let file = source.with_extension(format!("{}.meta", extension));
+        let original = read_sidecar(&file).map_err(|err| err.to_string())?;
+        let settings = if image {
+            LoaderSettings::Image(read_settings::<ImageLoader>(original.as_deref())?)
+        } else {
+            LoaderSettings::Gltf(read_settings::<GltfLoader>(original.as_deref())?)
+        };
+        Ok(Self {
+            file,
+            original,
+            settings,
+        })
+    }
+
+    fn save(&mut self) -> Result<(), String> {
+        let bytes = match &self.settings {
+            LoaderSettings::Image(settings) => serialize::<ImageLoader>(settings),
+            LoaderSettings::Gltf(settings) => serialize::<GltfLoader>(settings),
+        }?;
+        let directory = self.file.parent().ok_or("Missing metadata directory.")?;
+        let mut temp = tempfile::NamedTempFile::new_in(directory).map_err(|err| err.to_string())?;
+        temp.write_all(&bytes).map_err(|err| err.to_string())?;
+        temp.as_file().sync_all().map_err(|err| err.to_string())?;
+        if read_sidecar(&self.file).map_err(|err| err.to_string())? != self.original {
+            return Err("Settings changed on disk. Reselect the asset to reload them.".into());
+        }
+        if self.original.is_some() {
+            temp.persist(&self.file)
+        } else {
+            temp.persist_noclobber(&self.file)
+        }
+        .map_err(|err| err.to_string())?;
+        self.original = Some(bytes);
+        Ok(())
+    }
+}
+
+fn read_sidecar(file: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(file) {
+        Ok(metadata) if metadata.is_file() => fs::read(file).map(Some),
+        Ok(_) => Err(io::Error::other("Settings sidecar must be a regular file.")),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn read_settings<L: AssetLoader>(bytes: Option<&[u8]>) -> Result<L::Settings, String> {
+    let Some(bytes) = bytes else {
+        return Ok(L::Settings::default());
+    };
+    let meta = AssetMeta::<L, ()>::deserialize(bytes).map_err(|err| err.to_string())?;
+    if meta.meta_format_version == META_FORMAT_VERSION
+        && meta.processed_info.is_none()
+        && let AssetAction::Load { loader, settings } = meta.asset
+        && loader == type_name::<L>()
+    {
+        return Ok(settings);
+    }
+    Err("This sidecar uses an unsupported loader or metadata format.".into())
+}
+
+fn serialize<L: AssetLoader>(settings: &L::Settings) -> Result<Vec<u8>, String> {
+    let asset = AssetAction::<_, ()>::Load {
+        loader: type_name::<L>().into(),
+        settings,
+    };
+    // Serializing borrowed settings uses the same document format as AssetMeta.
+    #[derive(serde::Serialize)]
+    struct Meta<T> {
+        meta_format_version: &'static str,
+        asset: T,
+    }
+    ron::ser::to_string_pretty(
+        &Meta {
+            meta_format_version: META_FORMAT_VERSION,
+            asset,
+        },
+        ron::ser::PrettyConfig::default(),
+    )
+    .map(String::into_bytes)
+    .map_err(|err| err.to_string())
+}
+
+#[derive(Component)]
+struct ImportDraft {
+    path: AssetPath<'static>,
+    data: Draft,
+}
+
+pub(in crate::ui) fn sync_import_settings(
+    mut assets: ResMut<AssetSelection>,
+    entities: Res<Selection>,
+    project: Option<Res<ProjectRoot>>,
+    mut entity_view: Single<&mut Node, (With<EntityInspector>, Without<ImportBody>)>,
+    mut asset_view: Single<(Entity, &mut Node, &mut ScrollPosition), With<ImportBody>>,
+    mut shown: Local<Option<(AssetPath<'static>, PathBuf)>>,
+    mut commands: Commands,
+) {
+    if assets
+        .0
+        .as_ref()
+        .is_some_and(|(_, tick)| *tick != entities.last_changed())
+    {
+        assets.0 = None;
+    }
+    let next = assets.0.as_ref().map(|(path, _)| {
+        (
+            path.clone(),
+            project
+                .as_deref()
+                .map(|root| root.0.clone())
+                .unwrap_or_default(),
+        )
+    });
+    if *shown == next && !assets.is_changed() {
+        return;
+    }
+    let active = next.is_some();
+    entity_view.display = if active { Display::None } else { Display::Flex };
+    asset_view.1.display = if active { Display::Flex } else { Display::None };
+    asset_view.2.0 = Vec2::ZERO;
+    let mut container = commands.entity(asset_view.0);
+    container
+        .despawn_related::<Children>()
+        .remove::<ImportDraft>();
+    if let Some((path, _)) = &next {
+        let heading = path.to_string();
+        let mut scenes: Vec<Box<dyn Scene>> = vec![
+            Box::new(wrapped_label(heading, ink::E6)),
+            Box::new(label("Import Settings", ink::E6)),
+        ];
+        match Draft::read(project.as_deref(), path) {
+            Ok(draft) => {
+                let options = match &draft.settings {
+                    LoaderSettings::Image(settings) => vec![
+                        (OptionField::Srgb, "sRGB", settings.is_srgb),
+                        (
+                            OptionField::ExpandGrayscale,
+                            "Expand grayscale to RGBA",
+                            settings.expand_grayscale,
+                        ),
+                    ],
+                    LoaderSettings::Gltf(settings) => vec![
+                        (
+                            OptionField::Cameras,
+                            "Import cameras",
+                            settings.load_cameras,
+                        ),
+                        (OptionField::Lights, "Import lights", settings.load_lights),
+                        (
+                            OptionField::Animations,
+                            "Import animations",
+                            settings.load_animations,
+                        ),
+                    ],
+                };
+                scenes.extend(options.into_iter().map(|(field, caption, checked)| {
+                    Box::new(option_row(field, caption, checked)) as Box<dyn Scene>
+                }));
+                scenes.push(Box::new(bsn! {
+                    @wide_button(icons::FILE, "Apply Import Settings")
+                    TabIndex(0)
+                    on(apply_settings)
+                }));
+                container.insert(ImportDraft {
+                    path: path.clone(),
+                    data: draft,
+                });
+            }
+            Err(message) => scenes.push(Box::new(wrapped_label(message, ink::DIM))),
+        }
+        scenes.push(Box::new(
+            bsn! { @wrapped_label("", ink::DIM) SettingsStatus },
+        ));
+        container.apply_scene(bsn! { Children [ {scenes} ] });
+    }
+    *shown = next;
+}
+
+fn wrapped_label(value: impl Into<String>, color: Color) -> impl Scene {
+    bsn! {
+        @label(value, color)
+        TextLayout { linebreak: LineBreak::WordOrCharacter }
+        Node { flex_shrink: 0.0, min_width: px(0) }
+    }
+}
+
+#[derive(Component, Clone, Copy)]
+enum OptionField {
+    Srgb,
+    ExpandGrayscale,
+    Cameras,
+    Lights,
+    Animations,
+}
+
+fn option_row(field: OptionField, caption: &'static str, checked: bool) -> impl Scene {
+    let checked = checked.then_some(bsn! { Checked });
+    bsn! {
+        Node { column_gap: px(6), align_items: AlignItems::Center }
+        Children [
+            @FeathersCheckbox
+            TabIndex(0)
+            field
+            @{checked}
+            on(change_option)
+            --
+            @label(caption, ink::D1D1)
+        ]
+    }
+}
+
+fn change_option(
+    event: On<ValueChange<bool>>,
+    fields: Query<&OptionField>,
+    mut drafts: Query<&mut ImportDraft>,
+    mut commands: Commands,
+) {
+    let (Ok(field), Ok(mut draft)) = (fields.get(event.source), drafts.single_mut()) else {
+        return;
+    };
+    let value = event.value;
+    match (field, &mut draft.data.settings) {
+        (OptionField::Srgb, LoaderSettings::Image(settings)) => settings.is_srgb = value,
+        (OptionField::ExpandGrayscale, LoaderSettings::Image(settings)) => {
+            settings.expand_grayscale = value
+        }
+        (OptionField::Cameras, LoaderSettings::Gltf(settings)) => settings.load_cameras = value,
+        (OptionField::Lights, LoaderSettings::Gltf(settings)) => settings.load_lights = value,
+        (OptionField::Animations, LoaderSettings::Gltf(settings)) => {
+            settings.load_animations = value
+        }
+        _ => return,
+    }
+    if value {
+        commands.entity(event.source).insert(Checked);
+    } else {
+        commands.entity(event.source).remove::<Checked>();
+    }
+}
+
+fn apply_settings(
+    _: On<Activate>,
+    assets: Res<AssetSelection>,
+    entities: Res<Selection>,
+    mut drafts: Query<&mut ImportDraft>,
+    mut status: Query<&mut Text, With<SettingsStatus>>,
+    server: Res<AssetServer>,
+) {
+    let (Some((path, tick)), Ok(mut draft), Ok(mut status)) =
+        (&assets.0, drafts.single_mut(), status.single_mut())
+    else {
+        return;
+    };
+    if *tick != entities.last_changed() || path != &draft.path {
+        return;
+    }
+    status.0 = match draft.data.save() {
+        Ok(()) => {
+            server.reload(path.clone().without_label());
+            "Import settings saved.".into()
+        }
+        Err(err) => format!("Could not save import settings: {err}"),
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project_asset(filename: &str) -> (tempfile::TempDir, ProjectRoot, AssetPath<'static>) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ProjectRoot(dir.path().to_owned());
+        let assets = dir.path().join("assets");
+        fs::create_dir(&assets).unwrap();
+        fs::write(assets.join(filename), []).unwrap();
+        let path = AssetPath::from_path_buf(filename.into()).with_source(PROJECT_ASSET_SOURCE);
+        (dir, root, path)
+    }
+
+    #[test]
+    fn import_settings_round_trip_and_detect_external_changes() {
+        let (_dir, root, path) = project_asset("test.png");
+        let mut draft = Draft::read(Some(&root), &path).unwrap();
+        let LoaderSettings::Image(settings) = &mut draft.settings else {
+            panic!("expected image settings");
+        };
+        settings.is_srgb = false;
+        settings.sampler = bevy::image::ImageSampler::nearest();
+        draft.save().unwrap();
+
+        let mut reopened = Draft::read(Some(&root), &path).unwrap();
+        let LoaderSettings::Image(settings) = &mut reopened.settings else {
+            panic!("expected image settings");
+        };
+        assert!(!settings.is_srgb);
+        assert!(matches!(
+            settings.sampler,
+            bevy::image::ImageSampler::Descriptor(_)
+        ));
+        settings.expand_grayscale = false;
+        fs::write(&reopened.file, b"external edit").unwrap();
+        assert!(reopened.save().is_err());
+        assert_eq!(fs::read(&reopened.file).unwrap(), b"external edit");
+    }
+
+    #[test]
+    fn labeled_assets_share_source_settings_and_embedded_sources_are_read_only() {
+        let (_dir, root, path) = project_asset("test.gltf");
+        let mut draft = Draft::read(Some(&root), &path.clone().with_label("Scene0")).unwrap();
+        let LoaderSettings::Gltf(settings) = &mut draft.settings else {
+            panic!("expected glTF settings");
+        };
+        settings.load_cameras = false;
+        draft.save().unwrap();
+        let reopened = Draft::read(Some(&root), &path).unwrap();
+        assert!(
+            matches!(reopened.settings, LoaderSettings::Gltf(settings) if !settings.load_cameras)
+        );
+        assert!(Draft::read(Some(&root), &path.with_source("embedded")).is_err());
+    }
+
+    #[test]
+    fn asset_activation_shows_import_settings_until_entity_is_reselected() {
+        let (_dir, root, path) = project_asset("test.png");
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+        ))
+        .init_resource::<Selection>()
+        .init_resource::<AssetSelection>()
+        .init_asset::<Font>()
+        .init_asset::<bevy_ui_svg::Svg>()
+        .insert_resource(root)
+        .add_systems(Update, sync_import_settings);
+        let entity = app.world_mut().spawn_empty().id();
+        let entity_view = app
+            .world_mut()
+            .spawn((EntityInspector, Node::default()))
+            .id();
+        let asset_view = app
+            .world_mut()
+            .spawn((ImportBody, Node::default(), ScrollPosition::default()))
+            .id();
+        let asset = app
+            .world_mut()
+            .spawn(AssetTarget(path))
+            .observe(activate_asset)
+            .id();
+        app.world_mut().resource_mut::<Selection>().select(entity);
+        app.update();
+
+        app.world_mut().trigger(Activate { entity: asset });
+        app.update();
+        let world = app.world();
+        assert_eq!(
+            world.get::<Node>(entity_view).unwrap().display,
+            Display::None
+        );
+        assert_eq!(
+            world.get::<Node>(asset_view).unwrap().display,
+            Display::Flex
+        );
+        assert!(world.get::<ImportDraft>(asset_view).is_some());
+
+        let world = app.world_mut();
+        let field = world
+            .query::<(Entity, &OptionField)>()
+            .iter(world)
+            .find_map(|(entity, field)| matches!(field, OptionField::Srgb).then_some(entity))
+            .unwrap();
+        world.trigger(ValueChange {
+            source: field,
+            value: false,
+            is_final: true,
+        });
+        let mut apply = world.query::<(Entity, &Children)>();
+        let button = apply
+            .iter(world)
+            .find_map(|(entity, children)| {
+                children
+                    .iter()
+                    .any(|child| {
+                        world
+                            .get::<Text>(child)
+                            .is_some_and(|text| text.0 == "Apply Import Settings")
+                    })
+                    .then_some(entity)
+            })
+            .unwrap();
+        world.trigger(Activate { entity: button });
+        let file = world
+            .resource::<ProjectRoot>()
+            .0
+            .join("assets/test.png.meta");
+        let bytes = fs::read(file).unwrap();
+        assert!(!read_settings::<ImageLoader>(Some(&bytes)).unwrap().is_srgb);
+
+        app.world_mut().resource_mut::<Selection>().select(entity);
+        app.update();
+        let world = app.world();
+        assert_eq!(
+            world.get::<Node>(entity_view).unwrap().display,
+            Display::Flex
+        );
+        assert_eq!(
+            world.get::<Node>(asset_view).unwrap().display,
+            Display::None
+        );
+        assert!(world.get::<ImportDraft>(asset_view).is_none());
+    }
+}
