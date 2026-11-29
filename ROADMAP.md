@@ -13,7 +13,7 @@ failure and build a standalone game from the same project.
 | Workspace | The Feathers UI has a borderless window, draggable and resizable dock splits, tab reordering, close/reopen menus and three viewport panels. Moving a panel preserves its contents and widget state. Layout persistence is still open. | [Dock model](src/ui/dock/layout.rs) · [Dock view](src/ui/dock/view.rs) · [Panel registry](src/ui/panels.rs) |
 | Scene Tree | Browse and filter the live hierarchy, select multiple entities, toggle visibility, create, batch rename, delete, reorder and reparent. Reparenting preserves world transforms. The tree and viewports share an ordered selection. The document owns root order, which survives tab switches and scene round trips. | [Hierarchy](src/ui/hierarchy.rs) · [Selection](src/editing.rs) |
 | Viewports | Each viewport has its own camera with fly, pan, dolly and orthographic axis views. Press F over a viewport to frame the selection. Hidden viewports suspend rendering. Visible meshes support picking and selection outlines. The primary selection has move, rotate and scale handles with optional fixed-step snapping. | [Camera](src/editor_camera.rs) · [Picking and outlines](src/scene_selection.rs) · [Transform tools](src/ui/transform_gizmo.rs) |
-| Components | The inspector reads the primary selection through reflection. Numbers, booleans, strings, vectors, quaternion rotations and nested struct fields have editors. The enum picker supports unit variants and variants whose fields have registered defaults. Existing enum payload fields and list and array elements use the same editors and undo history. Add Component uses reflected defaults, and the card menu offers undoable Reset and Remove where supported. | [Inspector](src/ui/inspector.rs) · [Field examples](examples/inspector_fields.rs) |
+| Inspector | The Inspector shows reflected components for entity selections and Bevy loader settings for asset selections. For project images and glTF files, Apply saves settings to a `.meta` sidecar and requests an asset reload. Embedded assets are read-only. Numbers, booleans, strings, vectors, quaternion rotations and nested struct fields have editors. The enum picker supports unit variants and variants whose fields have registered defaults. Existing enum payload fields and list and array elements use the same editors and undo history. Add Component uses reflected defaults, and the card menu offers undoable Reset and Remove where supported. | [Component editor](src/ui/inspector.rs) · [Import settings](src/ui/inspector/import.rs) · [Field examples](examples/inspector_fields.rs) |
 | Scene documents | File → New, Open, Save and Save As operate on scene tabs. Switching tabs suspends inactive entities and restores selection and root order. Each tab has undo/redo and a saved revision. Tabs mark unsaved edits, and close or quit offers Save, Discard and Cancel. Scene files use Bevy RON. Opening validates hierarchy links. Saving rejects ephemeral handles, detects external file changes and replaces the destination through a temporary file. File → Recover Scene opens autosave snapshots in an unsaved tab. | [Scene files and tabs](src/scene_file.rs) · [File menu](src/ui/title_bar.rs) |
 | Assets and linked scenes | The Assets pane indexes the project's `assets/` directory and read-only embedded assets in the background. It supports folder navigation, search and inspection of loader-produced labels. Drop a scene file or a glTF scene label into a viewport or the tree to create a linked instance. Saving records the instance root and omits its generated contents. Cycle checks cover file operations and spawning. | [Asset catalog](src/ui/asset_browser/catalog.rs) · [Asset browser](src/ui/asset_browser.rs) · [Scene instances](src/scene_instance.rs) |
 
@@ -24,8 +24,9 @@ scene. The standalone sample runs the gameplay systems. [Panel definitions](src/
 
 ## Milestones
 
-Milestone 1 is complete for editor authoring. Milestone 2 includes the selection-aware Inspector migration. Asset operations can
-build on the document edit interface. Project integration can begin alongside authoring work.
+Milestone 1 is complete for editor authoring. Milestone 2 is complete, including the
+selection-aware Inspector. Asset operations can build on the document edit interface. Project
+integration can begin alongside authoring work.
 Play mode then has a document to run and a game target that understands its types.
 
 ### 1. Make scene edits reversible and recoverable
@@ -68,8 +69,9 @@ across fresh entity allocations and distinguish separate instances of the same l
 
 ### 2. Finish inspector and viewport authoring
 
-- [ ] Replace the Components and Import panels with one Inspector. Show component editors for
-  entity selections and asset import settings for asset selections.
+- [x] Replace the Components and Import panels with one Inspector. Show component editors for
+  entity selections and import settings for asset selections. Write Bevy metadata for project
+  images and glTF files and keep embedded assets read-only.
 
 - [x] Offer Add Component for registered reflected components with a default constructor.
   Allow Reset and Remove where reflection and component requirements permit. Record each action
@@ -105,14 +107,17 @@ across fresh entity allocations and distinguish separate instances of the same l
 
 **Verified.** The sample editor picker added `Health` and changed `Team` from Red to Blue. Tests
 cover component requirements, undoing payload and collection item edits, restoring enum variants
-and framing wide selections in narrow
-viewports. A desktop check showed an orthographic top view alongside perspective viewports.
+and framing wide selections in narrow viewports. A desktop check showed an orthographic top view alongside perspective viewports.
+The desktop Inspector showed components for an entity and persisted the sample texture’s sRGB
+setting in a temporary project. Tests cover switching contexts, glTF labels sharing their source’s
+settings, and detecting external sidecar edits.
 
 **Acceptance checks.** The desktop sample texture picker assigns a source-qualified image handle.
 The headless authoring test assigns a handle, duplicates a subtree, applies and undoes a group
 move, and reopens the scene with the handle and both internal references intact. Desktop checks
-cover mixed-value labels and same-frame viewport resizing. The interactive group-drag check
-in two viewports is still unverified.
+cover mixed-value labels and same-frame viewport resizing. A desktop smoke test sent synthetic
+press and drag events to the rendered move handles in two viewports. Both selected entities
+moved in each viewport and one undo restored both transforms.
 
 ### 3. Manage assets and reusable scenes
 
