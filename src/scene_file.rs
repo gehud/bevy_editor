@@ -663,6 +663,22 @@ impl EntityMapper for SaveEntityKeys {
     }
 }
 
+const INSTANCE_REFERENCES_HEADER: &str = "// bevy_editor_instance_references_v1 ";
+
+fn instance_references(
+    bytes: &[u8],
+) -> Result<Vec<crate::scene_instance::SavedInstanceReference>, Box<dyn std::error::Error>> {
+    let first = bytes
+        .split(|&byte| byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    if let Some(data) = first.strip_prefix(INSTANCE_REFERENCES_HEADER.as_bytes()) {
+        Ok(ron::de::from_bytes(data)?)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
 fn encode_scene(
     world: &World,
     entities: &EntityHashSet,
@@ -769,7 +785,15 @@ fn encode_scene(
         }
         entity.entity = keys.get_mapped(entity.entity);
     }
-    Ok(scene.serialize(&registry)?)
+    let text = scene.serialize(&registry)?;
+    let references =
+        crate::scene_instance::save_instance_references(world, &authored, &keys.by_entity);
+    if references.is_empty() {
+        Ok(text)
+    } else {
+        let references = ron::to_string(&references)?;
+        Ok(format!("{INSTANCE_REFERENCES_HEADER}{references}\n{text}"))
+    }
 }
 
 pub(crate) fn decode(
@@ -813,7 +837,25 @@ fn open(
     path: Option<&Path>,
     bytes: &[u8],
 ) -> Result<Vec<Entity>, Box<dyn std::error::Error>> {
+    let references = instance_references(bytes)?;
     let scene = decode(world, bytes)?;
+    if !references.is_empty() {
+        let authored: EntityHashSet = scene.entities.iter().map(|entry| entry.entity).collect();
+        let mut targets = EntityHashSet::default();
+        for entry in &references {
+            let Some(reference) = Entity::try_from_bits(entry.reference) else {
+                return Err("Invalid generated reference key".into());
+            };
+            if reference == Entity::PLACEHOLDER
+                || authored.contains(&reference)
+                || !targets.insert(reference)
+                || !Entity::try_from_bits(entry.root).is_some_and(|root| authored.contains(&root))
+                || entry.sources.is_empty()
+            {
+                return Err("Invalid generated scene reference".into());
+            }
+        }
+    }
     crate::scene_instance::validate_links(world, path, crate::scene_instance::links(&scene))?;
     let mut map = EntityHashMap::default();
     if let Err(err) = scene.write_to_world(world, &mut map) {
@@ -827,6 +869,7 @@ fn open(
                 .insert(SceneEntityKey(entry.entity));
         }
     }
+    crate::scene_instance::restore_instance_references(world, &map, references);
     Ok(scene
         .entities
         .iter()
@@ -1162,6 +1205,72 @@ mod tests {
                 .is_dirty()
         );
         assert!(fs::read_to_string(&recovered).unwrap().contains("Edited"));
+    }
+
+    #[test]
+    fn generated_references_survive_save_and_reopen() {
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct GeneratedTarget(#[entities] Entity);
+
+        let project = tempfile::tempdir().unwrap();
+        let assets = project.path().join("assets");
+        fs::create_dir(&assets).unwrap();
+        let mut app = App::new();
+        crate::project::register_asset_source(&mut app, project.path());
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::world_serialization::WorldSerializationPlugin,
+            SceneFilePlugin,
+        ))
+        .register_type::<GeneratedTarget>();
+        let world = app.world_mut();
+        let source = world
+            .spawn((Name::new("Generated"), Transform::default()))
+            .id();
+        let asset =
+            encode_scene(world, &EntityHashSet::from_iter([source]), &[source], None).unwrap();
+        world.despawn(source);
+        fs::write(assets.join("linked.scn.ron"), asset).unwrap();
+        let handle = world
+            .resource::<AssetServer>()
+            .load("project://linked.scn.ron");
+        let root = world
+            .spawn((Transform::default(), DynamicWorldRoot(handle)))
+            .id();
+
+        fn wait_for_child(app: &mut App, root: Entity) -> Entity {
+            for _ in 0..200 {
+                app.update();
+                if let Some(children) = app.world().get::<Children>(root) {
+                    return children[0];
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            panic!("Linked scene did not spawn");
+        }
+
+        let child = wait_for_child(&mut app, root);
+        let world = app.world_mut();
+        let source = world
+            .spawn((Transform::default(), GeneratedTarget(child)))
+            .id();
+        let data = encode_scene(
+            world,
+            &EntityHashSet::from_iter([root, source, child]),
+            &[root, source],
+            None,
+        )
+        .unwrap();
+        assert_eq!(instance_references(data.as_bytes()).unwrap().len(), 1);
+        let roots = open(world, None, data.as_bytes()).unwrap();
+        let new_child = wait_for_child(&mut app, roots[0]);
+        assert_ne!(new_child, child);
+        assert_eq!(
+            app.world().get::<GeneratedTarget>(roots[1]).unwrap().0,
+            new_child
+        );
     }
 
     #[test]

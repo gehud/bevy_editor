@@ -24,8 +24,9 @@ scene. The standalone sample runs the gameplay systems. [Panel definitions](src/
 
 ## Milestones
 
-Scene edit history and recovery are in place, and milestone 2 is underway. Future asset operations can build on the document edit interface. Project integration can begin alongside authoring work. Play mode then
-has a document to run and a game target that understands its types.
+Milestone 1 is complete for editor authoring, and milestone 2 is underway. Asset operations can
+build on the document edit interface. Project integration can begin alongside authoring work.
+Play mode then has a document to run and a game target that understands its types.
 
 ### 1. Make scene edits reversible and recoverable
 
@@ -44,8 +45,16 @@ has a document to run and a game target that understands its types.
   component references and selection when the source keys survive a reload.
 - [x] Rebind scene history targets and component snapshots after linked reloads. Reflected
   field snapshots remap entity values and field types registered with entity mapping metadata.
-- [ ] Carry generated references through scene saves and define stable source keys for loaders
-  that recreate or reorder their source entities.
+- [x] Preserve reflected references to generated children across editor save, reopen and recovery.
+  The editor records the linked root, asset paths and source keys in a versioned RON comment and
+  resolves references as the linked assets finish spawning. The glTF loader uses scene, node,
+  primitive and light indices so changes to source-world allocation preserve identity.
+
+A custom loader must preserve its source entity IDs to participate in reload remapping. glTF
+identity follows the indices in the file. An export that renumbers those indices may change which
+entity a locator names. The stock Bevy loader can read the RON and skips the editor comment.
+Resolving those locators in a standalone game or inside a scene loaded as a linked asset is
+project integration work.
 
 [Scene history](src/scene_edit.rs) · [Deletion](src/scene_edit/deletion.rs) ·
 [Scene recovery](src/scene_file/recovery.rs)
@@ -54,7 +63,8 @@ has a document to run and a game target that understands its types.
 tab history isolation, recovery of an inactive dirty tab and external save conflicts. A desktop
 smoke test confirmed that deletion removes the rendered meshes and undo restores them. A forced
 editor shutdown left a recovery snapshot on disk, and a separate reopen test verified that the
-original scene file was preserved.
+original scene file was preserved. Headless reload and reopen tests verify references and history
+across fresh entity allocations and distinguish separate instances of the same linked asset.
 
 ### 2. Finish component and viewport authoring
 

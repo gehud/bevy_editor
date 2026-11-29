@@ -138,14 +138,122 @@ pub(crate) fn stop_recursive_instances(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub(crate) enum SourceEntity {
+    File(u64),
+    GltfScene(usize),
+    GltfNode(usize),
+    GltfPrimitive(usize, usize),
+    GltfLight(usize),
+}
+
+impl SourceEntity {
+    fn of(world: &World, source: Entity, entity: Entity) -> Self {
+        use bevy::gltf::GltfSceneEntityKey;
+        match world.get::<GltfSceneEntityKey>(entity) {
+            Some(GltfSceneEntityKey::Scene(index)) => Self::GltfScene(*index),
+            Some(GltfSceneEntityKey::Node(index)) => Self::GltfNode(*index),
+            Some(GltfSceneEntityKey::Primitive { node, primitive }) => {
+                Self::GltfPrimitive(*node, *primitive)
+            }
+            Some(GltfSceneEntityKey::Light(index)) => Self::GltfLight(*index),
+            None => Self::File(source.to_bits()),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum SourceAsset {
+    Path(String),
+    Transient(UntypedAssetId),
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct InstanceEntityKey {
     root: Entity,
-    sources: Vec<(UntypedAssetId, Entity)>,
+    sources: Vec<(SourceAsset, SourceEntity)>,
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct InstanceEntityKeys(HashMap<InstanceEntityKey, Entity>);
+struct InstanceEntityKeys {
+    live: HashMap<InstanceEntityKey, Entity>,
+    pending: EntityHashMap<InstanceEntityKey>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct SavedInstanceReference {
+    pub reference: u64,
+    pub root: u64,
+    pub sources: Vec<(String, SourceEntity)>,
+}
+
+pub(crate) fn save_instance_references(
+    world: &World,
+    authored: &bevy::ecs::entity::EntityHashSet,
+    keys: &EntityHashMap<Entity>,
+) -> Vec<SavedInstanceReference> {
+    let Some(instances) = world.get_resource::<InstanceEntityKeys>() else {
+        return Vec::new();
+    };
+    let mut references: Vec<_> = instances
+        .live
+        .iter()
+        .map(|(key, &entity)| (entity, key))
+        .chain(instances.pending.iter().map(|(&entity, key)| (entity, key)))
+        .filter_map(|(entity, key)| {
+            if !authored.contains(&key.root) {
+                return None;
+            }
+            let reference = keys.get(&entity)?.to_bits();
+            let root = keys.get(&key.root)?.to_bits();
+            let sources = key
+                .sources
+                .iter()
+                .map(|(asset, source)| match asset {
+                    SourceAsset::Path(path) => Some((path.clone(), *source)),
+                    SourceAsset::Transient(_) => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(SavedInstanceReference {
+                reference,
+                root,
+                sources,
+            })
+        })
+        .collect();
+    references.sort_by_key(|entry| entry.reference);
+    references.dedup_by_key(|entry| entry.reference);
+    references
+}
+
+pub(crate) fn restore_instance_references(
+    world: &mut World,
+    map: &EntityHashMap<Entity>,
+    entries: Vec<SavedInstanceReference>,
+) {
+    if entries.is_empty() {
+        return;
+    }
+    let mut instances = world.get_resource_or_insert_with(InstanceEntityKeys::default);
+    for entry in entries {
+        let (Some(reference), Some(root)) = (
+            Entity::try_from_bits(entry.reference),
+            Entity::try_from_bits(entry.root),
+        ) else {
+            continue;
+        };
+        if let (Some(&reference), Some(&root)) = (map.get(&reference), map.get(&root)) {
+            let sources = entry
+                .sources
+                .into_iter()
+                .map(|(path, source)| (SourceAsset::Path(path), source))
+                .collect();
+            instances
+                .pending
+                .insert(reference, InstanceEntityKey { root, sources });
+        }
+    }
+}
 
 /// Use source IDs scoped to the linked root and its nested assets. Runtime IDs
 /// may change when Bevy reconstructs an instance.
@@ -159,9 +267,15 @@ pub(crate) fn remap_reloaded_instances(world: &mut World) {
         ), Allow<Disabled>>()
         .iter(world)
         .filter_map(|(root, instance, dynamic, asset)| {
-            let asset = dynamic
-                .map(|root| root.id().untyped())
-                .or_else(|| asset.map(|root| root.id().untyped()))?;
+            let (id, path) = if let Some(root) = dynamic {
+                (root.id().untyped(), root.0.path())
+            } else {
+                let root = asset?;
+                (root.id().untyped(), root.0.path())
+            };
+            let asset = path.map_or(SourceAsset::Transient(id), |path| {
+                SourceAsset::Path(path.to_string())
+            });
             Some((root, **instance, asset))
         })
         .collect();
@@ -173,7 +287,15 @@ pub(crate) fn remap_reloaded_instances(world: &mut World) {
             spawner
                 .iter_instance_entity_mappings(instance)
                 .filter(move |&(_, entity)| scene_world.get_entity(entity).is_ok())
-                .map(move |(source, entity)| (entity, (root, (asset, source))))
+                .map(move |(source, entity)| {
+                    (
+                        entity,
+                        (
+                            root,
+                            (asset.clone(), SourceEntity::of(scene_world, source, entity)),
+                        ),
+                    )
+                })
         })
         .collect();
 
@@ -181,24 +303,34 @@ pub(crate) fn remap_reloaded_instances(world: &mut World) {
         .remove_resource::<InstanceEntityKeys>()
         .unwrap_or_default();
     previous
-        .0
+        .live
         .retain(|key, _| world.get_entity(key.root).is_ok());
     let mut replacements = EntityHashMap::default();
-    for (&entity, &(mut root, source)) in &members {
-        let mut sources = vec![source];
-        while let Some(&(parent, source)) = members.get(&root) {
-            root = parent;
-            sources.push(source);
+    for (&entity, (root, source)) in &members {
+        let mut root = *root;
+        let mut sources = vec![source.clone()];
+        while let Some((parent, source)) = members.get(&root) {
+            root = *parent;
+            sources.push(source.clone());
         }
         sources.reverse();
         let key = InstanceEntityKey { root, sources };
-        if let Some(old) = previous.0.insert(key, entity)
+        if let Some(old) = previous.live.insert(key, entity)
             && old != entity
             && world.get_entity(old).is_err()
         {
             replacements.insert(old, entity);
         }
     }
+    previous.pending.retain(|&old, key| {
+        if let Some(&entity) = previous.live.get(key)
+            && world.get_entity(entity).is_ok()
+        {
+            replacements.insert(old, entity);
+            return false;
+        }
+        world.get_entity(key.root).is_ok()
+    });
     world.insert_resource(previous);
     if replacements.is_empty() {
         return;
@@ -455,6 +587,58 @@ mod tests {
         assert_eq!(world.get::<Reference>(first_ref).unwrap().0, new_second);
         crate::scene_edit::step_history(world, true);
         assert_eq!(world.get::<Reference>(first_ref).unwrap().0, new_first);
+    }
+
+    #[test]
+    fn gltf_identity_ignores_source_world_entity_allocation() {
+        use bevy::gltf::GltfSceneEntityKey;
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+            crate::scene_file::SceneFilePlugin,
+        ))
+        .register_type::<GltfSceneEntityKey>()
+        .init_resource::<crate::editing::Selection>();
+        let mut source = World::new();
+        let key = GltfSceneEntityKey::Node(2);
+        let original_source = source.spawn((Transform::default(), key)).id();
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<WorldAsset>>()
+            .add(WorldAsset::new(source));
+        let root = app.world_mut().spawn(WorldAssetRoot(handle.clone())).id();
+        for _ in 0..4 {
+            app.update();
+        }
+        let world = app.world_mut();
+        let child = world.get::<Children>(root).unwrap()[0];
+        world
+            .resource_mut::<crate::editing::Selection>()
+            .select(child);
+
+        let mut replacement = World::new();
+        replacement.spawn(Transform::default());
+        let new_source = replacement.spawn((Transform::default(), key)).id();
+        assert_ne!(original_source, new_source);
+        world
+            .resource_mut::<Assets<WorldAsset>>()
+            .insert(handle.id(), WorldAsset::new(replacement))
+            .unwrap();
+        world.resource_scope(|world, mut spawner: Mut<WorldInstanceSpawner>| {
+            spawner
+                .update_spawned_instances(world, &[handle.id()])
+                .unwrap();
+        });
+        remap_reloaded_instances(world);
+        let selected = world
+            .resource::<crate::editing::Selection>()
+            .primary()
+            .unwrap();
+        assert_ne!(selected, child);
+        assert_eq!(world.get::<GltfSceneEntityKey>(selected), Some(&key));
     }
 
     #[test]

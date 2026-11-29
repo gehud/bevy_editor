@@ -225,6 +225,9 @@ pub(super) fn sync_inspector(
             let Some(info) = components.get_info(id) else {
                 continue;
             };
+            if info.type_id() == Some(TypeId::of::<bevy::gltf::GltfSceneEntityKey>()) {
+                continue;
+            }
             let title = card_title(info, &registry);
             if title.to_lowercase().contains(&state.filter) {
                 cards.push((id, info, title));

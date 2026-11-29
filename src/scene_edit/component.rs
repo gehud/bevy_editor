@@ -234,6 +234,7 @@ fn editor_managed(type_id: TypeId) -> bool {
         TypeId::of::<DynamicWorldRoot>(),
         TypeId::of::<EditorOnly>(),
         TypeId::of::<GlobalTransform>(),
+        TypeId::of::<bevy::gltf::GltfSceneEntityKey>(),
         TypeId::of::<InheritedVisibility>(),
         TypeId::of::<Node>(),
         TypeId::of::<ViewVisibility>(),
