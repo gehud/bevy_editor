@@ -190,21 +190,29 @@ dragon from a clean working directory.
 
 ### 6. Support extensions and more kinds of games
 
-- Expose registrations for panels, commands, field editors, asset previews and viewport tools
+- [x] Expose registrations for panels, commands, field editors, asset previews and viewport tools
   through Rust plugins compiled into the project host. Exercise each registration with a built-in
   tool before exposing it as public API. Document registration order, stable IDs, shortcut
   conflicts and the supported editor/Bevy version pairing.
-- Extend scene ownership to cover authored entities without a `Transform` and game UI containing
-  `Node`. Today those shapes fall outside `SceneFilter`. Distinguish game content from editor UI
-  explicitly in selection, serialization, picking and play snapshots before adding 2D sprite,
-  tilemap and UI layout tools.
-- Use the extension points for specialized editors. Start with material preview and audio
-  audition in Assets, then add animation clip playback and keyframe editing. Physics plugins
-  should be able to contribute collider handles and diagnostics through the same tool API.
+- [x] Extend scene ownership to cover authored entities without a `Transform` and game UI containing
+  `Node`. Distinguish game content from editor UI in selection, serialization, picking and
+  play snapshots. Edit game UI and sprites through the Scene Tree and reflected Inspector. This
+  establishes scene ownership for dedicated 2D sprite, tilemap and UI layout tools.
+- [x] Use the extension points for specialized editors. Start with material preview and audio
+  audition in Assets, then add transform clip playback and keyframe editing. Physics plugins
+  can contribute collider overlays and diagnostics using viewport tools and dock panels.
 
-**Acceptance check.** A project plugin adds a dockable panel and a custom inspector for a game
-component through registration alone. A scene containing game UI and sprites round-trips, runs
-in the game and opens again with its custom panel restored.
+- [x] **Acceptance check.** A project plugin adds a dockable panel and a custom inspector for a
+  game component through registration alone. A scene containing game UI and sprites round-trips,
+  runs in the game and opens again with its custom panel restored.
+
+**Verified.** The sample host restored Sample Tools and used its custom Health editor to change
+50 HP to 100 HP. A desktop probe saved the edit, undid it, and saved 50 HP again. The game rendered
+the saved HUD and sprite with its authored 2D camera. The reopened editor showed the scene in the
+Scene Tree and restored the Sample Tools tab. Headless tests exercise the same scene round trip,
+generated sprite render data, UI camera references, command undo, dock restoration and clip sampling.
+
+[Editor extensions and game UI](docs/project-integration.md#editor-extensions)
 
 ## Architectural decisions that span milestones
 

@@ -95,3 +95,52 @@ Set `BEVY_EDITOR_STATE_DIR` to use a different directory.
 The **Project Settings** screen also edits the local shortcuts. Use Bevy physical key names such
 as `KeyF` or `F2`. Undo, copy, paste and duplicate use Ctrl (Command on macOS). Redo also uses
 Shift. **Project → Reset Dock Layout** restores the default panel arrangement.
+
+## Editor extensions
+
+Compile extensions into the project's editor binary as ordinary Rust plugins. Use the
+editor checkout's pinned `bevy/` submodule for both the editor host and game. This API
+pairs Bevy Editor 0.1.0 with the Bevy 0.20.1 fork on `editor/0.20`. Use the exact
+editor and Bevy revisions recorded by the project. Rebuild the host when changing either version.
+
+Add the extension plugin in the `run_project_editor` configuration callback, after
+the editor has installed its built-ins. Register during `Plugin::build`. The editor
+restores the dock in PreStartup and creates its panel contents in Startup. Panels
+and viewport overlays are retained while users move or hide their dock tabs.
+
+| Registration on `bevy_editor::extensions::EditorAppExt` | Use |
+| --- | --- |
+| `register_editor_panel` | Supply a scene factory and a stable, project-qualified ID such as `my-game.physics`. Open the panel from a dock's **+** menu. The workspace restores its position by ID. |
+| `register_editor_command` | Supply a world callback and an optional physical key. Call it by ID through `run_editor_command` from a custom button. |
+| `register_field_editor` | Replace the fields inside a reflected component's card for a single selection. The factory receives the component and an edit context. Use the context to queue undoable field changes, and query live values from your widgets' update systems. The standard fields remain available for multi-selection. |
+| `register_asset_preview` | Supply a scene factory for a Bevy asset type. It receives the full source-qualified path, including any loader label. Register the asset type and loader through the project's normal Bevy plugin. |
+| `register_viewport_tool` | Supply overlay nodes for each `ViewportSlot`. A physics plugin can draw collider controls here and put diagnostic views in a dock panel. Use `viewport_ray` for pointer rays and `edit_scene_field` to commit an undoable change after a drag. |
+
+Use stable IDs for commands and tools as well as panels. Titles can change independently.
+The first registration wins when plugins supply the same ID, field type, or preview
+type. A command shortcut also belongs to the first registration that claims it. Extension
+shortcuts use Ctrl+Alt on Linux and Windows, or Cmd+Alt on macOS, plus the registered
+key. Shortcut dispatch is suspended when editing text or when Project Settings is open.
+
+The sample host registers **Sample Tools** and a custom **Health** editor. Its
+**Restore full health** button edits the selected entity through scene history.
+[Sample editor plugin](../examples/sample_project/src/bin/editor.rs)
+
+## Game UI, sprites and transform clips
+
+Scene documents include game UI nodes, sprites and entities with no transform. Loaded
+entities are automatically owned by the document. When spawning such entities directly
+into an editor app, attach `bevy_editor::editing::SceneContent` to each authored entity.
+Use `EditorOnly` on extension-owned entities with transforms, such as preview meshes and
+cameras. The editor keeps game UI out of its picking and rendering. Select game UI
+through the Scene Tree, edit its reflected properties in the Inspector, and use Play to
+see the layout and sprites with the game's camera.
+
+The Assets Inspector previews glTF materials on a lit sphere and auditions audio files
+supported by the project's Bevy loaders. In the **Animation** panel, select an entity
+with a `TransformClip` component, pose it, and use **Capture Keyframe** to append a
+local transform key. Edit key times and poses in the Inspector. A clip needs at least
+two keys with distinct, non-negative times. **Preview Mesh** plays the clip on a
+separate copy of the selected standard-material mesh. The game runner plays the
+authored clip through Bevy when it loads the scene for entities without an existing
+animation player.
