@@ -9,6 +9,7 @@ use std::{
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use bevy::{
@@ -48,7 +49,7 @@ struct Running {
     child: Child,
     input: ChildStdin,
     output: Mutex<Receiver<Output>>,
-    exited: Option<ExitStatus>,
+    exited: Option<(ExitStatus, Instant)>,
     _scene: tempfile::NamedTempFile,
 }
 
@@ -288,12 +289,23 @@ pub(crate) fn poll(world: &mut World) {
                 }
             }
         }
-        match running
+        let exit = running
             .exited
-            .map_or_else(|| running.child.try_wait(), |status| Ok(Some(status)))
-        {
+            .map_or_else(|| running.child.try_wait(), |(status, _)| Ok(Some(status)));
+        match exit {
             Ok(None) => {}
-            Ok(Some(status)) if !drained => running.exited = Some(status),
+            Ok(Some(status))
+                if !drained
+                    && running.exited.is_none_or(|(_, observed)| {
+                        observed.elapsed() < Duration::from_millis(250)
+                    }) =>
+            {
+                // Let the readers forward the final lines. A descendant can keep a pipe
+                // open after the game exits, so stop waiting after a short grace period.
+                running
+                    .exited
+                    .get_or_insert_with(|| (status, Instant::now()));
+            }
             Ok(Some(status)) => {
                 project_host::append_log(world, &format!("Game exited ({status})."));
                 if !status.success() {

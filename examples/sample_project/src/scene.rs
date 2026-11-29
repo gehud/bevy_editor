@@ -96,7 +96,7 @@ pub struct Unit {
 }
 
 /// Turns every [`Spinner`].
-pub fn spin(time: Res<Time>, mut spinners: Query<(&Spinner, &mut Transform)>) {
+pub(super) fn spin(time: Res<Time>, mut spinners: Query<(&Spinner, &mut Transform)>) {
     for (spinner, mut transform) in &mut spinners {
         if let Ok(axis) = Dir3::new(spinner.axis) {
             transform.rotate_axis(axis, spinner.speed * time.delta_secs());

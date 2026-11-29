@@ -156,7 +156,7 @@ fn build(
             let relative = if let Some(existing) = copied.get(&from) {
                 existing.clone()
             } else {
-                let relative = Path::new("assets").join(&name);
+                let relative = PathBuf::from(format!("assets/{name}"));
                 copy_assets(&from, &stage.path().join(&relative))?;
                 copied.insert(from, relative.clone());
                 relative

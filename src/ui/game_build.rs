@@ -12,6 +12,7 @@ use bevy::{
 };
 
 use crate::{
+    ProjectRoot,
     game_package::{self, PackageBuild, Profile},
     project::{ProjectResult, ProjectSettings},
     project_host,
@@ -22,6 +23,9 @@ use super::{
     project_menu::{EditorRoot, InitialValue, SettingsWindow, settings_button, show_console},
     style::{Weight, colors, ink, label, text},
 };
+
+#[derive(Component, Clone, Default)]
+struct BuildError;
 
 #[derive(Component, Clone, Copy)]
 enum Field {
@@ -45,7 +49,11 @@ pub(super) fn show(world: &mut World) -> ProjectResult<()> {
         .resource::<SceneDocuments>()
         .current_path()
         .ok_or("Save the active scene before building")?;
-    let summary = format!("Saved scene · {}", scene.display());
+    let scene_name = world
+        .get_resource::<ProjectRoot>()
+        .and_then(|root| scene.strip_prefix(&root.0).ok())
+        .unwrap_or_else(|| scene.file_name().map_or(scene, std::path::Path::new));
+    let summary = format!("Saved scene · {}", scene_name.display());
     let binary = world
         .get_resource::<ProjectSettings>()
         .ok_or("Open a game project first")?
@@ -75,11 +83,13 @@ pub(super) fn show(world: &mut World) -> ProjectResult<()> {
             Children [
                 @text("Build Game", 16.0, Weight::Medium, ink::E6)
                 --
-                @label(summary, ink::DIM)
+                @label(summary, ink::DIM) TextLayout { linebreak: LineBreak::WordOrCharacter }
                 --
                 @field(Field::Binary, "Cargo binary", binary)
                 --
                 @field(Field::Target, "Target triple (blank for Cargo default)", String::new())
+                --
+                @label("", ink::DADA) BuildError Node { display: Display::None }
                 --
                 Node { column_gap: px(8), justify_content: JustifyContent::End }
                 Children [
@@ -150,9 +160,19 @@ fn build(event: On<Activate>, profiles: Query<&Profile>, mut commands: Commands)
                     world.despawn(dialog);
                 }
                 world.resource_mut::<InputFocus>().clear();
+                show_console(world);
             }
-            Err(error) => project_host::report(world, format!("Could not build game: {error}")),
+            Err(error) => {
+                let message = format!("Could not build game: {error}");
+                for (mut text, mut node) in world
+                    .query_filtered::<(&mut Text, &mut Node), With<BuildError>>()
+                    .iter_mut(world)
+                {
+                    text.0.clone_from(&message);
+                    node.display = Display::Flex;
+                }
+                project_host::report(world, message);
+            }
         }
-        show_console(world);
     });
 }

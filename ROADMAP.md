@@ -17,8 +17,9 @@ failure and build a standalone game from the same project.
 | Scene documents | File → New, Open, Save and Save As operate on scene tabs. Switching tabs suspends inactive entities and restores selection and root order. Each tab has undo/redo and a saved revision. Tabs mark unsaved edits, and close or quit offers Save, Discard and Cancel. Scene files use Bevy RON. Opening validates hierarchy links. Saving rejects ephemeral handles, detects external file changes and replaces the destination through a temporary file. File → Recover Scene opens autosave snapshots in an unsaved tab. | [Scene files and tabs](src/scene_file.rs) · [File menu](src/ui/title_bar.rs) |
 | Assets and linked scenes | The Assets pane indexes the project's assets and read-only embedded assets in the background. It shows texture thumbnails, loader-produced labels and a glTF scene preview. Import source files, create reusable scenes, and move, rename or delete project assets after reviewing references. Drop a scene file or glTF scene label to create a linked instance. Edit linked scene sources in their own tabs or override supported fields on one instance. | [Asset catalog](src/ui/asset_browser/catalog.rs) · [Project assets](src/project_assets.rs) · [Scene overrides](src/scene_instance/overrides.rs) |
 
-The Console displays editor-host build diagnostics. Resources and Systems are placeholders.
-The title bar has Play and Pause controls. The standalone sample runs the gameplay systems. [Panel definitions](src/ui/panels.rs) ·
+The title bar runs and controls a separate game process. Console displays editor-host and
+game build diagnostics, game output and exit status. Resources and Systems show the editor
+world or the connected game session. [Game session](src/game_session.rs) ·
 [Sample game entry point](examples/sample_project/src/main.rs)
 
 ## Milestones
@@ -164,21 +165,21 @@ reordering, missing panels, viewport camera state and restored shortcuts.
 
 ### 5. Play, debug and build the game
 
-- Launch a project game process with a snapshot of the active document, the project's loaders
+- [x] Launch a project game process with a snapshot of the active document, the project's loaders
   and gameplay plugins. Give the game ownership of its camera, input and simulation clock. A
   separate process lets the developer stop or recover a crashed game while the editor retains
   its scene, selection and history.
-- Wire Play and Stop first. Add Pause and single-step through a small session protocol once the
+- [x] Wire Play and Stop first. Add Pause and single-step through a small session protocol once the
   runner can acknowledge state changes. Feed build errors, logs and exit status into Console.
   Give Resources and Systems a read-only view first, with a visible distinction between the
   editor world and a connected game session.
-- Add a build profile and target selector around Cargo. Package the selected scene and required
+- [ ] Add a build profile and target selector around Cargo. Package the selected scene and required
   assets with the game executable, including any project asset-source mapping used in saved
   references. Exercise the packaged game from outside the checkout.
 
-**Acceptance check.** Change the sample turret's spin speed, play the unsaved scene, pause and
-step it, then stop. The authored transform and undo history survive. Build the saved scene and
-launch the result from a clean directory with its textures and linked models present.
+- [ ] **Acceptance check.** Change the sample turret's spin speed, play the unsaved scene, pause and
+  step it, then stop. The authored transform and undo history survive. Build the saved scene and
+  launch the result from a clean directory with its textures and linked models present.
 
 ### 6. Support extensions and more kinds of games
 
