@@ -61,8 +61,9 @@ original scene file was preserved.
 - [x] Add orthographic axis views and frame selection. Scroll zooms in an orthographic view,
   and starting fly navigation returns that viewport to perspective.
 - [x] Edit the active enum payload and existing list and array elements through reflection.
+- [x] Explain why computed, immutable and unsupported fields are read-only.
 - [ ] Add list insertion and removal, map and set editing, and type-compatible handle pickers
-  backed by the asset catalog. Explain read-only fields that are immutable or lack editing metadata.
+  backed by the asset catalog.
 - [ ] Add duplicate and copy/paste for subtrees with internal reference remapping. Support
   editing shared components across a selection, including mixed values. Use the same edit
   operations for an inspector field, a shortcut and a viewport handle.

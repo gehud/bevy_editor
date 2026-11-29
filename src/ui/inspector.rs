@@ -465,7 +465,7 @@ fn card(
         Some((t, reflect.reflect(entity)?))
     });
 
-    let fields: Vec<Box<dyn Scene>> = match reflected {
+    let mut fields: Vec<Box<dyn Scene>> = match reflected {
         None => vec![Box::new(bsn! {
             @text("Not reflected", 11.0, Weight::Regular, ink::DIM)
         })],
@@ -498,6 +498,20 @@ fn card(
             struct_fields(value.as_partial_reflect(), "", &cx, 0)
         }
     };
+
+    let read_only_reason = match type_id {
+        Some(t) if t == TypeId::of::<GlobalTransform>() => Some("Computed from the hierarchy"),
+        _ if reflected.is_some() && !info.mutable() => Some("Immutable component"),
+        _ => None,
+    };
+    if let Some(reason) = read_only_reason {
+        fields.insert(
+            0,
+            Box::new(bsn! {
+                @text(reason, 11.0, Weight::Regular, ink::DIM)
+            }),
+        );
+    }
 
     let is_transform = type_id
         .is_some_and(|t| t == TypeId::of::<Transform>() || t == TypeId::of::<GlobalTransform>());
@@ -968,7 +982,29 @@ fn field(
         let members = struct_fields(value, &path, cx, depth + 1);
         return field_group(caption, members);
     }
-    read_only_field(caption, bind(path, FieldKind::ReadOnly))
+    let reason = match value.reflect_ref() {
+        ReflectRef::Map(_) | ReflectRef::Set(_) => "Collection editing unavailable",
+        _ if nested
+            || matches!(
+                value.reflect_ref(),
+                ReflectRef::List(_) | ReflectRef::Array(_)
+            ) =>
+        {
+            "Inspector nesting limit reached"
+        }
+        _ => "No editor for this type",
+    };
+    captioned(
+        caption,
+        Box::new(bsn! {
+            Node { flex_direction: FlexDirection::Column, row_gap: px(2) }
+            Children [
+                @{read_only_field(None, bind(path, FieldKind::ReadOnly))}
+                --
+                @text(reason, 11.0, Weight::Regular, ink::DIM)
+            ]
+        }),
+    )
 }
 
 fn collection_item(
