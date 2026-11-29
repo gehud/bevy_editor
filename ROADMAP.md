@@ -94,7 +94,7 @@ across fresh entity allocations and distinguish separate instances of the same l
   operations for an inspector field, a shortcut and a viewport handle.
 - [ ] Extend the gizmo with local/world axes, a choice of pivot, group transforms and editable
   snap increments. Verify that selecting both a parent and child applies the group delta once.
-  Fix the stretched frame when a viewport render target resizes.
+- [x] Update the viewport camera and projection in the same frame as its render target resizes.
 
 **Verified.** The sample editor picker added `Health` and changed `Team` from Red to Blue. Tests
 cover component requirements, undoing payload and collection item edits, restoring enum variants

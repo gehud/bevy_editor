@@ -15,13 +15,20 @@
 //! any text field so W/A/S/D don't type into it.
 
 use bevy::{
-    camera::{RenderTarget, ScalingMode, primitives::Aabb, visibility::RenderLayers},
+    camera::{
+        RenderTarget, RenderTargetInfo, ScalingMode,
+        primitives::Aabb,
+        visibility::{RenderLayers, update_frusta},
+    },
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     input_focus::InputFocus,
     platform::collections::HashSet,
     prelude::*,
     render::render_resource::TextureFormat,
-    ui::{UiGlobalTransform, UiSystems, widget::ViewportNode},
+    ui::{
+        UiGlobalTransform, UiSystems,
+        widget::{ViewportNode, update_viewport_render_target_size},
+    },
     ui_widgets::TextInput,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
@@ -75,7 +82,13 @@ impl Plugin for EditorCameraPlugin {
             )
             // After layout, so a viewport that just became visible renders in the same frame
             // instead of showing an empty image for one frame.
-            .add_systems(PostUpdate, pause_hidden_cameras.after(UiSystems::Layout));
+            .add_systems(PostUpdate, pause_hidden_cameras.after(UiSystems::Layout))
+            .add_systems(
+                PostUpdate,
+                sync_viewport_camera_targets
+                    .after(update_viewport_render_target_size)
+                    .before(update_frusta),
+            );
     }
 }
 
@@ -244,6 +257,31 @@ fn pause_hidden_cameras(
                 camera.is_active = visible;
             }
         }
+    }
+}
+
+/// The normal camera update runs before UI layout and sees image resize events next frame.
+fn sync_viewport_camera_targets(
+    images: Res<Assets<Image>>,
+    mut cameras: Query<(&RenderTarget, &mut Camera, &mut Projection), With<EditorCamera>>,
+) {
+    for (target, mut camera, mut projection) in &mut cameras {
+        let Some(image) = target.as_image().and_then(|handle| images.get(handle)) else {
+            continue;
+        };
+        let size = image.size();
+        if camera.physical_target_size() == Some(size) {
+            continue;
+        }
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: size,
+            scale_factor: 1.0,
+        });
+        let Some(logical) = camera.logical_viewport_size() else {
+            continue;
+        };
+        projection.update(logical.x, logical.y);
+        camera.computed.clip_from_view = projection.get_clip_from_view();
     }
 }
 
