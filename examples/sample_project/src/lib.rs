@@ -2,4 +2,4 @@
 
 mod scene;
 
-pub use scene::{Health, SampleAssetSources, SampleGameplay, SampleRegistrations};
+pub use scene::{Health, SampleGameplay, SampleRegistrations};

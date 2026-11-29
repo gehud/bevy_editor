@@ -3,24 +3,9 @@
 use std::path::Path;
 
 use bevy::{
-    asset::{
-        io::{AssetSourceBuilder, embedded::EmbeddedAssetRegistry},
-        uuid_handle,
-    },
+    asset::{io::embedded::EmbeddedAssetRegistry, uuid_handle},
     prelude::*,
 };
-
-/// Registers disk asset sources before the standalone game's AssetPlugin.
-pub struct SampleAssetSources;
-
-impl Plugin for SampleAssetSources {
-    fn build(&self, app: &mut App) {
-        let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/assets");
-        for source in ["project", "sample_project"] {
-            app.register_asset_source(source, AssetSourceBuilder::platform_default(assets, None));
-        }
-    }
-}
 
 /// Shared registration for the game and every editor host.
 pub struct SampleRegistrations;

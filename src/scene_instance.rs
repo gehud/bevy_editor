@@ -362,15 +362,17 @@ pub(crate) fn remap_reloaded_instances(world: &mut World) {
     if replacements.is_empty() {
         return;
     }
-    crate::scene_edit::cancel_previews(world);
+    if world.contains_resource::<SceneDocuments>() {
+        crate::scene_edit::cancel_previews(world);
+    }
     remap_references(world, &replacements);
     if let Some(mut selection) = world.get_resource_mut::<crate::editing::Selection>() {
         selection.remap(&replacements);
     }
     let registry = world.resource::<AppTypeRegistry>().clone();
-    world
-        .resource_mut::<SceneDocuments>()
-        .remap_instance_history(&replacements, &registry.read());
+    if let Some(mut documents) = world.get_resource_mut::<SceneDocuments>() {
+        documents.remap_instance_history(&replacements, &registry.read());
+    }
 }
 
 struct ReferenceRemapper<'a> {

@@ -54,9 +54,8 @@ impl Plugin for SceneFilePlugin {
             .register_disabling_component::<InactiveScene>();
         app.world_mut()
             .register_disabling_component::<DeletedScene>();
-        app.register_type::<InstanceOverrides>()
-            .init_asset_loader::<loader::EditorSceneLoader>()
-            .init_resource::<SceneDocuments>()
+        register_scene_loader(app);
+        app.init_resource::<SceneDocuments>()
             .init_resource::<RootOrder>()
             .init_resource::<recovery::Recovery>()
             .init_resource::<SceneReloads>()
@@ -555,6 +554,37 @@ fn save_from_dialog(world: &mut World, save_as: bool) -> Result<bool, Box<dyn st
     };
     save_tab(world, &path)?;
     Ok(true)
+}
+
+pub(crate) fn play_snapshot(world: &mut World) -> Result<String, Box<dyn std::error::Error>> {
+    cancel_previews(world);
+    let entities = scene_entities(world);
+    let documents = world.resource::<SceneDocuments>();
+    encode_scene(
+        world,
+        &entities,
+        &world.resource::<RootOrder>().entities,
+        documents.current_path(),
+    )
+}
+
+pub(crate) fn load_game_scene(
+    world: &mut World,
+    path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = fs::read(path)?;
+    let mut scene = decode(world, &bytes)?;
+    attach_overrides(&mut scene, &bytes).map_err(|error| error.to_string())?;
+    let references = instance_references(&bytes)?;
+    let mut map = EntityHashMap::default();
+    scene.write_to_world(world, &mut map)?;
+    crate::scene_instance::restore_instance_references(world, &map, references);
+    Ok(())
+}
+
+pub(crate) fn register_scene_loader(app: &mut App) {
+    app.register_type::<InstanceOverrides>()
+        .init_asset_loader::<loader::EditorSceneLoader>();
 }
 
 pub(crate) fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Error>> {

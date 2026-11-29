@@ -110,11 +110,21 @@ impl BuildStatus {
 
 pub(crate) fn report(world: &mut World, message: String) {
     warn!("{message}");
-    let mut status = world.resource_mut::<BuildStatus>();
-    if !status.text.is_empty() {
-        status.text.push('\n');
+    append_log(world, &message);
+}
+
+pub(crate) fn append_log(world: &mut World, message: &str) {
+    if message.is_empty() {
+        return;
     }
-    status.text.push_str(&message);
+    const LIMIT: usize = 64 * 1024;
+    let mut status = world.resource_mut::<BuildStatus>();
+    status.text.push_str(message);
+    status.text.push('\n');
+    if status.text.len() > LIMIT {
+        let start = status.text.ceil_char_boundary(status.text.len() - LIMIT);
+        status.text.drain(..start);
+    }
 }
 
 pub(crate) fn recent_projects() -> Vec<PathBuf> {
@@ -214,9 +224,17 @@ struct Launch {
     artifact: Option<Artifact>,
 }
 
-struct Artifact {
-    executable: PathBuf,
-    library_path: Option<std::ffi::OsString>,
+pub(crate) struct Artifact {
+    pub executable: PathBuf,
+    library_path: std::ffi::OsString,
+}
+
+impl Artifact {
+    pub(crate) fn command(&self) -> Command {
+        let mut command = Command::new(&self.executable);
+        command.env(library_path_variable(), &self.library_path);
+        command
+    }
 }
 
 fn library_path_variable() -> &'static str {
@@ -230,6 +248,22 @@ fn library_path_variable() -> &'static str {
 }
 
 fn build(root: &Path, settings: &ProjectSettings) -> (ProjectResult<Artifact>, String) {
+    build_binary(
+        root,
+        &settings.package,
+        &settings.editor_target,
+        &settings.editor_features,
+        &[],
+    )
+}
+
+pub(crate) fn build_binary(
+    root: &Path,
+    package: &str,
+    binary: &str,
+    features: &[String],
+    options: &[&str],
+) -> (ProjectResult<Artifact>, String) {
     let mut log = String::new();
     let result = (|| {
         let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
@@ -238,14 +272,13 @@ fn build(root: &Path, settings: &ProjectSettings) -> (ProjectResult<Artifact>, S
             "build",
             "--message-format=json",
             "--package",
-            &settings.package,
+            package,
             "--bin",
-            &settings.editor_target,
+            binary,
         ]);
-        if !settings.editor_features.is_empty() {
-            command
-                .arg("--features")
-                .arg(settings.editor_features.join(","));
+        command.args(options);
+        if !features.is_empty() {
+            command.arg("--features").arg(features.join(","));
         }
         let output = command.output()?;
         log.push_str(&String::from_utf8_lossy(&output.stderr));
@@ -261,7 +294,7 @@ fn build(root: &Path, settings: &ProjectSettings) -> (ProjectResult<Artifact>, S
                     }
                 }
                 Some("compiler-artifact")
-                    if message["target"]["name"].as_str() == Some(&settings.editor_target)
+                    if message["target"]["name"].as_str() == Some(binary)
                         && let Some(path) = message["executable"].as_str() =>
                 {
                     executable = Some(PathBuf::from(path));
@@ -272,7 +305,8 @@ fn build(root: &Path, settings: &ProjectSettings) -> (ProjectResult<Artifact>, S
         if !output.status.success() {
             return Err(format!("Cargo failed ({})", output.status).into());
         }
-        let executable = executable.ok_or("Cargo produced no editor executable")?;
+        let executable =
+            executable.ok_or("Cargo produced no executable for the selected binary")?;
         let target = executable
             .parent()
             .ok_or("Cargo executable has no parent")?;
@@ -293,7 +327,7 @@ fn build(root: &Path, settings: &ProjectSettings) -> (ProjectResult<Artifact>, S
         ));
         Ok(Artifact {
             executable,
-            library_path: Some(env::join_paths(paths)?),
+            library_path: env::join_paths(paths)?,
         })
     })();
     (result, log)
@@ -315,11 +349,8 @@ fn launch(world: &mut World, launch: Launch) -> ProjectResult<()> {
     }
     workspace::save_now(world)?;
     let mut child = if let Some(artifact) = &launch.artifact {
-        let mut command = Command::new(&artifact.executable);
+        let mut command = artifact.command();
         command.env_remove(STOCK);
-        if let Some(path) = &artifact.library_path {
-            command.env(library_path_variable(), path);
-        }
         command
     } else {
         let mut command = Command::new(env::current_exe()?);
@@ -466,11 +497,11 @@ edition = "2024"
 default-run = "{package}"
 
 [features]
-editor = ["dep:bevy_editor", "bevy_editor/dev"]
+editor = ["bevy_editor/dev"]
 
 [dependencies]
 bevy = {{ path = {bevy} }}
-bevy_editor = {{ path = {editor}, optional = true, default-features = false }}
+bevy_editor = {{ path = {editor}, default-features = false }}
 
 [[bin]]
 name = "editor"
@@ -504,8 +535,12 @@ impl Plugin for Gameplay {
             r#"use bevy::prelude::*;
 use {library}::{{GameRegistrations, Gameplay}};
 
-fn main() {{
-    App::new().add_plugins((DefaultPlugins, GameRegistrations, Gameplay)).run();
+fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {{
+    let mut app = App::new();
+    bevy_editor::game_runtime::configure_game(&mut app, env!("CARGO_MANIFEST_DIR"))?;
+    app.add_plugins((GameRegistrations, Gameplay));
+    let exit = app.run();
+    std::process::exit(if exit.is_success() {{ 0 }} else {{ 1 }});
 }}
 "#
         ),

@@ -368,14 +368,32 @@ fn play_controls() -> impl Scene {
         BackgroundColor(colors::ITEM_BG)
         BorderColor { top: colors::ITEM_BORDER, bottom: colors::ITEM_BORDER, left: colors::ITEM_BORDER, right: colors::ITEM_BORDER }
         Children [
-            Button
-            Node
-            Children [ @icon_sq(icons::PLAY, 13.333, ink::E6) ]
+            @game_button("Play", crate::game_session::play)
             --
-            Button
-            Node { width: px(13.333), height: px(13.333), align_items: AlignItems::Center, justify_content: JustifyContent::Center }
-            Children [ @icon(icons::PAUSE, 8.578, 11.174, ink::E6) ]
+            @game_button("Stop", crate::game_session::stop)
         ]
+    }
+}
+
+#[derive(Component, Clone)]
+struct GameAction(fn(&mut World));
+
+fn game_button(title: &'static str, action: fn(&mut World)) -> impl Scene {
+    let action = GameAction(action);
+    bsn! {
+        Button
+        TabIndex(0)
+        Node { height: percent(100), padding: UiRect::horizontal(px(3)), align_items: AlignItems::Center }
+        HoverBackground { normal: Color::NONE, hover: colors::TOGGLE_ACTIVE_BG }
+        action
+        on(game_action)
+        Children [ @label(title, ink::E6) Pickable::IGNORE ]
+    }
+}
+
+fn game_action(event: On<Activate>, actions: Query<&GameAction>, mut commands: Commands) {
+    if let Ok(&GameAction(action)) = actions.get(event.entity) {
+        commands.queue(action);
     }
 }
 
