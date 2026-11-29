@@ -173,13 +173,20 @@ reordering, missing panels, viewport camera state and restored shortcuts.
   runner can acknowledge state changes. Feed build errors, logs and exit status into Console.
   Give Resources and Systems a read-only view first, with a visible distinction between the
   editor world and a connected game session.
-- [ ] Add a build profile and target selector around Cargo. Package the selected scene and required
+- [x] Add a build profile and target selector around Cargo. Package the selected scene and required
   assets with the game executable, including any project asset-source mapping used in saved
   references. Exercise the packaged game from outside the checkout.
 
-- [ ] **Acceptance check.** Change the sample turret's spin speed, play the unsaved scene, pause and
+- [x] **Acceptance check.** Change the sample turret's spin speed, play the unsaved scene, pause and
   step it, then stop. The authored transform and undo history survive. Build the saved scene and
   launch the result from a clean directory with its textures and linked models present.
+
+**Verified.** The sample game ran with the unsaved turret speed. Pause and Step were
+acknowledged, and Stop preserved the editor selection and authored transform. Undo restored
+the original speed. The Linux Dev package rendered the saved scene, checker texture and linked
+dragon from a clean working directory.
+
+[Project integration and game builds](docs/project-integration.md)
 
 ### 6. Support extensions and more kinds of games
 
