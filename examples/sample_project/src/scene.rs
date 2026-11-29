@@ -1,7 +1,4 @@
-//! The sample game's components and scene.
-//!
-//! The editor's `open_sample_project` example includes this file with `#[path]`, so it must only
-//! use `bevy` APIs.
+//! The sample game's reflected components, procedural assets, and simulation.
 
 use std::path::Path;
 
@@ -10,32 +7,35 @@ use bevy::{
         io::{AssetSourceBuilder, embedded::EmbeddedAssetRegistry},
         uuid_handle,
     },
-    gltf::GltfAssetLabel,
     prelude::*,
 };
 
-/// Registers the same disk and embedded assets in the game and the editor example.
-pub struct SampleAssetsPlugin {
-    pub project_root: &'static str,
+/// Registers disk asset sources before the standalone game's AssetPlugin.
+pub struct SampleAssetSources;
+
+impl Plugin for SampleAssetSources {
+    fn build(&self, app: &mut App) {
+        let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/assets");
+        for source in ["project", "sample_project"] {
+            app.register_asset_source(source, AssetSourceBuilder::platform_default(assets, None));
+        }
+    }
 }
 
-impl Plugin for SampleAssetsPlugin {
+/// Shared registration for the game and every editor host.
+pub struct SampleRegistrations;
+
+impl Plugin for SampleRegistrations {
     fn build(&self, app: &mut App) {
-        // Leave the editor's default asset source available for its own icons and shaders.
-        let assets = format!("{}/assets", self.project_root);
-        app.register_asset_source(
-            "project",
-            AssetSourceBuilder::platform_default(&assets, None),
-        );
-        app.register_asset_source(
-            "sample_project",
-            AssetSourceBuilder::platform_default(&assets, None),
-        );
+        app.register_type::<Spinner>()
+            .register_type::<Health>()
+            .register_type::<Unit>()
+            .add_systems(Startup, register_procedural_assets);
     }
 
     fn finish(&self, app: &mut App) {
         // Use the same embedded paths when this module is compiled into the editor example.
-        let source = Path::new(self.project_root).join("src/embedded");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/embedded");
         let registry = app.world().resource::<EmbeddedAssetRegistry>();
         let assets: [(&str, &'static [u8]); 2] = [
             (
@@ -57,20 +57,19 @@ impl Plugin for SampleAssetsPlugin {
     }
 }
 
-/// Registers the sample's reflected types (so editors can show and edit them).
-pub struct SampleTypesPlugin;
+/// The standalone game's systems are installed independently of the registrations.
+pub struct SampleGameplay;
 
-impl Plugin for SampleTypesPlugin {
+impl Plugin for SampleGameplay {
     fn build(&self, app: &mut App) {
-        app.register_type::<Spinner>()
-            .register_type::<Health>()
-            .register_type::<Unit>();
+        app.add_systems(Update, spin);
     }
 }
 
 /// Rotates the entity around `axis`.
 #[derive(Component, Reflect, Clone)]
 #[reflect(Component)]
+#[type_path = "open_sample_project::scene"]
 pub struct Spinner {
     /// Radians per second.
     pub speed: f32,
@@ -79,6 +78,7 @@ pub struct Spinner {
 
 #[derive(Component, Reflect, Clone)]
 #[reflect(Component, Default)]
+#[type_path = "open_sample_project::scene"]
 pub struct Health {
     pub current: u32,
     pub max: u32,
@@ -112,6 +112,7 @@ pub struct Stats {
 
 #[derive(Component, Reflect, Clone)]
 #[reflect(Component)]
+#[type_path = "open_sample_project::scene"]
 pub struct Unit {
     pub display_name: String,
     pub team: Team,
@@ -119,7 +120,7 @@ pub struct Unit {
 }
 
 /// Turns every [`Spinner`].
-pub fn spin(time: Res<Time>, mut spinners: Query<(&Spinner, &mut Transform)>) {
+fn spin(time: Res<Time>, mut spinners: Query<(&Spinner, &mut Transform)>) {
     for (spinner, mut transform) in &mut spinners {
         if let Ok(axis) = Dir3::new(spinner.axis) {
             transform.rotate_axis(axis, spinner.speed * time.delta_secs());
@@ -127,9 +128,8 @@ pub fn spin(time: Res<Time>, mut spinners: Query<(&Spinner, &mut Transform)>) {
     }
 }
 
-/// A light, a textured ground, a spinning turret, two units, and a glTF dragon.
-pub fn spawn_scene(
-    mut commands: Commands,
+/// UUID assets referenced by the saved startup scene.
+fn register_procedural_assets(
     asset_server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -195,71 +195,4 @@ pub fn spawn_scene(
     meshes
         .insert(capsule.id(), Capsule3d::new(0.35, 0.8).into())
         .unwrap();
-
-    commands.spawn((
-        Name::new("Sun"),
-        DirectionalLight {
-            illuminance: 9_000.0,
-            shadow_maps_enabled: true,
-            ..default()
-        },
-        Transform::from_xyz(5.0, 10.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-
-    commands.spawn((
-        Name::new("Ground"),
-        Mesh3d(ground),
-        MeshMaterial3d(stone),
-        Transform::default(),
-    ));
-
-    commands.spawn((
-        Name::new("Turret"),
-        Mesh3d(turret),
-        MeshMaterial3d(metal.clone()),
-        Transform::from_xyz(0.0, 0.4, 0.0),
-        Spinner {
-            speed: 0.8,
-            axis: Vec3::Y,
-        },
-        children![(
-            Name::new("Barrel"),
-            Mesh3d(barrel),
-            MeshMaterial3d(metal),
-            Transform::from_xyz(0.0, 0.25, 0.8),
-        )],
-    ));
-
-    let unit = |name: &str, team: Team, x: f32, material, attack_range| {
-        (
-            Name::new(name.to_owned()),
-            Mesh3d(capsule.clone()),
-            MeshMaterial3d(material),
-            Transform::from_xyz(x, 0.75, 2.5),
-            Health {
-                current: 80,
-                max: 100,
-                regenerating: team == Team::Blue,
-            },
-            Unit {
-                display_name: name.to_owned(),
-                team,
-                stats: Stats {
-                    speed: 3.5,
-                    armor: 2,
-                    attack_range,
-                },
-            },
-        )
-    };
-    commands.spawn(unit("Red Knight", Team::Red, -2.0, red, 1.5));
-    commands.spawn(unit("Blue Archer", Team::Blue, 2.0, blue, 8.0));
-    commands.spawn((
-        Name::new("Low-poly Dragon"),
-        WorldAssetRoot(
-            asset_server
-                .load(GltfAssetLabel::Scene(0).from_asset("project://models/low-poly-dragon.gltf")),
-        ),
-        Transform::from_xyz(0.0, 0.0, -2.8),
-    ));
 }

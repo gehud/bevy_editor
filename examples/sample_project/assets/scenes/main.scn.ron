@@ -1,0 +1,154 @@
+// bevy_editor_scene_key_cursor_v1 9
+(
+  resources: {},
+  entities: {
+    2: (
+      components: {
+        "bevy_camera::visibility::Visibility": Inherited,
+        "bevy_ecs::name::Name": "Sun",
+        "bevy_light::cascade::CascadeShadowConfig": (
+          bounds: [
+            10.0,
+            24.66212,
+            60.82202,
+            149.99998,
+          ],
+          overlap_proportion: 0.2,
+          minimum_distance: 0.1,
+        ),
+        "bevy_light::directional_light::DirectionalLight": (
+          color: LinearRgba((
+            red: 1.0,
+            green: 1.0,
+            blue: 1.0,
+            alpha: 1.0,
+          )),
+          illuminance: 9000.0,
+          shadow_maps_enabled: true,
+          contact_shadows_enabled: false,
+          affects_lightmapped_mesh_diffuse: true,
+          shadow_depth_bias: 0.02,
+          shadow_normal_bias: 1.8,
+        ),
+        "bevy_transform::components::transform::Transform": (
+          translation: (5.0, 10.0, 4.0),
+          rotation: (-0.43260664, 0.3800278, 0.20792149, 0.79069537),
+          scale: (1.0, 1.0, 1.0),
+        ),
+      },
+    ),
+    3: (
+      components: {
+        "bevy_camera::visibility::Visibility": Inherited,
+        "bevy_ecs::name::Name": "Ground",
+        "bevy_mesh::components::Mesh3d": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28005")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28003")),
+        "bevy_transform::components::transform::Transform": (
+          translation: (0.0, 0.0, 0.0),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+      },
+    ),
+    4: (
+      components: {
+        "bevy_camera::visibility::Visibility": Inherited,
+        "bevy_ecs::hierarchy::Children": ([
+          8,
+        ]),
+        "bevy_ecs::name::Name": "Turret",
+        "bevy_mesh::components::Mesh3d": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28006")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28001")),
+        "bevy_transform::components::transform::Transform": (
+          translation: (0.0, 0.4, 0.0),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+        "open_sample_project::scene::Spinner": (
+          speed: 0.8,
+          axis: (0.0, 1.0, 0.0),
+        ),
+      },
+    ),
+    5: (
+      components: {
+        "bevy_camera::visibility::Visibility": Inherited,
+        "bevy_ecs::name::Name": "Red Knight",
+        "bevy_mesh::components::Mesh3d": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28008")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28002")),
+        "bevy_transform::components::transform::Transform": (
+          translation: (-2.0, 0.75, 2.5),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+        "open_sample_project::scene::Health": (
+          current: 80,
+          max: 100,
+          regenerating: false,
+        ),
+        "open_sample_project::scene::Unit": (
+          display_name: "Red Knight",
+          team: Red,
+          stats: (
+            speed: 3.5,
+            armor: 2,
+            attack_range: 1.5,
+          ),
+        ),
+      },
+    ),
+    6: (
+      components: {
+        "bevy_camera::visibility::Visibility": Inherited,
+        "bevy_ecs::name::Name": "Blue Archer",
+        "bevy_mesh::components::Mesh3d": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28008")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28004")),
+        "bevy_transform::components::transform::Transform": (
+          translation: (2.0, 0.75, 2.5),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+        "open_sample_project::scene::Health": (
+          current: 80,
+          max: 100,
+          regenerating: true,
+        ),
+        "open_sample_project::scene::Unit": (
+          display_name: "Blue Archer",
+          team: Blue,
+          stats: (
+            speed: 3.5,
+            armor: 2,
+            attack_range: 8.0,
+          ),
+        ),
+      },
+    ),
+    7: (
+      components: {
+        "bevy_camera::visibility::Visibility": Inherited,
+        "bevy_ecs::name::Name": "Low-poly Dragon",
+        "bevy_transform::components::transform::Transform": (
+          translation: (0.0, 0.0, -2.8),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+        "bevy_world_serialization::components::WorldAssetRoot": (Path("project://models/low-poly-dragon.gltf#Scene0")),
+      },
+    ),
+    8: (
+      components: {
+        "bevy_camera::visibility::Visibility": Inherited,
+        "bevy_ecs::hierarchy::ChildOf": (4),
+        "bevy_ecs::name::Name": "Barrel",
+        "bevy_mesh::components::Mesh3d": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28007")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28001")),
+        "bevy_transform::components::transform::Transform": (
+          translation: (0.0, 0.25, 0.8),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+      },
+    ),
+  },
+)

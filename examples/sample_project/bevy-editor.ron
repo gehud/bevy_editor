@@ -1,0 +1,12 @@
+(
+    version: 1,
+    package: "sample_project",
+    game_target: "sample_project",
+    editor_target: "sample_editor",
+    editor_features: ["editor"],
+    asset_roots: {
+        "project": "assets",
+        "sample_project": "assets",
+    },
+    startup_scene: Some("assets/scenes/main.scn.ron"),
+)

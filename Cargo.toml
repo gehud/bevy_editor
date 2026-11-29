@@ -19,6 +19,9 @@ ron = "0.12"
 serde = "1"
 tempfile = "3"
 
+[dev-dependencies]
+sample_project = { path = "examples/sample_project" }
+
 [workspace]
 # The Bevy fork is a git submodule with its own workspace; keep it out of ours.
 members = ["crates/*", "examples/sample_project"]
