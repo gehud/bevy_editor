@@ -1350,6 +1350,34 @@ mod tests {
         });
 
         let world = app.world_mut();
+        let bytes = fs::read(&containing).unwrap();
+        let plain_scene = decode(world, &bytes).unwrap();
+        assert!(plain_scene.entities.iter().all(|entry| {
+            entry
+                .components
+                .iter()
+                .all(|component| !component.represents::<InstanceOverrides>())
+        }));
+        FileAction::New.apply(world).unwrap();
+        let docs = world.resource::<SceneDocuments>();
+        let nested = docs.tabs[docs.active].id;
+        SceneAsset::Dynamic("project://containing.scn.ron".into())
+            .instantiate(world, None, Vec3::ZERO)
+            .unwrap();
+        wait_for(&mut app, |world| {
+            let children = children(world);
+            children.len() == 4
+                && children
+                    .iter()
+                    .filter(|child| child.2.translation.x == 9.0)
+                    .count()
+                    == 1
+        });
+        let world = app.world_mut();
+        step_history(world, false);
+        close_tab(world, nested);
+
+        let world = app.world_mut();
         let (child, root, _) = children(world)
             .into_iter()
             .find(|child| child.2.translation.x == 9.0)

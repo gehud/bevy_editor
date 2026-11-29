@@ -68,55 +68,104 @@ pub(in crate::ui) fn activate_asset(
 
 pub(in crate::ui) fn import_source(_: On<Activate>, mut commands: Commands) {
     commands.queue(|world: &mut World| {
-        let Some(project) = world.get_resource::<ProjectRoot>() else {
-            return;
-        };
-        let Some(source) = rfd::FileDialog::new()
-            .add_filter("Textures", ImageLoader::SUPPORTED_FILE_EXTENSIONS)
-            .add_filter("glTF models", &["glb", "gltf"])
-            .pick_file()
-        else {
-            return;
-        };
-        let result = (|| -> Result<AssetPath<'static>, Box<dyn std::error::Error>> {
-            let assets = project.0.join("assets");
-            fs::create_dir_all(&assets)?;
-            let assets = assets.canonicalize()?;
-            let name = source.file_name().ok_or("Source has no file name")?;
-            let Some(destination) = rfd::FileDialog::new()
-                .set_directory(&assets)
-                .set_file_name(name.to_string_lossy())
-                .save_file()
-            else {
-                return Err("Import canceled".into());
-            };
-            let relative = destination.strip_prefix(&assets)?.to_owned();
-            let destination = crate::project_assets::asset_file(&assets, &relative)?;
+        if let Err(error) = start_source_import(world) {
+            import_error(error.to_string());
+        }
+    });
+}
+
+fn start_source_import(world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
+    if world.contains_resource::<SourceImport>() {
+        return Err("A source file is already importing".into());
+    }
+    let project = world
+        .get_resource::<ProjectRoot>()
+        .ok_or("Open a project to import an asset")?;
+    let project = project.0.clone();
+    let Some(source) = rfd::FileDialog::new()
+        .add_filter("Textures", ImageLoader::SUPPORTED_FILE_EXTENSIONS)
+        .add_filter("glTF models", &["glb", "gltf"])
+        .pick_file()
+    else {
+        return Ok(());
+    };
+    let assets = project.join("assets");
+    fs::create_dir_all(&assets)?;
+    let assets = assets.canonicalize()?;
+    let name = source.file_name().ok_or("Source has no file name")?;
+    let Some(destination) = rfd::FileDialog::new()
+        .set_directory(&assets)
+        .set_file_name(name.to_string_lossy())
+        .save_file()
+    else {
+        return Ok(());
+    };
+    let relative = destination.strip_prefix(&assets)?.to_owned();
+    let destination = crate::project_assets::asset_file(&assets, &relative)?;
+    if source.extension() != relative.extension() {
+        return Err("Keep the source file extension when importing".into());
+    }
+
+    let task = IoTaskPool::get().spawn(async move {
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let parent = destination.parent().ok_or("Missing destination folder")?;
-            if source.extension() != relative.extension() {
-                return Err("Keep the source file extension when importing".into());
-            }
-            let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+            let mut temp = tempfile::Builder::new()
+                .prefix(".bevy-editor-asset-")
+                .tempfile_in(parent)?;
             io::copy(&mut fs::File::open(source)?, &mut temp)?;
             temp.as_file().sync_all()?;
             temp.persist_noclobber(destination)?;
-            Ok(AssetPath::from_path_buf(relative).with_source(PROJECT_ASSET_SOURCE))
+            Ok(())
         })();
-        match result {
-            Ok(path) => {
-                let tick = world.resource_ref::<Selection>().last_changed();
-                world.resource_mut::<AssetSelection>().0 = Some((path, tick));
-            }
-            Err(error) if error.to_string() == "Import canceled" => {}
-            Err(error) => {
-                rfd::MessageDialog::new()
-                    .set_title("Could not import source")
-                    .set_description(error.to_string())
-                    .set_level(rfd::MessageLevel::Error)
-                    .show();
+        result.map_err(|error| error.to_string())?;
+        Ok(AssetPath::from_path_buf(relative).with_source(PROJECT_ASSET_SOURCE))
+    });
+    world.insert_resource(SourceImport {
+        task,
+        project,
+        entities: world.resource_ref::<Selection>().last_changed(),
+        assets: world.resource_ref::<AssetSelection>().last_changed(),
+    });
+    Ok(())
+}
+
+#[derive(Resource)]
+struct SourceImport {
+    task: Task<Result<AssetPath<'static>, String>>,
+    project: PathBuf,
+    entities: Tick,
+    assets: Tick,
+}
+
+pub(in crate::ui) fn finish_source_import(world: &mut World) {
+    let Some(result) = world
+        .get_resource_mut::<SourceImport>()
+        .and_then(|mut import| check_ready(&mut import.task))
+    else {
+        return;
+    };
+    let import = world.remove_resource::<SourceImport>().unwrap();
+    match result {
+        Ok(path) => {
+            if world
+                .get_resource::<ProjectRoot>()
+                .is_some_and(|project| project.0 == import.project)
+                && world.resource_ref::<Selection>().last_changed() == import.entities
+                && world.resource_ref::<AssetSelection>().last_changed() == import.assets
+            {
+                world.resource_mut::<AssetSelection>().0 = Some((path, import.entities));
             }
         }
-    });
+        Err(error) => import_error(error),
+    }
+}
+
+fn import_error(error: String) {
+    rfd::MessageDialog::new()
+        .set_title("Could not import source")
+        .set_description(error)
+        .set_level(rfd::MessageLevel::Error)
+        .show();
 }
 
 #[derive(Component, Clone, Default)]
@@ -354,6 +403,7 @@ struct ImportDraft {
     data: Draft,
 }
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 pub(in crate::ui) fn sync_import_settings(
     mut assets: ResMut<AssetSelection>,
     entities: Res<Selection>,
@@ -394,10 +444,7 @@ pub(in crate::ui) fn sync_import_settings(
         .remove::<PreviewRequest>();
     if let Some((path, _)) = &next {
         let heading = path.to_string();
-        let mut scenes: Vec<Box<dyn Scene>> = vec![
-            Box::new(wrapped_label(heading, ink::E6)),
-            Box::new(label("Import Settings", ink::E6)),
-        ];
+        let mut scenes: Vec<Box<dyn Scene>> = vec![Box::new(wrapped_label(heading, ink::E6))];
         if let Some(source) = path.source().as_str()
             && server.get_source("editor_inspection").is_ok()
         {
@@ -440,6 +487,7 @@ pub(in crate::ui) fn sync_import_settings(
         }
         match Draft::read(project.as_deref(), path) {
             Ok(draft) => {
+                scenes.push(Box::new(label("Import Settings", ink::E6)));
                 let options = match &draft.settings {
                     LoaderSettings::Image(settings) => vec![
                         (OptionField::Srgb, "sRGB", settings.is_srgb),

@@ -1,7 +1,7 @@
 //! The browser's directory snapshot, indexed on Bevy's I/O task pool.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
@@ -148,6 +148,7 @@ pub(super) struct Scan {
     full_scan: Option<Instant>,
     task: Option<Task<(Catalog, Snapshot)>>,
     snapshot: Snapshot,
+    initialized: bool,
 }
 
 #[derive(Clone, Default)]
@@ -169,33 +170,32 @@ pub(super) fn refresh_catalog(
         scan.next = None;
         scan.snapshot = Snapshot::default();
         scan.full_scan = None;
+        scan.initialized = false;
     }
     if let Some((result, snapshot)) = scan.task.as_mut().and_then(check_ready) {
-        for (file, stamp) in &snapshot.files {
-            if scan.full_scan.is_some() && scan.snapshot.files.get(file) != Some(stamp) {
-                let source_file = if file.extension().is_some_and(|ext| ext == "meta") {
-                    file.with_extension("")
-                } else {
-                    file.clone()
-                };
-                let path = AssetPath::from_path_buf(source_file).with_source(PROJECT_ASSET_SOURCE);
-                server.reload(path.clone());
+        if scan.initialized {
+            let changed: BTreeSet<_> = snapshot
+                .files
+                .iter()
+                .filter(|(file, stamp)| scan.snapshot.files.get(*file) != Some(*stamp))
+                .map(|(file, _)| source_path(file))
+                .chain(
+                    scan.snapshot
+                        .files
+                        .keys()
+                        .filter(|file| !snapshot.files.contains_key(*file))
+                        .map(|file| source_path(file)),
+                )
+                .collect();
+            for file in changed {
+                let path = AssetPath::from_path_buf(file.clone()).with_source(PROJECT_ASSET_SOURCE);
+                if snapshot.files.contains_key(&file) {
+                    server.reload(path.clone());
+                }
                 super::reload_asset_inspection(&server, &path);
             }
         }
-        for file in scan
-            .snapshot
-            .files
-            .keys()
-            .filter(|file| !snapshot.files.contains_key(*file))
-        {
-            if file.extension().is_some_and(|ext| ext == "meta") {
-                let path = AssetPath::from_path_buf(file.with_extension(""))
-                    .with_source(PROJECT_ASSET_SOURCE);
-                server.reload(path.clone());
-                super::reload_asset_inspection(&server, &path);
-            }
-        }
+        scan.initialized = true;
         scan.snapshot = snapshot;
         catalog.set_if_neq(result);
         scan.task = None;
@@ -211,6 +211,14 @@ pub(super) fn refresh_catalog(
             scan.full_scan = Some(now + Duration::from_secs(30));
         }
         scan.next = Some(now + Duration::from_secs(1));
+    }
+}
+
+fn source_path(file: &Path) -> PathBuf {
+    if file.extension().is_some_and(|ext| ext == "meta") {
+        file.with_extension("")
+    } else {
+        file.to_owned()
     }
 }
 

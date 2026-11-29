@@ -15,7 +15,7 @@ failure and build a standalone game from the same project.
 | Viewports | Each viewport has its own camera with fly, pan, dolly and orthographic axis views. Press F over a viewport to frame the selection. Hidden viewports suspend rendering. Visible meshes support picking and selection outlines. The primary selection has move, rotate and scale handles with optional fixed-step snapping. | [Camera](src/editor_camera.rs) · [Picking and outlines](src/scene_selection.rs) · [Transform tools](src/ui/transform_gizmo.rs) |
 | Inspector | The Inspector shows reflected components for entity selections and Bevy loader settings for asset selections. For project images and glTF files, Apply saves settings to a `.meta` sidecar and requests an asset reload. Embedded assets are read-only. Numbers, booleans, strings, vectors, quaternion rotations and nested struct fields have editors. The enum picker supports unit variants and variants whose fields have registered defaults. Existing enum payload fields and list and array elements use the same editors and undo history. Add Component uses reflected defaults, and the card menu offers undoable Reset and Remove where supported. | [Component editor](src/ui/inspector.rs) · [Import settings](src/ui/inspector/import.rs) · [Field examples](examples/inspector_fields.rs) |
 | Scene documents | File → New, Open, Save and Save As operate on scene tabs. Switching tabs suspends inactive entities and restores selection and root order. Each tab has undo/redo and a saved revision. Tabs mark unsaved edits, and close or quit offers Save, Discard and Cancel. Scene files use Bevy RON. Opening validates hierarchy links. Saving rejects ephemeral handles, detects external file changes and replaces the destination through a temporary file. File → Recover Scene opens autosave snapshots in an unsaved tab. | [Scene files and tabs](src/scene_file.rs) · [File menu](src/ui/title_bar.rs) |
-| Assets and linked scenes | The Assets pane indexes the project's `assets/` directory and read-only embedded assets in the background. It supports folder navigation, search and inspection of loader-produced labels. Drop a scene file or a glTF scene label into a viewport or the tree to create a linked instance. Saving records the instance root and omits its generated contents. Cycle checks cover file operations and spawning. | [Asset catalog](src/ui/asset_browser/catalog.rs) · [Asset browser](src/ui/asset_browser.rs) · [Scene instances](src/scene_instance.rs) |
+| Assets and linked scenes | The Assets pane indexes the project's assets and read-only embedded assets in the background. It shows texture thumbnails, loader-produced labels and a glTF scene preview. Import source files, create reusable scenes, and move, rename or delete project assets after reviewing references. Drop a scene file or glTF scene label to create a linked instance. Edit linked scene sources in their own tabs or override supported fields on one instance. | [Asset catalog](src/ui/asset_browser/catalog.rs) · [Project assets](src/project_assets.rs) · [Scene overrides](src/scene_instance/overrides.rs) |
 
 The Console, Resources and Systems panes are placeholders. The title bar has Play and
 Pause controls, but the sample editor host registers only the game's types, assets and initial
@@ -24,10 +24,8 @@ scene. The standalone sample runs the gameplay systems. [Panel definitions](src/
 
 ## Milestones
 
-Milestone 1 is complete for editor authoring. Milestone 2 is complete, including the
-selection-aware Inspector. Asset operations can build on the document edit interface. Project
-integration can begin alongside authoring work.
-Play mode then has a document to run and a game target that understands its types.
+Milestones 1–3 are complete for editor authoring. Milestone 4 begins project integration and
+workspace restoration.
 
 ### 1. Make scene edits reversible and recoverable
 
@@ -121,22 +119,28 @@ moved in each viewport and one undo restored both transforms.
 
 ### 3. Manage assets and reusable scenes
 
-- Extend the Inspector’s asset context with a workflow for choosing source files,
-  previewing imported assets and reporting import errors. Start with the sample project's textures
-  and glTF model. Keep the catalog's background scanning as a fallback when adding incremental
-  file updates and cached thumbnails.
-- Add project asset creation, move, rename and delete. Index references by Bevy asset source, path
-  and label so that moving a model can also update references to its scene or mesh labels. Show
-  affected documents before a destructive operation. Stage file and reference changes together
-  and recover cleanly if a write fails. Keep embedded sources read-only.
-- Build on linked scene roots with an explicit workflow for editing the source and overriding an
-  instance. Give overridable source entities stable identities across reloads. Store the changed
-  fields on the instance, expose revert/apply actions, and surface overrides whose source field
-  disappeared. Reuse the existing cycle checks.
+- [x] Choose a texture or glTF source file, preview the result in the Inspector and report loader
+  errors. Cache texture thumbnails in the Assets grid and Inspector. Refresh changed files and
+  folders in the background with periodic full scans.
+- [x] Create reusable project scenes, move or rename assets with their metadata, and delete
+  unreferenced files. Index typed scene handles by source, path and label, along with external glTF
+  buffers and images. Show affected documents before committing staged changes. Embedded assets
+  are read-only.
+- [x] Open a linked scene source in a scene tab. Use the Inspector to override names, scalar fields
+  and transform axes on direct project-scene entities. Apply or undo an override, revert to the
+  current source, and surface missing fields. Saved source keys survive reloads and the editor
+  keeps override data in RON comments. Stock Bevy can load the scene body.
 
-**Acceptance check.** Place two instances of one scene, override a field on one, then edit the
-source and move it to another folder. After reopening the containing scene, both links resolve,
-both instances receive the source edit and only the intended instance retains the override.
+Moving an asset requires saved scene tabs. Affected open tabs reload after confirmation and start
+with a fresh undo history. When importing a glTF source with external files, place those files at
+the paths its URIs expect in the project.
+
+**Verified.** The headless acceptance test places two instances, overrides one, edits and moves
+the source, and reopens the containing scene. Both instances retain the source edit and one keeps
+the override. The test also covers apply, revert, nested links and missing source entities.
+Asset tests check labeled handle moves, relative glTF dependencies, metadata, and rollback after
+an external file edit during staging. Desktop captures show the sample dragon preview, the
+texture thumbnail in both asset views, and the Inspector error for a missing source.
 
 ### 4. Open a game project and restore its workspace
 

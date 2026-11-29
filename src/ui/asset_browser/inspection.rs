@@ -17,6 +17,7 @@ use bevy::{
 
 use super::catalog::Catalog;
 
+pub(super) const TILE_THUMBNAIL: u32 = 40;
 const INSPECTION_SOURCE: &str = "editor_inspection";
 
 pub(crate) fn register_asset_inspection_source(app: &mut App) {
@@ -53,6 +54,7 @@ pub(in crate::ui) struct AssetDetails(pub(in crate::ui) Result<FileLabels, Strin
 
 pub(in crate::ui) struct FileLabels {
     pub(in crate::ui) root_type: &'static str,
+    pub(super) tile_thumbnail: Option<Handle<Image>>,
     pub(in crate::ui) thumbnail: Option<Handle<Image>>,
     pub(in crate::ui) preview_scene: Option<AssetPath<'static>>,
     pub(in crate::ui) dimensions: Option<UVec2>,
@@ -94,14 +96,22 @@ impl AssetLoader for DetailsLoader {
         });
         let image = loaded.get::<Image>();
         let dimensions = image.map(Image::size);
-        let thumbnail = image.and_then(|image| {
-            let srgb = image.texture_descriptor.format.is_srgb();
-            let pixels = image.clone().try_into_dynamic().ok()?.thumbnail(192, 192);
-            Some(
-                context
-                    .add_labeled_asset("Thumbnail", Image::from_dynamic(pixels, srgb, default())),
-            )
-        });
+        let (thumbnail, tile_thumbnail) = image
+            .and_then(|image| {
+                let srgb = image.texture_descriptor.format.is_srgb();
+                let pixels = image.clone().try_into_dynamic().ok()?;
+                let large = Image::from_dynamic(pixels.thumbnail(192, 192), srgb, default());
+                let tile = Image::from_dynamic(
+                    pixels.thumbnail(TILE_THUMBNAIL, TILE_THUMBNAIL),
+                    srgb,
+                    default(),
+                );
+                Some((
+                    Some(context.add_labeled_asset("Thumbnail", large)),
+                    Some(context.add_labeled_asset("Tile", tile)),
+                ))
+            })
+            .unwrap_or_default();
         let mut labels = loaded
             .iter_labels()
             .map(|label| {
@@ -118,6 +128,7 @@ impl AssetLoader for DetailsLoader {
         labels.sort_unstable_by(|(a, _, _), (b, _, _)| a.cmp(b));
         Ok(AssetDetails(Ok(FileLabels {
             thumbnail,
+            tile_thumbnail,
             preview_scene,
             dimensions,
             root_type: short_type(loaded.asset_type_name()),

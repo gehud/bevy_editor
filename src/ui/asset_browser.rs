@@ -20,8 +20,8 @@ use bevy::{
 pub(super) use self::catalog::Catalog;
 use self::catalog::{Entry, EntryKind, Folder, refresh_catalog};
 pub(super) use self::inspection::AssetDetails;
-use self::inspection::DetailsLoader;
 pub(crate) use self::inspection::register_asset_inspection_source;
+use self::inspection::{DetailsLoader, TILE_THUMBNAIL};
 pub(super) use self::inspection::{Inspections, inspection_request, reload_asset_inspection};
 use super::{
     icons,
@@ -663,16 +663,17 @@ fn folder_tiles(
             continue;
         }
         let file = entry.asset_path();
-        let details = file
-            .and_then(|path| inspections.get(path))
-            .filter(|details| !details.labels.is_empty());
+        let details = file.and_then(|path| inspections.get(path));
+        let thumbnail = details
+            .and_then(|details| Some((details.tile_thumbnail.clone()?, details.dimensions?)));
+        let details = details.filter(|details| !details.labels.is_empty());
         let expanded = details
             .zip(file)
             .map(|(_, path)| state.expanded_files.contains(path));
         let button = entry_button(entry, expanded.is_some());
         let root = tile(
             entry.name.clone(),
-            asset_icon(entry, true),
+            tile_art(asset_icon(entry, true), thumbnail),
             button,
             expanded,
             None,
@@ -685,7 +686,7 @@ fn folder_tiles(
                     let path = file.clone().with_label(name.clone());
                     let child = tile(
                         format!("#{name}"),
-                        labeled_asset_icon(kind),
+                        tile_art(labeled_asset_icon(kind), None),
                         Some(label_target(path, kind)),
                         None,
                         Some(kind),
@@ -778,9 +779,23 @@ fn expanded_tiles(root: impl Scene, children: Vec<Box<dyn Scene>>) -> impl Scene
     }
 }
 
+fn tile_art(icon: &'static str, thumbnail: Option<(Handle<Image>, UVec2)>) -> Box<dyn Scene> {
+    if let Some((image, size)) = thumbnail {
+        let scale = (TILE_THUMBNAIL as f32 / size.max_element() as f32).min(1.0);
+        let width = px(size.x as f32 * scale);
+        let height = px(size.y as f32 * scale);
+        return Box::new(bsn! {
+            ImageNode { image: {image} }
+            Node { width, height, flex_shrink: 0.0 }
+            Pickable::IGNORE
+        });
+    }
+    Box::new(bsn! { @icon_sq(icon, 30.0, ink::C8C8) Pickable::IGNORE })
+}
+
 fn tile(
     name: String,
-    icon: &'static str,
+    art: Box<dyn Scene>,
     button: Option<Box<dyn Scene>>,
     expanded: Option<bool>,
     kind: Option<&'static str>,
@@ -823,7 +838,7 @@ fn tile(
         }
         BackgroundColor(background)
         Children [
-            @icon_sq(icon, 30.0, ink::C8C8) Pickable::IGNORE
+            @{art}
             --
             @label(name, ink::C8C8)
             TextLayout { linebreak: LineBreak::WordOrCharacter, justify: Justify::Center }

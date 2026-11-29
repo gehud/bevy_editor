@@ -112,7 +112,8 @@ impl HierarchyMove {
             HierarchyDrop::RootEnd => None,
         };
         if let Some(anchor) = anchor
-            && (!is_active(world, anchor) || !outside_selection(world, Some(anchor), &moved))
+            && (!super::is_authored(world, anchor)
+                || !outside_selection(world, Some(anchor), &moved))
         {
             return None;
         }

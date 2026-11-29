@@ -136,7 +136,12 @@ pub(in crate::ui) fn render_preview_models(
             .entity(node)
             .insert(ImageNode::new(texture.clone()));
         let root = commands
-            .spawn((EditorOnly, PreviewOwner(node), Transform::default()))
+            .spawn((
+                EditorOnly,
+                PreviewOwner(node),
+                Transform::default(),
+                Visibility::Inherited,
+            ))
             .id();
         let direction = Vec3::new(-1.0, 0.6, 1.3).normalize();
         commands.spawn((

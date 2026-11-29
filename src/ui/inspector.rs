@@ -73,7 +73,7 @@ pub(super) use model_preview::render_preview_models;
 
 pub(super) use import::{
     AssetSelection, AssetTarget, activate_asset, create_scene_asset, finish_asset_change,
-    import_source, refresh_asset_preview, select_asset, sync_import_settings,
+    finish_source_import, import_source, refresh_asset_preview, select_asset, sync_import_settings,
 };
 
 pub(super) fn inspector_content() -> impl Scene {
@@ -2263,14 +2263,10 @@ fn commit_text(
     let text = input.value().to_string();
     match binding.kind {
         FieldKind::Name => {
-            let edit = SceneEdit::Rename(
-                std::iter::once(binding.entity)
-                    .chain(binding.peers.iter().copied())
-                    .collect(),
-                text,
-            );
+            let targets = std::iter::once(binding.entity)
+                .chain(binding.peers.iter().copied())
+                .collect();
             let entity = binding.entity;
-            let value = input.value().to_string();
             commands.queue(move |world: &mut World| {
                 if world.get::<InstanceMember>(entity).is_some() {
                     SceneField {
@@ -2281,11 +2277,11 @@ fn commit_text(
                     }
                     .edit(world, field, true, |target| {
                         if let Some(name) = target.try_downcast_mut::<Name>() {
-                            *name = Name::new(value);
+                            *name = Name::new(text);
                         }
                     });
                 } else {
-                    edit.commit(world);
+                    SceneEdit::Rename(targets, text).commit(world);
                 }
             });
         }

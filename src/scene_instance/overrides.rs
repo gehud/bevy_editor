@@ -22,6 +22,8 @@ pub(crate) struct InstanceOverrides(pub(crate) Vec<FieldOverride>);
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct FieldOverride {
     pub(crate) target: OverrideTarget,
+    #[serde(default)]
+    pub(crate) source_name: Option<String>,
     value: String,
 }
 
@@ -100,6 +102,9 @@ pub(crate) fn make_override(
             field: field.path.clone(),
             value_type,
         },
+        source_name: world
+            .get::<Name>(field.entity)
+            .map(|name| name.as_str().to_owned()),
         value,
     })
 }
@@ -198,7 +203,9 @@ pub(crate) fn replace_overrides(
         }
     }
     if value.0.is_empty() {
-        world.entity_mut(root).remove::<InstanceOverrides>();
+        world
+            .entity_mut(root)
+            .remove::<(InstanceOverrides, OverrideProblems)>();
     } else {
         world.entity_mut(root).insert(value.clone());
     }

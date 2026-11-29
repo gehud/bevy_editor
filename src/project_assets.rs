@@ -80,12 +80,12 @@ pub(crate) fn asset_root(project: &ProjectRoot) -> io::Result<PathBuf> {
 /// Resolve regular paths under the project root and reject symlinked ancestors.
 pub(crate) fn asset_file(root: &Path, path: &Path) -> Result<PathBuf, Error> {
     if path.file_name().is_none()
-        || path
-            .components()
-            .any(|part| !matches!(part, Component::Normal(_)))
-        || path
-            .to_str()
-            .is_none_or(|path| path.contains(['#', ':', '\\']))
+        || path.components().any(|part| match part {
+            Component::Normal(name) => name
+                .to_str()
+                .is_none_or(|name| name.contains(['#', ':', '\\'])),
+            _ => true,
+        })
         || path.extension().is_some_and(|ext| ext == "meta")
     {
         return Err("Choose a regular asset path inside the project assets folder".into());
@@ -411,16 +411,25 @@ fn stage(path: &Path, bytes: Option<&[u8]>) -> io::Result<Option<tempfile::Named
         .transpose()
 }
 
-fn replace(path: &Path, file: Option<tempfile::NamedTempFile>, exists: bool) -> io::Result<()> {
-    match (file, exists) {
-        (Some(file), true) => {
-            file.persist(path)?;
-        }
-        (Some(file), false) => {
-            file.persist_noclobber(path)?;
-        }
-        (None, true) => fs::remove_file(path)?,
-        (None, false) => {}
+type ReplaceError = (io::Error, Option<tempfile::NamedTempFile>);
+
+fn replace(
+    path: &Path,
+    file: Option<tempfile::NamedTempFile>,
+    exists: bool,
+) -> Result<(), ReplaceError> {
+    if let Some(file) = file {
+        let result = if exists {
+            file.persist(path)
+        } else {
+            file.persist_noclobber(path)
+        };
+        return result
+            .map(|_| ())
+            .map_err(|error| (error.error, Some(error.file)));
+    }
+    if exists {
+        fs::remove_file(path).map_err(|error| (error, None))?;
     }
     Ok(())
 }
@@ -446,7 +455,7 @@ fn stage_changes(changes: Vec<FileChange>) -> Result<Vec<StagedChange>, Error> {
 }
 
 fn commit_files(ready: Vec<StagedChange>) -> Result<(), Error> {
-    let mut applied: Vec<(PathBuf, Option<tempfile::NamedTempFile>, bool)> = Vec::new();
+    let mut applied: Vec<(FileChange, Option<tempfile::NamedTempFile>)> = Vec::new();
     for StagedChange {
         change,
         backup,
@@ -460,13 +469,26 @@ fn commit_files(ready: Vec<StagedChange>) -> Result<(), Error> {
                     change.path.display()
                 )));
             }
-            replace(&change.path, replacement, change.before.is_some())
+            replace(&change.path, replacement, change.before.is_some()).map_err(|(error, _)| error)
         })();
         if let Err(error) = result {
             let mut failures = Vec::new();
-            for (path, backup, exists) in applied.into_iter().rev() {
-                if let Err(error) = replace(&path, backup, exists) {
-                    failures.push(format!("{}: {error}", path.display()));
+            for (change, backup) in applied.into_iter().rev() {
+                let restored = match read_regular(&change.path) {
+                    Ok(current) if current == change.after => {
+                        replace(&change.path, backup, change.after.is_some())
+                    }
+                    Ok(_) => Err((io::Error::other("File changed during rollback"), backup)),
+                    Err(error) => Err((error, backup)),
+                };
+                if let Err((error, backup)) = restored {
+                    let mut problem = format!("{}: {error}", change.path.display());
+                    if let Some(backup) = backup
+                        && let Ok((_, path)) = backup.keep()
+                    {
+                        problem.push_str(&format!(" (original saved at {})", path.display()));
+                    }
+                    failures.push(problem);
                 }
             }
             if failures.is_empty() {
@@ -474,7 +496,7 @@ fn commit_files(ready: Vec<StagedChange>) -> Result<(), Error> {
             }
             return Err(format!("{error}. Rollback failed for {}", failures.join(", ")).into());
         }
-        applied.push((change.path, backup, change.after.is_some()));
+        applied.push((change, backup));
     }
     Ok(())
 }
@@ -535,7 +557,7 @@ mod tests {
                 Some(Path::new("new/model.gltf")),
             )
             .unwrap();
-        assert_eq!(operation.documents, [document.clone()]);
+        assert_eq!(operation.documents, std::slice::from_ref(&document));
         operation.commit(world).unwrap();
         assert!(!source.exists());
         assert_eq!(fs::read(sidecar(&destination)).unwrap(), b"metadata");

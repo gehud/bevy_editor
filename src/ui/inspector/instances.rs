@@ -24,7 +24,7 @@ use crate::{
 pub(super) struct InstanceView {
     root: Option<Entity>,
     member: Option<InstanceMember>,
-    entries: Vec<(OverrideTarget, bool)>,
+    entries: Vec<(OverrideTarget, Option<String>, bool)>,
 }
 
 impl InstanceView {
@@ -49,7 +49,7 @@ impl InstanceView {
             .filter(|entry| member.is_none_or(|member| member.source == Some(entry.target.source)))
             .map(|entry| {
                 let missing = problems.is_some_and(|problems| problems.0.contains(&entry.target));
-                (entry.target.clone(), missing)
+                (entry.target.clone(), entry.source_name.clone(), missing)
             })
             .collect();
         Self {
@@ -79,12 +79,15 @@ impl InstanceView {
             TabIndex(0)
             on(run_action)
         })];
-        if self.member.is_some_and(|member| member.source.is_some()) {
-            controls.push(Box::new(super::note(
-                "Edits to supported fields override this instance",
-            )));
+        if let Some(member) = self.member {
+            let message = if member.source.is_some() {
+                "Edits to supported fields override this instance"
+            } else {
+                "Linked asset contents are read-only"
+            };
+            controls.push(Box::new(super::note(message)));
         }
-        for (target, missing) in &self.entries {
+        for (target, source_name, missing) in &self.entries {
             let component = target
                 .component
                 .rsplit("::")
@@ -95,7 +98,14 @@ impl InstanceView {
             } else {
                 "Override"
             };
-            let caption = format!("{status} · {component}{}", target.field);
+            let caption = if self.member.is_none() {
+                let name = source_name
+                    .clone()
+                    .unwrap_or_else(|| format!("Entity {}", target.source));
+                format!("{status} · {name} · {component}{}", target.field)
+            } else {
+                format!("{status} · {component}{}", target.field)
+            };
             let revert = InstanceAction {
                 root,
                 kind: Action::Revert(target.clone()),
