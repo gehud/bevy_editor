@@ -7,6 +7,7 @@
 mod dev;
 pub mod editing;
 mod editor_camera;
+mod game_package;
 pub mod game_runtime;
 mod game_session;
 mod grid;
@@ -51,7 +52,8 @@ impl Plugin for EditorPlugin {
             app.insert_resource(ProjectRoot(root));
         }
         app.init_resource::<project_host::BuildStatus>()
-            .init_resource::<game_session::GameSession>();
+            .init_resource::<game_session::GameSession>()
+            .init_resource::<game_package::PackageBuild>();
         let root = app.world().get_resource::<ProjectRoot>().cloned();
         if let Some(ProjectRoot(root)) = &root {
             match project::ProjectSettings::load(root) {
@@ -98,7 +100,13 @@ impl Plugin for EditorPlugin {
             .add_systems(PostStartup, workspace::restore)
             .add_systems(
                 Last,
-                (workspace::tick, project_host::poll, game_session::poll).chain(),
+                (
+                    workspace::tick,
+                    project_host::poll,
+                    game_session::poll,
+                    game_package::poll,
+                )
+                    .chain(),
             );
         if self.demo_scene {
             app.add_systems(Startup, ui::spawn_demo_scene);

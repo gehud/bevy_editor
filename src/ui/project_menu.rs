@@ -40,6 +40,7 @@ enum Action {
     Settings,
     Reopen,
     Build,
+    Package,
     Restart,
     Console,
     ResetDock,
@@ -58,6 +59,7 @@ pub(super) fn project_menu(recents: Vec<PathBuf>) -> impl Scene {
         menu_item(Action::Settings, "Project Settings…".into()),
         menu_item(Action::Reopen, "Reopen Project".into()),
         menu_item(Action::Build, "Build and Restart Host".into()),
+        menu_item(Action::Package, "Build Game…".into()),
         menu_item(Action::Restart, "Restart with Built Host".into()),
         menu_item(Action::Console, "Build Diagnostics".into()),
         menu_item(Action::ResetDock, "Reset Dock Layout".into()),
@@ -120,6 +122,12 @@ fn run_action(event: On<Activate>, actions: Query<&Action>, mut commands: Comman
             }
         }
         Action::Build => project_host::rebuild(world),
+        Action::Package => {
+            if let Err(error) = super::game_build::show(world) {
+                project_host::report(world, format!("Could not build game: {error}"));
+                show_console(world);
+            }
+        }
         Action::Restart => project_host::restart_ready(world),
         Action::Console => show_console(world),
         Action::ResetDock => {
@@ -147,6 +155,7 @@ pub(super) struct SettingsWindow;
 enum Field {
     Package,
     Game,
+    GameFeatures,
     Host,
     Features,
     Assets,
@@ -161,7 +170,7 @@ enum Field {
 }
 
 #[derive(Component, Clone, Default)]
-pub(super) struct InitialValue(String);
+pub(super) struct InitialValue(pub String);
 
 pub(super) fn init_settings_fields(
     mut fields: Query<(&InitialValue, &mut EditableText), Added<InitialValue>>,
@@ -193,10 +202,15 @@ fn show_settings(world: &mut World) -> ProjectResult<()> {
     let fields = [
         (Field::Package, "Cargo package", settings.package),
         (Field::Game, "Game binary target", settings.game_target),
+        (
+            Field::GameFeatures,
+            "Game features (comma-separated)",
+            settings.game_features.join(", "),
+        ),
         (Field::Host, "Editor binary target", settings.editor_target),
         (
             Field::Features,
-            "Cargo features (comma-separated)",
+            "Host features (comma-separated)",
             settings.editor_features.join(", "),
         ),
         (
@@ -225,7 +239,7 @@ fn show_settings(world: &mut World) -> ProjectResult<()> {
         .map(|(field, label, value)| Box::new(setting_field(field, label, value)) as Box<dyn Scene>)
         .collect::<Vec<_>>();
     fields.insert(
-        6,
+        7,
         Box::new(bsn! {
             @text("Local shortcuts · physical key names", 13.0, Weight::Medium, ink::E6)
         }),
@@ -290,7 +304,7 @@ fn setting_field(field: Field, title: &'static str, initial: String) -> impl Sce
     }
 }
 
-fn settings_button(title: &'static str) -> impl Scene {
+pub(super) fn settings_button(title: &'static str) -> impl Scene {
     bsn! {
         Button
         Node { padding: UiRect::axes(px(12), px(6)), border_radius: BorderRadius::all(px(4)) }
@@ -328,15 +342,9 @@ fn save_form(world: &mut World) -> ProjectResult<()> {
         match field {
             Field::Package => settings.package = value,
             Field::Game => settings.game_target = value,
+            Field::GameFeatures => settings.game_features = parse_features(&value),
             Field::Host => settings.editor_target = value,
-            Field::Features => {
-                settings.editor_features = value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            }
+            Field::Features => settings.editor_features = parse_features(&value),
             Field::Assets => settings.asset_roots = ron::from_str(&value)?,
             Field::Startup => settings.startup_scene = (!value.is_empty()).then(|| value.into()),
             Field::Undo => shortcuts.undo = value,
@@ -413,4 +421,13 @@ pub(crate) fn show_console(world: &mut World) {
         let leaf = dock.first_leaf();
         dock.add_panel(panel, leaf);
     }
+}
+
+fn parse_features(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|feature| !feature.is_empty())
+        .map(str::to_owned)
+        .collect()
 }

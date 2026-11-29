@@ -195,7 +195,7 @@ fn begin(world: &mut World, root: PathBuf, settings: ProjectSettings, restart: b
         report(world, "A project host build is already running.".into());
         return;
     }
-    status.text = format!(
+    let message = format!(
         "Building {} for {}…",
         settings.editor_target,
         root.display()
@@ -210,6 +210,7 @@ fn begin(world: &mut World, root: PathBuf, settings: ProjectSettings, restart: b
             restart,
         }
     }));
+    append_log(world, &message);
 }
 
 struct BuildResult {
@@ -226,6 +227,7 @@ struct Launch {
 
 pub(crate) struct Artifact {
     pub executable: PathBuf,
+    pub dynamic_bevy: bool,
     library_path: std::ffi::OsString,
 }
 
@@ -283,6 +285,7 @@ pub(crate) fn build_binary(
         let output = command.output()?;
         log.push_str(&String::from_utf8_lossy(&output.stderr));
         let mut executable = None;
+        let mut dynamic_bevy = false;
         for line in output.stdout.split(|byte| *byte == b'\n') {
             let Ok(message) = serde_json::from_slice::<serde_json::Value>(line) else {
                 continue;
@@ -292,6 +295,11 @@ pub(crate) fn build_binary(
                     if let Some(diagnostic) = message["message"]["rendered"].as_str() {
                         log.push_str(diagnostic);
                     }
+                }
+                Some("compiler-artifact")
+                    if message["target"]["name"].as_str() == Some("bevy_dylib") =>
+                {
+                    dynamic_bevy = true;
                 }
                 Some("compiler-artifact")
                     if message["target"]["name"].as_str() == Some(binary)
@@ -327,6 +335,7 @@ pub(crate) fn build_binary(
         ));
         Ok(Artifact {
             executable,
+            dynamic_bevy,
             library_path: env::join_paths(paths)?,
         })
     })();
@@ -376,16 +385,15 @@ pub(crate) fn poll(world: &mut World) {
         .as_mut()
         .and_then(check_ready);
     if let Some(result) = result {
-        let mut status = world.resource_mut::<BuildStatus>();
-        status.build = None;
-        status.text.push('\n');
-        status.text.push_str(&result.log);
+        world.resource_mut::<BuildStatus>().build = None;
+        append_log(world, &result.log);
         match result.artifact {
             Ok(artifact) => {
-                status.text.push_str(
-                    "\nHost built. Choose Project → Restart with Built Host to reopen it.",
+                append_log(
+                    world,
+                    "Host built. Choose Project → Restart with Built Host to reopen it.",
                 );
-                status.ready = Some(Launch {
+                world.resource_mut::<BuildStatus>().ready = Some(Launch {
                     root: result.root,
                     artifact: Some(artifact),
                 });
@@ -535,12 +543,10 @@ impl Plugin for Gameplay {
             r#"use bevy::prelude::*;
 use {library}::{{GameRegistrations, Gameplay}};
 
-fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {{
+fn main() -> Result<AppExit, Box<dyn std::error::Error + Send + Sync>> {{
     let mut app = App::new();
     bevy_editor::game_runtime::configure_game(&mut app, env!("CARGO_MANIFEST_DIR"))?;
-    app.add_plugins((GameRegistrations, Gameplay));
-    let exit = app.run();
-    std::process::exit(if exit.is_success() {{ 0 }} else {{ 1 }});
+    Ok(app.add_plugins((GameRegistrations, Gameplay)).run())
 }}
 "#
         ),

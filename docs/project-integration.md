@@ -22,16 +22,19 @@ Check `bevy-editor.ron` into the game project alongside its Cargo manifest. The 
 | `version` | Settings format version, currently `1`. |
 | `package` | Cargo package that owns the configured binaries. |
 | `game_target` | The project's game binary target. |
+| `game_features` | Extra Cargo features for Play and standalone builds. |
 | `editor_target` | The Cargo binary the editor builds and launches. Leave empty to browse a folder using the stock editor. |
 | `editor_features` | Cargo features required to build the editor target. |
 | `asset_roots` | A map from asset source name to project-relative directory. `project` is the writable source for import and asset management. Additional named sources can be browsed and referenced from scenes. |
 | `startup_scene` | Optional project-relative scene path for a new workspace. Existing workspaces restore their open tabs. |
 
 Change these fields in **Project → Project Settings**. Save and choose **Project → Reopen
-Project** to apply the shared settings. The standalone game is responsible for registering the
-same named asset sources before its `AssetPlugin` so its saved handles resolve. The
-[sample game](../examples/sample_project/src/main.rs) loads the same startup scene through
-`project://`.
+Project** to apply the shared settings. Call `bevy_editor::game_runtime::configure_game`
+at the beginning of the game binary, before adding its registration and gameplay plugins.
+It installs Bevy's default plugins, registers the configured asset sources and loads the
+selected scene after Startup. Give the standalone binary an ordinary dependency on
+`bevy_editor` with `default-features = false`. See the
+[sample game](../examples/sample_project/src/main.rs).
 
 ## Registration and gameplay plugins
 
@@ -53,6 +56,33 @@ Diagnostics** opens compiler output in Console. After an automatic build succeed
 **Project → Restart with Built Host** when ready. The editor asks about unsaved changes before
 restarting and reopens the saved scene tabs. If the build fails, the current host keeps running
 with its documents, selection, and undo history. Restore or fix the source and build again.
+
+## Play and inspect
+
+**Play** builds and runs the configured game in a separate window using a snapshot of the
+active scene, including committed edits that are still unsaved. **Pause** and **Resume** wait
+for the game to acknowledge the control change. **Step** advances the paused simulation one
+frame using the game's fixed timestep. **Stop** closes the game process. Build diagnostics,
+game output and exit status appear in Console. Resources and Systems show the live editor world
+until a game connects, then show the game's resource inventory and systems grouped by schedule.
+
+Register variable-rate simulation in `bevy_editor::game_runtime::GameUpdate`. You can also use
+Bevy's `FixedUpdate` for fixed-rate simulation. The game still runs rendering, window events,
+asset loading and regular Bevy schedules while paused. Keep systems that should freeze out of
+the regular `Update` schedule.
+
+## Package a standalone game
+
+Save the scene you want to ship, make it the active tab, and choose **Project → Build Game**.
+Select the Cargo binary, optionally enter a target triple, and choose the Dev or Release profile.
+The build uses the last saved version of the active scene. Cargo runs with default features
+disabled and the configured `game_features` enabled. The game must link Bevy statically.
+Install the appropriate Rust target and platform toolchain before a cross-build.
+
+The output folder contains the executable, the startup scene, project settings, and a copy of
+each configured asset root including metadata and linked files. The runtime resolves its
+configuration and named asset sources from beside the executable. Move or distribute the
+whole folder and run the executable from any working directory.
 
 ## Local workspace
 
