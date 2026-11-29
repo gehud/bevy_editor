@@ -3,7 +3,7 @@
 //!
 //! `cargo run --example inspector_fields`
 
-use bevy::{platform::collections::HashMap, prelude::*};
+use bevy::{platform::collections::HashMap, prelude::*, reflect::std_traits::ReflectDefault};
 use bevy_editor::{EditorPlugin, editing::Selection};
 
 fn main() {
@@ -16,6 +16,7 @@ fn main() {
         .register_type::<Vectors>()
         .register_type::<Structured>()
         .register_type::<ComplexValues>()
+        .register_type_data::<u32, ReflectDefault>()
         .register_type::<Frozen>()
         .add_systems(Startup, spawn)
         .run();

@@ -62,8 +62,9 @@ original scene file was preserved.
   and starting fly navigation returns that viewport to perspective.
 - [x] Edit the active enum payload and existing list and array elements through reflection.
 - [x] Explain why computed, immutable and unsupported fields are read-only.
-- [ ] Add list insertion and removal, map and set editing, and type-compatible handle pickers
-  backed by the asset catalog.
+- [x] Append an item to a reflected list when its type has a registered default, and remove
+  individual items. Both actions record undo history.
+- [ ] Add map and set editing and type-compatible handle pickers backed by the asset catalog.
 - [ ] Add duplicate and copy/paste for subtrees with internal reference remapping. Support
   editing shared components across a selection, including mixed values. Use the same edit
   operations for an inspector field, a shortcut and a viewport handle.

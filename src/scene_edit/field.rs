@@ -5,6 +5,7 @@ use bevy::{
     reflect::{
         ReflectFromReflect, ReflectPath, TypeRegistry,
         enums::{DynamicEnum, DynamicVariant, VariantInfo},
+        list::List,
         std_traits::ReflectDefault,
         structs::DynamicStruct,
         tuple::DynamicTuple,
@@ -36,12 +37,7 @@ impl SceneField {
                 .reflect_element(root.as_partial_reflect())
                 .ok()?
         };
-        value.reflect_clone().ok().or_else(|| {
-            let id = value.get_represented_type_info()?.type_id();
-            registry
-                .get_type_data::<ReflectFromReflect>(id)?
-                .from_reflect(value)
-        })
+        clone_value(value, &registry)
     }
 
     fn write(&self, world: &mut World, new: &dyn Reflect) -> bool {
@@ -62,7 +58,19 @@ impl SceneField {
         } else {
             self.path.as_str().reflect_element_mut(root).ok()
         };
-        target.is_some_and(|target| target.try_apply(new.as_partial_reflect()).is_ok())
+        let Some(target) = target else {
+            return false;
+        };
+        if new.reflect_ref().as_list().is_ok() {
+            // List application merges elements and cannot remove a trailing item.
+            let Some(replacement) = clone_value(new.as_partial_reflect(), &registry) else {
+                return false;
+            };
+            return target
+                .try_as_reflect_mut()
+                .is_some_and(|target| target.set(replacement).is_ok());
+        }
+        target.try_apply(new.as_partial_reflect()).is_ok()
     }
 
     pub fn select_variant(self, world: &mut World, source: Entity, index: usize) {
@@ -151,6 +159,76 @@ impl SceneField {
         } else {
             world.insert_resource(FieldPreview { source, edit });
         }
+    }
+}
+
+fn clone_value(value: &dyn PartialReflect, registry: &TypeRegistry) -> Option<Box<dyn Reflect>> {
+    value.reflect_clone().ok().or_else(|| {
+        let id = value.get_represented_type_info()?.type_id();
+        registry
+            .get_type_data::<ReflectFromReflect>(id)?
+            .from_reflect(value)
+    })
+}
+
+pub(crate) fn list_item_default<'a>(
+    list: &dyn List,
+    registry: &'a TypeRegistry,
+) -> Option<&'a ReflectDefault> {
+    let item = list.get_represented_type_info()?.as_list().ok()?.item_ty();
+    registry.get_type_data::<ReflectDefault>(item.id())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ListAction {
+    Append,
+    Remove(usize),
+}
+
+impl ListAction {
+    pub(crate) fn apply(
+        self,
+        field: SceneField,
+        world: &mut World,
+        source: Entity,
+        expected_len: usize,
+    ) {
+        let Some(current) = field.read(world) else {
+            return;
+        };
+        let Ok(list) = current.reflect_ref().as_list() else {
+            return;
+        };
+        if list.len() != expected_len || !same(&*current, &*current) {
+            return;
+        }
+        let item = match self {
+            Self::Append => {
+                let registry = world.resource::<AppTypeRegistry>().read();
+                let Some(default) = list_item_default(list, &registry) else {
+                    return;
+                };
+                let item = default.default();
+                if !same(&*item, &*item) {
+                    return;
+                }
+                Some(item)
+            }
+            Self::Remove(index) if index < expected_len => None,
+            Self::Remove(_) => return,
+        };
+        field.edit(world, source, true, |value| {
+            let Ok(list) = value.reflect_mut().as_list() else {
+                return;
+            };
+            match (self, item) {
+                (Self::Append, Some(item)) => list.push(item.into_partial_reflect()),
+                (Self::Remove(index), _) => {
+                    list.remove(index);
+                }
+                _ => {}
+            }
+        });
     }
 }
 
@@ -374,6 +452,44 @@ mod tests {
         );
         assert_eq!(world.get::<Collection>(entity).unwrap().list, [1, 2]);
         assert_eq!(world.get::<Collection>(entity).unwrap().array, [3, 4]);
+    }
+
+    #[test]
+    fn list_length_changes_replay_in_both_directions() {
+        let mut app = App::new();
+        app.register_type::<Collection>()
+            .register_type_data::<i32, ReflectDefault>()
+            .init_resource::<SceneDocuments>();
+        let world = app.world_mut();
+        let entity = world
+            .spawn((
+                Transform::IDENTITY,
+                Collection {
+                    list: vec![3, 7],
+                    array: [0; 2],
+                },
+            ))
+            .id();
+        let source = world.spawn_empty().id();
+        let field = || SceneField {
+            entity,
+            component: TypeId::of::<Collection>(),
+            path: ".list".into(),
+        };
+        let list = |world: &World| world.get::<Collection>(entity).unwrap().list.clone();
+        ListAction::Append.apply(field(), world, source, 2);
+        assert_eq!(list(world), [3, 7, 0]);
+        ListAction::Remove(0).apply(field(), world, source, 2);
+        assert_eq!(list(world), [3, 7, 0]);
+        ListAction::Remove(1).apply(field(), world, source, 3);
+        assert_eq!(list(world), [3, 0]);
+        step_history(world, false);
+        assert_eq!(list(world), [3, 7, 0]);
+        step_history(world, false);
+        assert_eq!(list(world), [3, 7]);
+        step_history(world, true);
+        step_history(world, true);
+        assert_eq!(list(world), [3, 0]);
     }
 
     #[derive(Component, Reflect)]

@@ -44,7 +44,8 @@ use bevy::{
 use crate::{
     editing::{SceneFilter, Selection},
     scene_edit::{
-        CanceledScrub, ComponentAction, FieldPreview, SceneEdit, SceneField, variant_available,
+        CanceledScrub, ComponentAction, FieldPreview, ListAction, SceneEdit, SceneField,
+        list_item_default, variant_available,
     },
     ui::icons,
 };
@@ -494,6 +495,7 @@ fn card(
                 entity: entity.id(),
                 component: t,
                 editable: info.mutable(),
+                registry,
             };
             struct_fields(value.as_partial_reflect(), "", &cx, 0)
         }
@@ -624,10 +626,11 @@ fn toggle_card(
 // --- Fields -----------------------------------------------------------------------------------
 
 /// What fields are built for.
-struct FieldCx {
+struct FieldCx<'a> {
     entity: Entity,
     component: TypeId,
     editable: bool,
+    registry: &'a TypeRegistry,
 }
 
 /// Ties a field widget to a value in the world: `path` inside the `component` of `entity`.
@@ -838,7 +841,7 @@ fn caption(name: &str) -> String {
 fn struct_fields(
     value: &dyn PartialReflect,
     path: &str,
-    cx: &FieldCx,
+    cx: &FieldCx<'_>,
     depth: usize,
 ) -> Vec<Box<dyn Scene>> {
     let members: Vec<(String, &dyn PartialReflect)> = match value.reflect_ref() {
@@ -879,7 +882,7 @@ fn field(
     caption: Option<String>,
     value: &dyn PartialReflect,
     path: String,
-    cx: &FieldCx,
+    cx: &FieldCx<'_>,
     depth: usize,
 ) -> Box<dyn Scene> {
     let bind = |path: String, kind| FieldBinding::new(cx.entity, cx.component, path, kind);
@@ -946,22 +949,51 @@ fn field(
             }
             return field_group(caption, fields);
         }
-        ReflectRef::List(_) | ReflectRef::Array(_) if depth < MAX_DEPTH => {
-            let items: Vec<_> = match value.reflect_ref() {
-                ReflectRef::List(list) => list
+        ReflectRef::List(list) if depth < MAX_DEPTH => {
+            let binding = bind(path.clone(), FieldKind::ReadOnly);
+            let mut fields = vec![read_only_field(None, binding.clone())];
+            let can_edit = cx.editable && value.reflect_partial_eq(value) == Some(true);
+            if can_edit {
+                let action = ListAction::Append;
+                let control = list_control(&binding, action, list.len());
+                let has_default = list_item_default(list, cx.registry).is_some();
+                let disabled = (!has_default).then_some(bsn! { InteractionDisabled });
+                fields.push(Box::new(bsn! {
+                    @wide_button(icons::PLUS, "Add Item")
+                    control
+                    @{disabled}
+                    on(edit_list)
+                }));
+                if !has_default {
+                    fields.push(Box::new(bsn! {
+                        @text("No default for item type", 11.0, Weight::Regular, ink::DIM)
+                    }));
+                }
+            }
+            for (index, item) in list.iter().enumerate() {
+                fields.push(collection_item(index, item, &path, cx, depth));
+                if can_edit {
+                    let control = list_control(&binding, ListAction::Remove(index), list.len());
+                    fields.push(Box::new(bsn! {
+                        @wide_button(icons::MINUS, "Remove Item")
+                        control
+                        on(edit_list)
+                    }));
+                }
+            }
+            return field_group(caption, fields);
+        }
+        ReflectRef::Array(array) if depth < MAX_DEPTH => {
+            let mut fields = vec![read_only_field(
+                None,
+                bind(path.clone(), FieldKind::ReadOnly),
+            )];
+            fields.extend(
+                array
                     .iter()
                     .enumerate()
-                    .map(|(i, item)| collection_item(i, item, &path, cx, depth))
-                    .collect(),
-                ReflectRef::Array(array) => array
-                    .iter()
-                    .enumerate()
-                    .map(|(i, item)| collection_item(i, item, &path, cx, depth))
-                    .collect(),
-                _ => unreachable!(),
-            };
-            let mut fields = vec![read_only_field(None, bind(path, FieldKind::ReadOnly))];
-            fields.extend(items);
+                    .map(|(i, item)| collection_item(i, item, &path, cx, depth)),
+            );
             return field_group(caption, fields);
         }
         _ => {}
@@ -1007,11 +1039,40 @@ fn field(
     )
 }
 
+#[derive(Component, Clone)]
+struct ListControl {
+    binding: FieldBinding,
+    action: ListAction,
+    expected_len: usize,
+}
+
+fn list_control(binding: &FieldBinding, action: ListAction, expected_len: usize) -> ListControl {
+    ListControl {
+        binding: binding.clone(),
+        action,
+        expected_len,
+    }
+}
+
+fn edit_list(event: On<Activate>, controls: Query<&ListControl>, mut commands: Commands) {
+    let Ok(control) = controls.get(event.entity) else {
+        return;
+    };
+    let field = SceneField {
+        entity: control.binding.entity,
+        component: control.binding.component,
+        path: control.binding.path.clone(),
+    };
+    let source = event.entity;
+    let (action, expected_len) = (control.action, control.expected_len);
+    commands.queue(move |world: &mut World| action.apply(field, world, source, expected_len));
+}
+
 fn collection_item(
     index: usize,
     item: &dyn PartialReflect,
     path: &str,
-    cx: &FieldCx,
+    cx: &FieldCx<'_>,
     depth: usize,
 ) -> Box<dyn Scene> {
     field(
