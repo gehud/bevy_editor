@@ -2,7 +2,13 @@
 
 use std::{env, path::Path};
 
-use bevy::{app::SceneSpawnerSystems, prelude::*};
+pub(crate) mod session;
+
+use bevy::{
+    app::{MainScheduleOrder, SceneSpawnerSystems},
+    ecs::schedule::ScheduleLabel,
+    prelude::*,
+};
 
 use crate::{
     project::{ProjectResult, ProjectSettings, register_asset_sources},
@@ -11,6 +17,27 @@ use crate::{
 
 pub(crate) const PROJECT_ENV: &str = "BEVY_EDITOR_GAME_PROJECT";
 pub(crate) const SCENE_ENV: &str = "BEVY_EDITOR_GAME_SCENE";
+
+#[derive(Resource)]
+struct SceneLoadFailed;
+
+/// Gameplay systems in this schedule run once per running frame or single step.
+/// Fixed-timestep gameplay can also use Bevy's FixedUpdate schedule.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GameUpdate;
+
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct RunGameUpdate;
+
+fn run_game_update(world: &mut World) {
+    if !world.contains_resource::<SceneLoadFailed>()
+        && !world
+            .get_resource::<session::Session>()
+            .is_some_and(session::Session::paused)
+    {
+        world.run_schedule(GameUpdate);
+    }
+}
 
 /// Installs Bevy's default plugins and the project's asset mappings. Register the game's
 /// reflected types, loaders, camera and gameplay on the app after calling this function.
@@ -43,9 +70,18 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
         }),
     );
     scene_file::register_scene_loader(app);
+    app.init_schedule(GameUpdate)
+        .add_systems(RunGameUpdate, run_game_update)
+        .world_mut()
+        .resource_mut::<MainScheduleOrder>()
+        .insert_after(SpawnScene, RunGameUpdate);
+    if env::var_os(session::SESSION_ENV).is_some() {
+        session::connect(app);
+    }
     app.add_systems(PostStartup, move |world: &mut World| {
         if let Err(error) = scene_file::load_game_scene(world, &scene) {
             error!("Could not load {}: {error}", scene.display());
+            world.insert_resource(SceneLoadFailed);
             world.write_message(AppExit::error());
         }
     });

@@ -5,9 +5,7 @@ use bevy::prelude::*;
 use super::{
     asset_browser,
     dock::{Axis, DockLayout, PanelId},
-    hierarchy, inspector,
-    style::{colors, ink, label},
-    viewport,
+    hierarchy, inspector, viewport,
 };
 
 /// Every kind of panel the editor can show.
@@ -65,7 +63,12 @@ impl PanelKind {
             PanelKind::Assets => Box::new(asset_browser::asset_browser_content()),
             PanelKind::Inspector => Box::new(inspector::inspector_content()),
             PanelKind::Console => Box::new(super::project_menu::console_content()),
-            PanelKind::Resources | PanelKind::Systems => Box::new(empty_panel()),
+            PanelKind::Resources => Box::new(super::game_debug::content(
+                super::game_debug::Data::Resources,
+            )),
+            PanelKind::Systems => {
+                Box::new(super::game_debug::content(super::game_debug::Data::Systems))
+            }
         }
     }
 }
@@ -140,17 +143,4 @@ pub fn default_layout(panels: &Panels) -> DockLayout {
     );
     layout.set_root(root);
     layout
-}
-
-/// Placeholder for panels that are not implemented yet.
-fn empty_panel() -> impl Scene {
-    bsn! {
-        Node {
-            flex_grow: 1.0,
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-        }
-        BackgroundColor(colors::PANE_BG)
-        Children [ @label("Nothing here yet", ink::DIM) ]
-    }
 }

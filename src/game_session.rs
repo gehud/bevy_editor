@@ -3,7 +3,7 @@
 use std::{
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
-    process::{Child, Stdio},
+    process::{Child, ChildStdin, ExitStatus, Stdio},
     sync::{
         Mutex,
         mpsc::{self, Receiver, SyncSender},
@@ -18,7 +18,10 @@ use bevy::{
 
 use crate::{
     ProjectRoot,
-    game_runtime::{PROJECT_ENV, SCENE_ENV},
+    game_runtime::{
+        PROJECT_ENV, SCENE_ENV,
+        session::{Control, Inspection, REPORT_PREFIX, Report, SESSION_ENV, State},
+    },
     project::{ProjectResult, ProjectSettings},
     project_host::{self, Artifact},
     scene_file,
@@ -30,6 +33,9 @@ type GameBuild = Task<(ProjectResult<Artifact>, String)>;
 pub(crate) struct GameSession {
     pending: Option<Pending>,
     running: Option<Running>,
+    pub inspection: Option<Inspection>,
+    pub state: Option<State>,
+    awaiting: Option<Control>,
 }
 
 struct Pending {
@@ -40,8 +46,77 @@ struct Pending {
 
 struct Running {
     child: Child,
-    output: Mutex<Receiver<String>>,
+    input: ChildStdin,
+    output: Mutex<Receiver<Output>>,
+    exited: Option<ExitStatus>,
     _scene: tempfile::NamedTempFile,
+}
+
+enum Output {
+    Log(String),
+    Report(Report),
+}
+
+impl GameSession {
+    pub fn label(&self) -> &'static str {
+        match (
+            self.pending.as_ref(),
+            self.running.as_ref(),
+            self.state,
+            self.awaiting,
+        ) {
+            (Some(pending), _, _, _) if pending.scene.is_none() => "Canceling Play",
+            (Some(_), _, _, _) => "Building game",
+            (_, Some(_), None, _) => "Connecting to game",
+            (_, _, _, Some(Control::Pause)) => "Pausing",
+            (_, _, _, Some(Control::Resume)) => "Resuming",
+            (_, _, _, Some(Control::Step)) => "Stepping",
+            (_, _, Some(State::Running), _) => "Game running",
+            (_, _, Some(State::Paused), _) => "Game paused",
+            _ => "Editor",
+        }
+    }
+
+    fn disconnect(&mut self) {
+        self.running = None;
+        self.state = None;
+        self.awaiting = None;
+        self.inspection = None;
+    }
+}
+
+pub(crate) fn toggle_pause(world: &mut World) {
+    if let Some(state) = world.resource::<GameSession>().state {
+        let command = if state == State::Paused {
+            Control::Resume
+        } else {
+            Control::Pause
+        };
+        send(world, command);
+    }
+}
+
+pub(crate) fn step(world: &mut World) {
+    if world.resource::<GameSession>().state == Some(State::Paused) {
+        send(world, Control::Step);
+    }
+}
+
+fn send(world: &mut World, command: Control) {
+    let mut session = world.resource_mut::<GameSession>();
+    if session.awaiting.is_some() {
+        return;
+    }
+    let Some(running) = &mut session.running else {
+        return;
+    };
+    let result = serde_json::to_writer(&mut running.input, &command)
+        .map_err(std::io::Error::other)
+        .and_then(|()| writeln!(&mut running.input));
+    match result {
+        Ok(()) => session.awaiting = Some(command),
+        Err(error) => project_host::report(world, format!("Game control failed: {error}")),
+    }
 }
 
 impl Drop for Running {
@@ -89,7 +164,7 @@ fn begin_play(world: &mut World) -> ProjectResult<()> {
             &build_root,
             &settings.package,
             &settings.game_target,
-            &[],
+            &settings.game_features,
             &[],
         )
     });
@@ -107,8 +182,8 @@ pub(crate) fn stop(world: &mut World) {
         if pending.scene.take().is_some() {
             project_host::append_log(world, "Play canceled. Cargo will finish its current build.");
         }
-    } else if let Some(running) = session.running.take() {
-        drop(running);
+    } else if session.running.is_some() {
+        session.disconnect();
         project_host::append_log(world, "Game stopped.");
     }
 }
@@ -123,26 +198,45 @@ fn launch(
         .current_dir(&root)
         .env(PROJECT_ENV, &root)
         .env(SCENE_ENV, scene.path())
+        .env(SESSION_ENV, "1")
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     let (output, received) = mpsc::sync_channel(512);
-    read_output(child.stdout.take().unwrap(), output.clone());
-    read_output(child.stderr.take().unwrap(), output);
+    read_output(child.stdout.take().unwrap(), output.clone(), true);
+    read_output(child.stderr.take().unwrap(), output, false);
     Ok(Running {
+        input: child.stdin.take().unwrap(),
         child,
+        exited: None,
         output: Mutex::new(received),
         _scene: scene,
     })
 }
 
-fn read_output(stream: impl Read + Send + 'static, output: SyncSender<String>) {
+fn read_output(stream: impl Read + Send + 'static, output: SyncSender<Output>, protocol: bool) {
     thread::spawn(move || {
-        for line in BufReader::new(stream).lines() {
-            let Ok(line) = line else { break };
-            if output.send(line).is_err() {
+        let mut stream = BufReader::new(stream);
+        let mut bytes = Vec::new();
+        while stream
+            .read_until(b'\n', &mut bytes)
+            .is_ok_and(|count| count != 0)
+        {
+            let line = String::from_utf8_lossy(&bytes);
+            let line = line.trim_end_matches(['\r', '\n']);
+            let message = if protocol
+                && let Some(json) = line.strip_prefix(REPORT_PREFIX)
+                && let Ok(report) = serde_json::from_str(json)
+            {
+                Output::Report(report)
+            } else {
+                Output::Log(line.into())
+            };
+            if output.send(message).is_err() {
                 break;
             }
+            bytes.clear();
         }
     });
 }
@@ -169,24 +263,47 @@ pub(crate) fn poll(world: &mut World) {
                 }
             }
         }
+        let session = &mut *session;
         let Some(running) = &mut session.running else {
             return;
         };
-        for line in running.output.get_mut().unwrap().try_iter().take(512) {
-            project_host::append_log(world, &line);
+        let receiver = running.output.get_mut().unwrap();
+        let mut drained = false;
+        for _ in 0..512 {
+            match receiver.try_recv() {
+                Ok(Output::Log(line)) => project_host::append_log(world, &line),
+                Ok(Output::Report(report)) => {
+                    session.state = Some(report.state);
+                    if report.acknowledged.is_some() && report.acknowledged == session.awaiting {
+                        session.awaiting = None;
+                    }
+                    if let Some(inspection) = report.inspection {
+                        session.inspection = Some(inspection);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    drained = true;
+                    break;
+                }
+            }
         }
-        match running.child.try_wait() {
+        match running
+            .exited
+            .map_or_else(|| running.child.try_wait(), |status| Ok(Some(status)))
+        {
             Ok(None) => {}
+            Ok(Some(status)) if !drained => running.exited = Some(status),
             Ok(Some(status)) => {
                 project_host::append_log(world, &format!("Game exited ({status})."));
                 if !status.success() {
                     crate::ui::project_menu::show_console(world);
                 }
-                session.running = None;
+                session.disconnect();
             }
             Err(error) => {
                 project_host::report(world, format!("Could not monitor game: {error}"));
-                session.running = None;
+                session.disconnect();
             }
         }
     });

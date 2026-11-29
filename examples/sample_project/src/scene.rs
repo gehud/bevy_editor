@@ -42,15 +42,6 @@ impl Plugin for SampleRegistrations {
     }
 }
 
-/// The standalone game's systems are installed independently of the registrations.
-pub struct SampleGameplay;
-
-impl Plugin for SampleGameplay {
-    fn build(&self, app: &mut App) {
-        app.add_systems(Update, spin);
-    }
-}
-
 /// Rotates the entity around `axis`.
 #[derive(Component, Reflect, Clone)]
 #[reflect(Component)]
@@ -105,7 +96,7 @@ pub struct Unit {
 }
 
 /// Turns every [`Spinner`].
-fn spin(time: Res<Time>, mut spinners: Query<(&Spinner, &mut Transform)>) {
+pub fn spin(time: Res<Time>, mut spinners: Query<(&Spinner, &mut Transform)>) {
     for (spinner, mut transform) in &mut spinners {
         if let Ok(axis) = Dir3::new(spinner.axis) {
             transform.rotate_axis(axis, spinner.speed * time.delta_secs());

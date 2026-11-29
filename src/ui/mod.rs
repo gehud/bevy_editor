@@ -16,6 +16,7 @@
 mod asset_browser;
 mod axis_gizmo;
 pub(crate) mod dock;
+mod game_debug;
 mod hierarchy;
 pub mod icons;
 mod inspector;
@@ -143,6 +144,8 @@ impl Plugin for EditorUiPlugin {
                     project_menu::init_settings_fields,
                     project_menu::refresh_console,
                     title_bar::update_scene_tabs,
+                    title_bar::update_game_controls,
+                    game_debug::refresh,
                     status_bar::update_project_label,
                     handle_window_close,
                     (
