@@ -3,7 +3,7 @@ use bevy::{
     prelude::*,
 };
 
-use crate::editing::SceneFilter;
+use crate::editing::{SceneContent, SceneFilter};
 
 use super::is_active;
 
@@ -16,9 +16,20 @@ pub(crate) struct RootOrder {
 
 impl RootOrder {
     pub fn record_spawn(event: On<Add<Transform>>, mut order: ResMut<Self>) {
-        let sequence = order.next_spawn;
-        order.next_spawn += 1;
-        order.spawn_order.insert(event.entity, sequence);
+        order.remember_spawn(event.entity);
+    }
+
+    pub fn record_scene_content(event: On<Add<SceneContent>>, mut order: ResMut<Self>) {
+        order.remember_spawn(event.entity);
+    }
+
+    fn remember_spawn(&mut self, entity: Entity) {
+        self.spawn_order.entry(entity).or_insert(self.next_spawn);
+        self.next_spawn += 1;
+    }
+
+    pub fn forget_scene_content(event: On<Remove<SceneContent>>, mut order: ResMut<Self>) {
+        order.spawn_order.remove(&event.entity);
     }
 
     pub fn forget_spawn(event: On<Remove<Transform>>, mut order: ResMut<Self>) {

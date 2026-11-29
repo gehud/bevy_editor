@@ -92,16 +92,15 @@ impl SceneClipboard {
             }
         }
         let registry = world.resource::<AppTypeRegistry>().read();
-        let mut scene = DynamicWorldBuilder::from_world(world, &registry)
-            .deny_component::<Children>()
-            .deny_component::<ChildOf>()
-            .deny_component::<GlobalTransform>()
-            .deny_component::<InheritedVisibility>()
-            .deny_component::<ViewVisibility>()
-            .deny_component::<bevy::camera::visibility::VisibilityClass>()
-            .deny_component::<WorldInstance>()
-            .extract_entities(entities.iter().copied())
-            .build();
+        let mut scene = crate::scene_file::discard_derived_scene_components(
+            DynamicWorldBuilder::from_world(world, &registry),
+        )
+        .deny_component::<Children>()
+        .deny_component::<ChildOf>()
+        .deny_component::<WorldInstance>()
+        .extract_entities(entities.iter().copied())
+        .build();
+        crate::scene_file::strip_generated_2d_render_data(world, &mut scene);
 
         for entity in &mut scene.entities {
             if let Some(parent) = world.get::<ChildOf>(entity.entity)

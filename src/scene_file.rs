@@ -20,7 +20,7 @@ use bevy::{
         entity::{EntityHashMap, EntityHashSet, EntityMapper},
         entity_disabling::Disabled,
         query::Allow,
-        reflect::ReflectMapEntities,
+        reflect::{ReflectComponentFns, ReflectMapEntities},
         relationship::RelationshipTarget,
     },
     light::Cascades,
@@ -29,8 +29,14 @@ use bevy::{
         ExtractedRectLight, PointAndSpotLightViewEntities, extract_lights,
     },
     prelude::*,
-    reflect::{TypeRegistry, serde::TypedReflectSerializer},
-    render::{Extract, ExtractSchedule, RenderApp, sync_world::RenderEntity},
+    reflect::{FromReflect, TypeRegistry, serde::TypedReflectSerializer},
+    render::{
+        Extract, ExtractSchedule, RenderApp,
+        camera::{ExtractedCamera, extract_cameras},
+        sync_world::RenderEntity,
+        view::ExtractedView,
+    },
+    ui::UiTargetCamera,
     window::{PrimaryWindow, WindowCloseRequested},
     world_serialization::{WorldInstance, serde::WorldDeserializer},
 };
@@ -63,6 +69,8 @@ impl Plugin for SceneFilePlugin {
             .add_systems(Update, recovery::tick)
             .add_observer(RootOrder::record_spawn)
             .add_observer(RootOrder::forget_spawn)
+            .add_observer(RootOrder::record_scene_content)
+            .add_observer(RootOrder::forget_scene_content)
             .add_systems(
                 SpawnScene,
                 (
@@ -81,7 +89,10 @@ impl Plugin for SceneFilePlugin {
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(
                 ExtractSchedule,
-                remove_inactive_lights.after(extract_lights),
+                (
+                    remove_inactive_lights.after(extract_lights),
+                    suppress_game_cameras.after(extract_cameras),
+                ),
             );
         }
     }
@@ -111,6 +122,18 @@ fn remove_inactive_lights(
             PointAndSpotLightViewEntities,
             ExtractedRectLight,
         )>();
+    }
+}
+
+// Keep authored camera settings intact while excluding their views from the editor render graph.
+fn suppress_game_cameras(
+    mut commands: Commands,
+    cameras: Extract<Query<&RenderEntity, (With<Camera>, SceneFilter)>>,
+) {
+    for &camera in &cameras {
+        commands
+            .entity(*camera)
+            .try_remove::<(ExtractedCamera, ExtractedView)>();
     }
 }
 
@@ -586,6 +609,32 @@ pub(crate) fn load_game_scene(
 pub(crate) fn register_scene_loader(app: &mut App) {
     app.register_type::<InstanceOverrides>()
         .init_asset_loader::<loader::EditorSceneLoader>();
+    register_ui_camera_mapping(app);
+}
+
+fn register_ui_camera_mapping(app: &mut App) {
+    // Bevy 0.20 reflects UiTargetCamera but its component does not map entity references.
+    let mut fns = ReflectComponentFns::new::<UiTargetCamera>();
+    fns.map_entities = |value, mapper| {
+        if let Some(target) = value.downcast_mut::<UiTargetCamera>() {
+            target.0 = mapper.get_mapped(target.0);
+        }
+    };
+    fns.apply_or_insert_mapped = |entity, value, _, mapper, mode| {
+        if let Some(target) = UiTargetCamera::from_reflect(value) {
+            entity.insert_with_relationship_hook_mode(
+                UiTargetCamera(mapper.get_mapped(target.0)),
+                mode,
+            );
+        }
+    };
+    app.register_type::<UiTargetCamera>();
+    app.world()
+        .resource::<AppTypeRegistry>()
+        .write()
+        .get_mut(std::any::TypeId::of::<UiTargetCamera>())
+        .unwrap()
+        .insert(ReflectComponent::new(fns));
 }
 
 pub(crate) fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -949,6 +998,46 @@ fn encode_scene(
     encode_scene_with_keys(world, entities, root_order, destination, &mut keys, false)
 }
 
+pub(crate) fn discard_derived_scene_components(
+    builder: DynamicWorldBuilder<'_>,
+) -> DynamicWorldBuilder<'_> {
+    builder
+        .deny_component::<GlobalTransform>()
+        .deny_component::<InheritedVisibility>()
+        .deny_component::<ViewVisibility>()
+        .deny_component::<VisibilityClass>()
+        .deny_component::<bevy::render::camera::CameraRenderGraph>()
+        .deny_component::<bevy::camera::CameraMainTextureUsages>()
+        .deny_component::<bevy::camera::primitives::Frustum>()
+        .deny_component::<bevy::camera::visibility::VisibleEntities>()
+        .deny_component::<bevy::ui::ComputedNode>()
+        .deny_component::<bevy::ui::ComputedUiTargetCamera>()
+        .deny_component::<bevy::ui::ComputedUiRenderTargetInfo>()
+        .deny_component::<bevy::ui::UiGlobalTransform>()
+        .deny_component::<bevy::text::ComputedTextBlock>()
+        .deny_component::<bevy::text::TextLayoutInfo>()
+}
+
+/// Sprites and tilemaps bake their render geometry after loading. Their authored
+/// components are the source of truth, while ordinary Mesh2d entities keep their handles.
+pub(crate) fn strip_generated_2d_render_data(world: &World, scene: &mut DynamicWorld) {
+    use bevy::sprite_render::{TilemapChunk, TilemapChunkMaterial};
+
+    for entry in &mut scene.entities {
+        if world.get::<Sprite>(entry.entity).is_some() {
+            entry.components.retain(|component| {
+                !component.represents::<Mesh2d>()
+                    && !component.represents::<MeshMaterial2d<SpriteMeshMaterial>>()
+            });
+        } else if world.get::<TilemapChunk>(entry.entity).is_some() {
+            entry.components.retain(|component| {
+                !component.represents::<Mesh2d>()
+                    && !component.represents::<MeshMaterial2d<TilemapChunkMaterial>>()
+            });
+        }
+    }
+}
+
 fn encode_scene_with_keys(
     world: &World,
     entities: &EntityHashSet,
@@ -966,23 +1055,17 @@ fn encode_scene_with_keys(
         .flat_map(|instance| instances.iter_instance_entities(**instance))
         .collect();
     let authored: EntityHashSet = entities.difference(&generated).copied().collect();
-    let mut scene = DynamicWorldBuilder::from_world(world, &registry.read())
-        .deny_component::<InstanceOverrides>()
-        .deny_component::<Children>()
-        .deny_component::<ChildOf>()
-        .deny_component::<GlobalTransform>()
-        .deny_component::<bevy::ui::ComputedNode>()
-        .deny_component::<bevy::ui::ComputedUiTargetCamera>()
-        .deny_component::<bevy::ui::ComputedUiRenderTargetInfo>()
-        .deny_component::<bevy::ui::UiGlobalTransform>()
-        .deny_component::<InheritedVisibility>()
-        .deny_component::<ViewVisibility>()
-        .deny_component::<VisibilityClass>()
-        .deny_component::<Cascades>()
-        .deny_component::<CascadesFrusta>()
-        .deny_component::<CascadesVisibleEntities>()
-        .extract_entities(authored.iter().copied())
-        .build();
+    let mut scene =
+        discard_derived_scene_components(DynamicWorldBuilder::from_world(world, &registry.read()))
+            .deny_component::<InstanceOverrides>()
+            .deny_component::<Children>()
+            .deny_component::<ChildOf>()
+            .deny_component::<Cascades>()
+            .deny_component::<CascadesFrusta>()
+            .deny_component::<CascadesVisibleEntities>()
+            .extract_entities(authored.iter().copied())
+            .build();
+    strip_generated_2d_render_data(world, &mut scene);
     if let Some(destination) = destination {
         crate::scene_instance::validate_links(
             world,
@@ -1109,7 +1192,16 @@ fn decode_with(
     loader: &mut dyn LoadFromPath,
 ) -> Result<DynamicWorld, Box<dyn std::error::Error>> {
     let registry = registry.read();
-    let scene = read_world(&registry, bytes, loader)?;
+    let mut scene = read_world(&registry, bytes, loader)?;
+    for entry in &mut scene.entities {
+        // Insert the built-in camera bundle first so Camera's hook sees its render graph.
+        if let Some(index) = entry.components.iter().position(|component| {
+            component.represents::<Camera2d>() || component.represents::<Camera3d>()
+        }) {
+            let camera = entry.components.remove(index);
+            entry.components.insert(0, camera);
+        }
+    }
     if !scene.resources.is_empty() {
         return Err("Editor scenes cannot replace application resources".into());
     }
@@ -1937,16 +2029,67 @@ mod tests {
             .init_resource::<SceneDocuments>()
             .init_resource::<RootOrder>()
             .register_type::<Node>()
-            .register_type::<Sprite>();
+            .register_type::<Text>()
+            .register_type::<BackgroundColor>()
+            .register_type::<Camera>()
+            .register_type::<Camera2d>()
+            .register_type::<Sprite>()
+            .register_type::<Mesh2d>()
+            .register_type::<MeshMaterial2d<SpriteMeshMaterial>>()
+            .init_asset::<Mesh>()
+            .init_asset::<SpriteMeshMaterial>()
+            .register_type::<sample_project::Health>();
+        register_ui_camera_mapping(&mut app);
         let world = app.world_mut();
-        let root = world
-            .spawn((SceneContent, Name::new("Game UI"), Node::default()))
+        let camera = world
+            .spawn((
+                Name::new("Game camera"),
+                Camera2d,
+                Camera {
+                    order: 1,
+                    ..default()
+                },
+            ))
             .id();
-        world.spawn((SceneContent, Node::default(), ChildOf(root)));
-        world.spawn((SceneContent, Name::new("Game state")));
+        let root = world
+            .spawn((
+                SceneContent,
+                Name::new("Game UI"),
+                Node {
+                    width: px(250.),
+                    height: px(60.),
+                    padding: UiRect::all(px(12.)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.15, 0.45, 0.9)),
+                UiTargetCamera(camera),
+            ))
+            .id();
         world.spawn((
+            SceneContent,
+            Node::default(),
+            Text::new("Game HUD"),
+            ChildOf(root),
+        ));
+        world.spawn((
+            SceneContent,
+            Name::new("Game state"),
+            sample_project::Health {
+                current: 50,
+                ..default()
+            },
+        ));
+        let baked_mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(Rectangle::default());
+        let baked_material = world
+            .resource_mut::<Assets<SpriteMeshMaterial>>()
+            .add(SpriteMeshMaterial::default());
+        world.spawn((
+            Mesh2d(baked_mesh),
+            MeshMaterial2d(baked_material),
             Name::new("Sprite"),
-            Sprite::from_color(Color::WHITE, Vec2::splat(8.)),
+            Sprite::from_color(Color::srgb(1.0, 0.2, 0.1), Vec2::splat(144.)),
         ));
         world.spawn((Name::new("Editor UI"), Node::default()));
         let snapshot = play_snapshot(world).unwrap();
@@ -1954,22 +2097,45 @@ mod tests {
         let path = dir.path().join("play.scn.ron");
         fs::write(&path, &snapshot).unwrap();
         let old = scene_entities(world);
-        assert_eq!(old.len(), 4);
+        assert_eq!(old.len(), 5);
         remove_entities(world, &old);
 
         load_game_scene(world, &path).unwrap();
         assert_eq!(world.query::<&Sprite>().iter(world).count(), 1);
+        assert_eq!(world.query::<&Mesh2d>().iter(world).count(), 0);
         assert_eq!(world.query::<&Node>().iter(world).count(), 3);
         assert_eq!(world.query::<&SceneContent>().iter(world).count(), 0);
+        let (ui, camera) = world
+            .query::<(Entity, &UiTargetCamera)>()
+            .single(world)
+            .unwrap();
+        assert_ne!(ui, root);
+        assert!(world.get::<Camera2d>(camera.entity()).is_some());
+
         let roots = open(world, Some(&path), snapshot.as_bytes()).unwrap();
-        assert_eq!(roots.len(), 3);
+        assert_eq!(roots.len(), 4);
         let root = roots
             .into_iter()
             .find(|&entity| world.get::<Node>(entity).is_some())
             .unwrap();
         let child = world.get::<Children>(root).unwrap()[0];
         assert_eq!(world.get::<ChildOf>(child).unwrap().parent(), root);
+        assert_eq!(world.get::<Text>(child).unwrap().0, "Game HUD");
         assert!(world.get::<SceneContent>(child).is_some());
+        let copied = scene_entities(world);
+        // The four roots and their UI child belong to the reopened document.
+        // Clear the runtime's duplicate camera and sprite in this shared test world.
+        let extra: EntityHashSet = world
+            .query_filtered::<Entity, (SceneFilter, Without<SceneContent>)>()
+            .iter(world)
+            .collect();
+        remove_entities(world, &extra);
+        let reopened = play_snapshot(world).unwrap();
+        assert_eq!(copied.len(), 7);
+        assert_eq!(
+            decode(world, reopened.as_bytes()).unwrap().entities.len(),
+            5
+        );
     }
 
     #[test]

@@ -83,7 +83,8 @@ cargo fmt && cargo fmt -p sample_project && cargo clippy --workspace --all-targe
   `bevy` APIs only. `editing::Selection` is public so examples can preselect entities.
 - `editing.rs`: `EditorOnly` marker (editor entities hidden from scene views; UI nodes count as
   editor-only automatically) and the `Selection` resource (multi-selection, in selection order;
-  the last entity is the primary one). **Mark every editor-owned entity
+  the last entity is the primary one). Mark game UI and transformless content spawned directly
+  into the editor with `SceneContent`. **Mark every editor-owned entity
   that has a `Transform` with `EditorOnly`.**
 - `grid.rs`: infinite ground grid (custom `Material`; the vertex shader recenters a unit quad
   under whichever camera renders it, so it works in every viewport; `NoFrustumCulling`).

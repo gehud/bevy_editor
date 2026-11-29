@@ -8,7 +8,7 @@ use bevy::{
     world_serialization::WorldInstance,
 };
 
-use crate::editing::EditorOnly;
+use crate::editing::{EditorOnly, SceneContent};
 
 use super::{HistoryEntry, cancel_previews, is_active, record};
 
@@ -108,6 +108,9 @@ impl ComponentAction {
         drop(registry);
         if !edit.apply(world, true) {
             return false;
+        }
+        if world.get::<Node>(entity).is_some() {
+            world.entity_mut(entity).insert(SceneContent);
         }
         record(world, HistoryEntry::Component(edit));
         true
@@ -212,7 +215,6 @@ fn removable(entity: EntityRef, components: &Components, removing: &[ComponentId
 
 fn valid_requirements(components: &Components, id: ComponentId) -> bool {
     let excluded = [
-        TypeId::of::<Node>(),
         TypeId::of::<EditorOnly>(),
         TypeId::of::<bevy::ecs::entity_disabling::Disabled>(),
     ];

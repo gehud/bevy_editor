@@ -94,9 +94,15 @@ fn edit_field(
     path: String,
     value: impl Reflect,
 ) {
-    if world
-        .get::<crate::scene_instance::InstanceMember>(entity)
-        .is_some()
+    let mutable = world
+        .components()
+        .get_id(component)
+        .and_then(|id| world.components().get_info(id))
+        .is_some_and(|info| info.mutable());
+    if !mutable
+        || world
+            .get::<crate::scene_instance::InstanceMember>(entity)
+            .is_some()
     {
         return;
     }
@@ -261,13 +267,13 @@ pub(crate) fn shortcuts(
     extensions: Res<Extensions>,
     mut commands: Commands,
 ) {
+    let command = if cfg!(target_os = "macos") {
+        keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight])
+    } else {
+        keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
+    };
     if focus.get().is_some_and(|entity| editable.contains(entity))
-        || !keys.any_pressed([
-            KeyCode::ControlLeft,
-            KeyCode::ControlRight,
-            KeyCode::SuperLeft,
-            KeyCode::SuperRight,
-        ])
+        || !command
         || !keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
         || keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
     {
