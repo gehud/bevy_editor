@@ -340,15 +340,23 @@ pub(crate) fn confirm_exit(world: &mut World) -> bool {
 }
 
 pub(crate) fn finish_exit(world: &mut World) {
-    crate::workspace::save_now(world);
+    if let Err(err) = crate::workspace::save_now(world) {
+        warn!("{err}");
+    }
     recovery::Recovery::clean_on_exit(world);
     world.write_message(AppExit::Success);
 }
 
-pub(crate) fn restore_tabs(world: &mut World, paths: &[PathBuf], active: Option<&Path>) {
+pub(crate) fn restore_tabs(
+    world: &mut World,
+    paths: &[PathBuf],
+    active: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut failed = Vec::new();
     let initial_empty = scene_entities(world).is_empty();
     for path in paths {
         if let Err(error) = try_open_tab(world, path) {
+            failed.push(path.clone());
             crate::project_host::report(
                 world,
                 format!("Could not restore {}: {error}", path.display()),
@@ -369,6 +377,7 @@ pub(crate) fn restore_tabs(world: &mut World, paths: &[PathBuf], active: Option<
             select_tab(world, id);
         }
     }
+    failed
 }
 
 fn confirm_close(world: &mut World, index: usize) -> bool {
@@ -548,7 +557,7 @@ fn save_from_dialog(world: &mut World, save_as: bool) -> Result<bool, Box<dyn st
     Ok(true)
 }
 
-fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let destination = path.canonicalize().unwrap_or_else(|_| {
         path.file_name()
             .zip(path.parent())

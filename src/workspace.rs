@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ProjectRoot,
     editor_camera::SavedCamera,
-    project::{ProjectSettings, save_settings},
+    project::{ProjectResult, ProjectSettings, save_settings},
     scene_file::{SceneDocuments, restore_tabs},
     ui::{
         dock::{DockLayout, SavedDock},
@@ -106,6 +106,7 @@ pub(crate) struct Workspace {
     saved: Option<WorkspaceFile>,
     pub shortcuts: Shortcuts,
     writable: bool,
+    failed_tabs: Vec<PathBuf>,
     camera_restore: std::collections::BTreeMap<u8, SavedCamera>,
 }
 
@@ -139,6 +140,10 @@ impl Workspace {
             },
         );
         let path = state_dir().join("workspaces").join(format!("{scope}.ron"));
+        Self::load_file(path)
+    }
+
+    fn load_file(path: PathBuf) -> Self {
         let (saved, writable) = match fs::read(&path) {
             Ok(bytes) => match ron::de::from_bytes::<WorkspaceFile>(&bytes) {
                 Ok(file) if file.version == 1 => (Some(file), true),
@@ -155,6 +160,7 @@ impl Workspace {
         };
         Self {
             path,
+            failed_tabs: Vec::new(),
             shortcuts: saved
                 .as_ref()
                 .map(|file| file.shortcuts.clone())
@@ -202,27 +208,33 @@ pub(crate) fn restore(world: &mut World) {
             (path.into_iter().collect(), None)
         }
     };
-    restore_tabs(world, &paths, active.as_deref());
+    let failed = restore_tabs(world, &paths, active.as_deref());
+    if !failed.is_empty() {
+        world.resource_mut::<Workspace>().failed_tabs = failed;
+        crate::ui::project_menu::show_console(world);
+    }
 }
 
 pub(crate) fn tick(world: &mut World, mut next: Local<Duration>) {
     let elapsed = world.resource::<Time<Real>>().elapsed();
     if elapsed >= *next {
         *next = elapsed + Duration::from_secs(2);
-        save_now(world);
+        if let Err(err) = save_now(world) {
+            warn!("{err}");
+        }
     }
 }
 
-pub(crate) fn save_now(world: &mut World) {
+pub(crate) fn save_now(world: &mut World) -> ProjectResult<()> {
     let Some(workspace) = world.get_resource::<Workspace>() else {
-        return;
+        return Ok(());
     };
     if !workspace.writable
         || world
             .get_resource::<crate::project_host::LaunchContext>()
             .is_some_and(|launch| launch.waiting)
     {
-        return;
+        return Ok(());
     }
     let cameras = crate::editor_camera::capture_cameras(world);
     let workspace = world.resource::<Workspace>();
@@ -240,17 +252,105 @@ pub(crate) fn save_now(world: &mut World) {
         shortcuts: workspace.shortcuts.clone(),
         ..default()
     };
+    for path in &workspace.failed_tabs {
+        if !file.tabs.contains(path) {
+            file.tabs.push(path.clone());
+        }
+    }
     file.cameras = workspace.camera_restore.clone();
     file.cameras.extend(cameras);
     if workspace.saved.as_ref() == Some(&file) {
-        return;
+        return Ok(());
     }
-    if let Err(err) = save_settings(&workspace.path, &file) {
-        warn!(
+    save_settings(&workspace.path, &file).map_err(|err| {
+        format!(
             "Could not save workspace {}: {err}",
             workspace.path.display()
-        );
-    } else {
-        world.resource_mut::<Workspace>().saved = Some(file);
+        )
+    })?;
+    world.resource_mut::<Workspace>().saved = Some(file);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn reopening_workspace_restores_saved_health_edit_tabs_and_dock() {
+    use std::any::TypeId;
+
+    use bevy::world_serialization::WorldInstanceSpawner;
+    use sample_project::Health;
+
+    use crate::{
+        editing::Selection,
+        project_host::BuildStatus,
+        scene_edit::SceneField,
+        scene_file::{SceneFilePlugin, save_tab, select_tab, try_open_tab},
+        ui::panels::{PanelKind, default_layout},
+    };
+
+    fn setup(path: &Path) -> App {
+        let mut app = App::new();
+        let panels = Panels::default();
+        let workspace = Workspace::load_file(path.to_owned());
+        let dock = workspace
+            .dock(&panels)
+            .unwrap_or_else(|| default_layout(&panels));
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), SceneFilePlugin))
+            .init_resource::<WorldInstanceSpawner>()
+            .init_resource::<Selection>()
+            .init_resource::<BuildStatus>()
+            .register_type::<Health>()
+            .insert_resource(panels)
+            .insert_resource(workspace)
+            .insert_resource(dock);
+        app
     }
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("workspace.ron");
+    let scene = folder.path().join("health.scn.ron");
+    let other = folder.path().join("other.scn.ron");
+    let mut app = setup(&path);
+    let world = app.world_mut();
+    world.spawn((Transform::IDENTITY, Health::default()));
+    save_tab(world, &scene).unwrap();
+    fs::write(&other, "(resources: {}, entities: {})").unwrap();
+    try_open_tab(world, &other).unwrap();
+    select_tab(world, 0);
+
+    let entity = world
+        .query_filtered::<Entity, With<Health>>()
+        .single(world)
+        .unwrap();
+    let field = SceneField {
+        entity,
+        component: TypeId::of::<Health>(),
+        path: "current".into(),
+        map_keys: Vec::new(),
+    };
+    assert!(field.write(world, &74u32));
+    field.record_replacement(world, Box::new(100u32), Box::new(74u32));
+    save_tab(world, &scene).unwrap();
+    let panels = world.resource::<Panels>();
+    let console = panels
+        .ids()
+        .find(|id| panels.get(*id) == PanelKind::Console)
+        .unwrap();
+    let mut dock = world.resource_mut::<DockLayout>();
+    dock.remove_panel(console);
+    world.resource_mut::<Workspace>().shortcuts.frame = "KeyG".into();
+    save_now(world).unwrap();
+
+    let mut reopened = setup(&path);
+    let world = reopened.world_mut();
+    restore(world);
+    let docs = world.resource::<SceneDocuments>();
+    assert_eq!(docs.tabs.len(), 2);
+    assert_eq!(
+        docs.current_path(),
+        Some(scene.canonicalize().unwrap().as_path())
+    );
+    assert_eq!(world.query::<&Health>().single(world).unwrap().current, 74);
+    assert!(world.resource::<DockLayout>().leaf_of(console).is_none());
+    assert_eq!(world.resource::<Workspace>().shortcuts.frame, "KeyG");
 }

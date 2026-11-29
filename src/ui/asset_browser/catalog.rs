@@ -18,17 +18,35 @@ use bevy::{
 
 use crate::{ProjectRoot, project::PROJECT_ASSET_SOURCE};
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Source {
     Project,
     Embedded,
+    Named(String),
 }
 
 impl Source {
-    fn name(self) -> &'static str {
+    fn from_name(name: &str) -> Self {
+        match name {
+            PROJECT_ASSET_SOURCE => Self::Project,
+            EMBEDDED => Self::Embedded,
+            name => Self::Named(name.into()),
+        }
+    }
+
+    fn name(&self) -> String {
         match self {
-            Self::Project => "Project Assets",
-            Self::Embedded => "Embedded Assets (read-only)",
+            Self::Project => "Project Assets".into(),
+            Self::Embedded => "Embedded Assets (read-only)".into(),
+            Self::Named(name) => format!("{name} (read-only)"),
+        }
+    }
+
+    fn asset_name(&self) -> &str {
+        match self {
+            Self::Project => PROJECT_ASSET_SOURCE,
+            Self::Embedded => EMBEDDED,
+            Self::Named(name) => name,
         }
     }
 }
@@ -44,20 +62,18 @@ impl Folder {
     pub(super) fn name(&self) -> String {
         match self {
             Self::Sources => "Assets".into(),
-            Self::Asset(source, path) => path.file_name().map_or_else(
-                || source.name().into(),
-                |name| name.to_string_lossy().into_owned(),
-            ),
+            Self::Asset(source, path) => path
+                .file_name()
+                .map_or_else(|| source.name(), |name| name.to_string_lossy().into_owned()),
         }
     }
 
     pub(super) fn parent(&self) -> Option<Self> {
         match self {
             Self::Sources => None,
-            Self::Asset(source, path) => Some(
-                path.parent()
-                    .map_or(Self::Sources, |parent| Self::Asset(*source, parent.into())),
-            ),
+            Self::Asset(source, path) => Some(path.parent().map_or(Self::Sources, |parent| {
+                Self::Asset(source.clone(), parent.into())
+            })),
         }
     }
 }
@@ -82,14 +98,14 @@ impl Entry {
         }
     }
 
-    fn file(path: PathBuf, source: &'static str) -> Self {
+    fn file(path: PathBuf, source: &str) -> Self {
         Self {
             name: path
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            kind: EntryKind::File(AssetPath::from_path_buf(path).with_source(source)),
+            kind: EntryKind::File(AssetPath::from_path_buf(path).with_source(source.to_owned())),
         }
     }
 
@@ -122,10 +138,8 @@ pub(in crate::ui) struct Catalog(pub(super) BTreeMap<Folder, Result<Vec<Entry>, 
 
 impl Catalog {
     pub(super) fn contains_file(&self, path: &AssetPath) -> bool {
-        let source = match path.source().as_str() {
-            Some(PROJECT_ASSET_SOURCE) => Source::Project,
-            Some(EMBEDDED) => Source::Embedded,
-            _ => return false,
+        let Some(source) = path.source().as_str().map(Source::from_name) else {
+            return false;
         };
         let Some(parent) = path.path().parent() else {
             return false;
@@ -143,13 +157,15 @@ impl Catalog {
 
 #[derive(Default)]
 pub(super) struct Scan {
-    project_assets: Option<PathBuf>,
+    project_assets: BTreeMap<Source, PathBuf>,
     next: Option<Instant>,
     full_scan: Option<Instant>,
-    task: Option<Task<(Catalog, Snapshot)>>,
-    snapshot: Snapshot,
+    task: Option<Task<(Catalog, Snapshots)>>,
+    snapshots: Snapshots,
     initialized: bool,
 }
+
+type Snapshots = BTreeMap<Source, Snapshot>;
 
 #[derive(Clone, Default)]
 struct Snapshot {
@@ -164,40 +180,53 @@ pub(super) fn refresh_catalog(
     mut scan: Local<Scan>,
     mut catalog: ResMut<Catalog>,
 ) {
-    let project_assets = project.map(|root| root.assets(settings.as_deref()));
+    let project_assets = match (project.as_deref(), settings.as_deref()) {
+        (Some(root), Some(settings)) => settings
+            .asset_roots
+            .iter()
+            .map(|(source, path)| (Source::from_name(source), root.0.join(path)))
+            .collect(),
+        (Some(root), None) => [(Source::Project, root.assets(None))].into(),
+        (None, _) => BTreeMap::new(),
+    };
     if project_assets != scan.project_assets {
         scan.project_assets = project_assets;
         scan.task = None;
         scan.next = None;
-        scan.snapshot = Snapshot::default();
+        scan.snapshots.clear();
         scan.full_scan = None;
         scan.initialized = false;
     }
-    if let Some((result, snapshot)) = scan.task.as_mut().and_then(check_ready) {
+    if let Some((result, snapshots)) = scan.task.as_mut().and_then(check_ready) {
         if scan.initialized {
-            let changed: BTreeSet<_> = snapshot
-                .files
-                .iter()
-                .filter(|(file, stamp)| scan.snapshot.files.get(*file) != Some(*stamp))
-                .map(|(file, _)| source_path(file))
-                .chain(
-                    scan.snapshot
-                        .files
-                        .keys()
-                        .filter(|file| !snapshot.files.contains_key(*file))
-                        .map(|file| source_path(file)),
-                )
-                .collect();
-            for file in changed {
-                let path = AssetPath::from_path_buf(file.clone()).with_source(PROJECT_ASSET_SOURCE);
-                if snapshot.files.contains_key(&file) {
-                    server.reload(path.clone());
+            for (source, snapshot) in &snapshots {
+                let Some(old) = scan.snapshots.get(source) else {
+                    continue;
+                };
+                let changed: BTreeSet<_> = snapshot
+                    .files
+                    .iter()
+                    .filter(|(file, stamp)| old.files.get(*file) != Some(*stamp))
+                    .map(|(file, _)| source_path(file))
+                    .chain(
+                        old.files
+                            .keys()
+                            .filter(|file| !snapshot.files.contains_key(*file))
+                            .map(|file| source_path(file)),
+                    )
+                    .collect();
+                for file in changed {
+                    let path = AssetPath::from_path_buf(file.clone())
+                        .with_source(source.asset_name().to_owned());
+                    if snapshot.files.contains_key(&file) {
+                        server.reload(path.clone());
+                    }
+                    super::reload_asset_inspection(&server, &path);
                 }
-                super::reload_asset_inspection(&server, &path);
             }
         }
         scan.initialized = true;
-        scan.snapshot = snapshot;
+        scan.snapshots = snapshots;
         catalog.set_if_neq(result);
         scan.task = None;
     }
@@ -206,7 +235,7 @@ pub(super) fn refresh_catalog(
         let project_assets = scan.project_assets.clone();
         let server = server.clone();
         let full = scan.full_scan.is_none_or(|deadline| now >= deadline);
-        let previous = (!full).then(|| (catalog.clone(), scan.snapshot.clone()));
+        let previous = (!full).then(|| (catalog.clone(), scan.snapshots.clone()));
         scan.task = Some(IoTaskPool::get().spawn(build_catalog(project_assets, server, previous)));
         if full {
             scan.full_scan = Some(now + Duration::from_secs(30));
@@ -224,26 +253,36 @@ fn source_path(file: &Path) -> PathBuf {
 }
 
 async fn build_catalog(
-    project_assets: Option<PathBuf>,
+    project_assets: BTreeMap<Source, PathBuf>,
     server: AssetServer,
-    previous: Option<(Catalog, Snapshot)>,
-) -> (Catalog, Snapshot) {
-    let mut snapshot = Snapshot::default();
+    previous: Option<(Catalog, Snapshots)>,
+) -> (Catalog, Snapshots) {
+    let mut snapshots = Snapshots::new();
     let mut catalog = Catalog::default();
     let project = Folder::Asset(Source::Project, PathBuf::new());
     let embedded = Folder::Asset(Source::Embedded, PathBuf::new());
-    catalog.0.insert(
-        Folder::Sources,
-        Ok(vec![
-            Entry::directory(project.clone()),
-            Entry::directory(embedded.clone()),
-        ]),
-    );
-    if let Some(root) = project_assets {
-        scan_project(&root, &mut catalog, &mut snapshot, previous.as_ref());
-    } else {
+    let mut sources = vec![
+        Entry::directory(project.clone()),
+        Entry::directory(embedded.clone()),
+    ];
+    if !project_assets.contains_key(&Source::Project) {
         catalog.0.insert(project, Err("No project is open"));
     }
+    for (source, root) in project_assets {
+        if source != Source::Project {
+            sources.push(Entry::directory(Folder::Asset(
+                source.clone(),
+                PathBuf::new(),
+            )));
+        }
+        let mut snapshot = Snapshot::default();
+        let previous = previous
+            .as_ref()
+            .and_then(|(catalog, old)| old.get(&source).map(|snapshot| (catalog, snapshot)));
+        scan_project(&root, &source, &mut catalog, &mut snapshot, previous);
+        snapshots.insert(source, snapshot);
+    }
+    catalog.0.insert(Folder::Sources, Ok(sources));
     if let Some((previous, _)) = previous {
         catalog.0.extend(
             previous
@@ -258,18 +297,19 @@ async fn build_catalog(
             .0
             .insert(embedded, Err("Embedded asset source unavailable"));
     }
-    (catalog, snapshot)
+    (catalog, snapshots)
 }
 
 fn scan_project(
     root: &Path,
+    source: &Source,
     catalog: &mut Catalog,
     snapshot: &mut Snapshot,
-    previous: Option<&(Catalog, Snapshot)>,
+    previous: Option<(&Catalog, &Snapshot)>,
 ) {
     let mut pending = vec![PathBuf::new()];
     while let Some(path) = pending.pop() {
-        let folder = Folder::Asset(Source::Project, path.clone());
+        let folder = Folder::Asset(source.clone(), path.clone());
         let directory = root.join(&path);
         let modified = fs::symlink_metadata(&directory)
             .ok()
@@ -281,7 +321,7 @@ fn scan_project(
             && let Some(Ok(entries)) = old_catalog.0.get(&folder)
         {
             pending.extend(entries.iter().filter_map(|entry| match entry.folder() {
-                Some(Folder::Asset(Source::Project, path)) => Some(path.clone()),
+                Some(Folder::Asset(_, path)) => Some(path.clone()),
                 _ => None,
             }));
             for file in files {
@@ -316,7 +356,7 @@ fn scan_project(
             if kind.is_dir() {
                 let path = path.join(name);
                 entries.push(Entry::directory(Folder::Asset(
-                    Source::Project,
+                    source.clone(),
                     path.clone(),
                 )));
                 pending.push(path);
@@ -325,7 +365,7 @@ fn scan_project(
                 stamp_file(root, &file, snapshot);
                 files.push(file.clone());
                 if file.extension().is_none_or(|ext| ext != "meta") {
-                    entries.push(Entry::file(file, PROJECT_ASSET_SOURCE));
+                    entries.push(Entry::file(file, source.asset_name()));
                 }
             }
         }

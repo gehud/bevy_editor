@@ -125,7 +125,9 @@ fn run_action(event: On<Activate>, actions: Query<&Action>, mut commands: Comman
         Action::ResetDock => {
             let layout = default_layout(world.resource::<Panels>());
             world.insert_resource(layout);
-            crate::workspace::save_now(world);
+            if let Err(err) = crate::workspace::save_now(world) {
+                show_error(&err.to_string());
+            }
         }
     });
 }
@@ -194,7 +196,7 @@ fn show_settings(world: &mut World) -> ProjectResult<()> {
         (Field::Host, "Editor binary target", settings.editor_target),
         (
             Field::Features,
-            "Editor Cargo features (comma-separated)",
+            "Cargo features (comma-separated)",
             settings.editor_features.join(", "),
         ),
         (
@@ -318,7 +320,8 @@ fn save(_: On<Activate>, mut commands: Commands) {
 
 fn save_form(world: &mut World) -> ProjectResult<()> {
     let root = world.resource::<ProjectRoot>().0.clone();
-    let mut settings = ProjectSettings::load(&root)?;
+    let original = ProjectSettings::load(&root)?;
+    let mut settings = original.clone();
     let mut shortcuts = Shortcuts::default();
     for (field, input) in world.query::<(&Field, &EditableText)>().iter(world) {
         let value = input.value().to_string().trim().to_owned();
@@ -347,9 +350,11 @@ fn save_form(world: &mut World) -> ProjectResult<()> {
     }
     shortcuts.validate()?;
     settings.validate()?;
-    save_settings(&root.join(PROJECT_FILE), &settings)?;
+    if settings != original || !root.join(PROJECT_FILE).exists() {
+        save_settings(&root.join(PROJECT_FILE), &settings)?;
+    }
     world.resource_mut::<Workspace>().shortcuts = shortcuts;
-    crate::workspace::save_now(world);
+    crate::workspace::save_now(world)?;
     let entity = world
         .query_filtered::<Entity, With<SettingsWindow>>()
         .single(world)?;
@@ -365,7 +370,7 @@ pub(super) fn console_content() -> impl Scene {
     bsn! {
         Node {
             flex_grow: 1.0, min_height: px(0), flex_direction: FlexDirection::Column,
-            overflow: Overflow::scroll_y(), padding: UiRect::all(px(8)),
+            overflow: Overflow::scroll(), padding: UiRect::all(px(8)),
         }
         BackgroundColor(colors::PANE_BG)
         ScrollArea

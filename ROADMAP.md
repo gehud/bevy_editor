@@ -9,23 +9,21 @@ failure and build a standalone game from the same project.
 
 | Area | What works today | Where to look |
 | --- | --- | --- |
-| Editor host | A thin binary accepts a project directory. The reusable `EditorPlugin` sets up Bevy, the window and editor plugins. The sample editor host compiles in the game's reflected types and asset registrations. Opening a directory in the stock binary gives access to its files. | [Editor entry point](src/lib.rs) · [Sample host](examples/open_sample_project.rs) |
-| Workspace | The Feathers UI has a borderless window, draggable and resizable dock splits, tab reordering, close/reopen menus and three viewport panels. Moving a panel preserves its contents and widget state. Layout persistence is still open. | [Dock model](src/ui/dock/layout.rs) · [Dock view](src/ui/dock/view.rs) · [Panel registry](src/ui/panels.rs) |
+| Editor host | Create, open and reopen recent projects. The launcher builds the configured editor binary to load the game’s reflected types and asset registrations. Compiler diagnostics appear in Console and the current editor stays open if a rebuild fails. | [Project integration](docs/project-integration.md) · [Sample host](examples/sample_project/src/bin/editor.rs) |
+| Workspace | The Feathers UI has a borderless window, draggable and resizable dock splits, tab reordering, close/reopen menus and three viewport panels. Moving a panel preserves its contents and widget state. The per-user workspace restores the dock, viewport cameras, saved scene tabs and shortcuts. | [Dock model](src/ui/dock/layout.rs) · [Dock view](src/ui/dock/view.rs) · [Panel registry](src/ui/panels.rs) |
 | Scene Tree | Browse and filter the live hierarchy, select multiple entities, toggle visibility, create, batch rename, delete, reorder and reparent. Reparenting preserves world transforms. The tree and viewports share an ordered selection. The document owns root order, which survives tab switches and scene round trips. | [Hierarchy](src/ui/hierarchy.rs) · [Selection](src/editing.rs) |
 | Viewports | Each viewport has its own camera with fly, pan, dolly and orthographic axis views. Press F over a viewport to frame the selection. Hidden viewports suspend rendering. Visible meshes support picking and selection outlines. The primary selection has move, rotate and scale handles with optional fixed-step snapping. | [Camera](src/editor_camera.rs) · [Picking and outlines](src/scene_selection.rs) · [Transform tools](src/ui/transform_gizmo.rs) |
 | Inspector | The Inspector shows reflected components for entity selections and Bevy loader settings for asset selections. For project images and glTF files, Apply saves settings to a `.meta` sidecar and requests an asset reload. Embedded assets are read-only. Numbers, booleans, strings, vectors, quaternion rotations and nested struct fields have editors. The enum picker supports unit variants and variants whose fields have registered defaults. Existing enum payload fields and list and array elements use the same editors and undo history. Add Component uses reflected defaults, and the card menu offers undoable Reset and Remove where supported. | [Component editor](src/ui/inspector.rs) · [Import settings](src/ui/inspector/import.rs) · [Field examples](examples/inspector_fields.rs) |
 | Scene documents | File → New, Open, Save and Save As operate on scene tabs. Switching tabs suspends inactive entities and restores selection and root order. Each tab has undo/redo and a saved revision. Tabs mark unsaved edits, and close or quit offers Save, Discard and Cancel. Scene files use Bevy RON. Opening validates hierarchy links. Saving rejects ephemeral handles, detects external file changes and replaces the destination through a temporary file. File → Recover Scene opens autosave snapshots in an unsaved tab. | [Scene files and tabs](src/scene_file.rs) · [File menu](src/ui/title_bar.rs) |
 | Assets and linked scenes | The Assets pane indexes the project's assets and read-only embedded assets in the background. It shows texture thumbnails, loader-produced labels and a glTF scene preview. Import source files, create reusable scenes, and move, rename or delete project assets after reviewing references. Drop a scene file or glTF scene label to create a linked instance. Edit linked scene sources in their own tabs or override supported fields on one instance. | [Asset catalog](src/ui/asset_browser/catalog.rs) · [Project assets](src/project_assets.rs) · [Scene overrides](src/scene_instance/overrides.rs) |
 
-The Console, Resources and Systems panes are placeholders. The title bar has Play and
-Pause controls, but the sample editor host registers only the game's types, assets and initial
-scene. The standalone sample runs the gameplay systems. [Panel definitions](src/ui/panels.rs) ·
+The Console displays editor-host build diagnostics. Resources and Systems are placeholders.
+The title bar has Play and Pause controls. The standalone sample runs the gameplay systems. [Panel definitions](src/ui/panels.rs) ·
 [Sample game entry point](examples/sample_project/src/main.rs)
 
 ## Milestones
 
-Milestones 1–3 are complete for editor authoring. Milestone 4 begins project integration and
-workspace restoration.
+Milestones 1–4 cover editor authoring, project integration and workspace restoration.
 
 ### 1. Make scene edits reversible and recoverable
 
@@ -144,20 +142,25 @@ texture thumbnail in both asset views, and the Inspector error for a missing sou
 
 ### 4. Open a game project and restore its workspace
 
-- Add project creation, open/recent projects and a project settings screen. Record the Cargo
+- [x] Add project creation, open/recent projects and a project settings screen. Record the Cargo
   package and game target, asset roots and startup scene. Keep shared game settings in the
   project and per-user layout, viewport cameras, open tabs and shortcuts in local settings.
-- Generalize the sample host into a documented project integration. Have the game expose normal
+- [x] Generalize the sample host into a documented project integration. Have the game expose normal
   Bevy plugins for types and asset loaders, with a separate registration point for gameplay
   systems. Build a project-specific editor host with Cargo when Rust registrations change.
   Report compiler diagnostics and preserve the user's documents across the rebuild.
-- Persist the dock tree with stable panel keys and instance IDs. The current `PanelId` indexes a
+- [x] Persist the dock tree with stable panel keys and instance IDs. The current `PanelId` indexes a
   vector and can change when panels are added. Restore known panels, tolerate missing extensions,
   and provide a reset to the default layout.
 
-**Acceptance check.** Open the sample through the project workflow, edit its custom `Health`
-component, rearrange the dock and restart. The same project, scene tabs and layout return. A
-compile error in game code yields a diagnostic and leaves the last saved scene usable.
+**Verified.** A desktop smoke test launched the sample through Cargo, saved a reflected
+`Health` edit, moved Console to another dock stack and opened a second scene tab. Starting
+the launcher again reopened the recent project with the same tabs, active scene, edit and dock.
+A deliberate compiler error appeared in Console while the same scene stayed open and its saved
+file remained byte-for-byte intact. Headless checks cover stable dock keys across registry
+reordering, missing panels, viewport camera state and restored shortcuts.
+
+[Project integration guide](docs/project-integration.md)
 
 ### 5. Play, debug and build the game
 

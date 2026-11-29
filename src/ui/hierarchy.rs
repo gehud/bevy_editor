@@ -637,8 +637,7 @@ pub(super) fn scene_tree_shortcuts(
     text_inputs: Query<(), With<TextInput>>,
     mut commands: Commands,
     mut state: ResMut<SceneTreeState>,
-    selection: Res<Selection>,
-    workspace: Res<crate::workspace::Workspace>,
+    (selection, workspace): (Res<Selection>, Res<crate::workspace::Workspace>),
     scene: Query<(), SceneFilter>,
 ) {
     // Keys typed into a text field are not shortcuts.

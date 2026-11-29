@@ -256,6 +256,7 @@ impl SavedCamera {
             .map_or_else(Projection::default, |scale| {
                 Projection::Orthographic(OrthographicProjection {
                     scale: orthographic_height(scale),
+                    far: fly.perspective.far.max(fly.orbit_distance * 2.0),
                     scaling_mode: ScalingMode::FixedVertical {
                         viewport_height: 1.0,
                     },
@@ -689,6 +690,34 @@ mod tests {
         let transform = Transform::from_translation(position).looking_at(Vec3::ZERO, Vec3::Y);
         let fly = FlyCamera::from_transform(&transform);
         (transform, fly)
+    }
+
+    #[test]
+    fn viewport_camera_round_trip_keeps_axis_view_and_navigation_state() {
+        let mut world = World::new();
+        let (mut transform, mut fly) = camera_at(Vec3::new(-5.0, 5.0, 5.0));
+        let mut projection = Projection::default();
+        look_along(&mut transform, &mut fly, &mut projection, Vec3::NEG_Y);
+        fly.speed = 27.0;
+        let expected_distance = fly.orbit_distance;
+        let Projection::Orthographic(ortho) = &mut projection else {
+            panic!("axis view should be orthographic");
+        };
+        ortho.scale = 7.5;
+        world.spawn((CameraSlot(2), transform, fly, projection));
+
+        let cameras = capture_cameras(&mut world);
+        let [(2, saved)] = cameras.as_slice() else {
+            panic!("camera should be stored under its viewport slot");
+        };
+        let saved = ron::to_string(saved).unwrap();
+        let saved: SavedCamera = ron::from_str(&saved).unwrap();
+        let (restored, fly, projection) = saved.restore().unwrap();
+        assert_eq!(restored.translation, transform.translation);
+        assert!(restored.rotation.dot(transform.rotation).abs() > 0.9999);
+        assert_eq!(fly.speed, 27.0);
+        assert_eq!(fly.orbit_distance, expected_distance);
+        assert!(matches!(projection, Projection::Orthographic(ortho) if ortho.scale == 7.5));
     }
 
     #[test]

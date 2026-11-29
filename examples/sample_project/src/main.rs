@@ -16,7 +16,9 @@ fn main() {
 }
 
 fn spawn_world(mut commands: Commands, assets: Res<AssetServer>) {
-    commands.spawn(WorldAssetRoot(assets.load("project://scenes/main.scn.ron")));
+    commands.spawn(DynamicWorldRoot(
+        assets.load("project://scenes/main.scn.ron"),
+    ));
     commands.spawn((
         Camera3d::default(),
         Transform::from_xyz(-6.0, 5.0, 9.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y),

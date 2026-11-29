@@ -54,7 +54,7 @@ fn run(
     let root = root.map(|path| path.canonicalize().unwrap_or(path));
     let mut app = App::new();
     let pending = (!stock && !integrated)
-        .then(|| root.as_deref())
+        .then_some(root.as_deref())
         .flatten()
         .filter(|root| {
             ProjectSettings::load(root).is_ok_and(|settings| !settings.editor_target.is_empty())
@@ -79,7 +79,8 @@ fn run(
     }
     if let Some(root) = pending {
         app.add_systems(Startup, move |world: &mut World| {
-            request_open(world, root.clone())
+            crate::ui::project_menu::show_console(world);
+            request_open(world, root.clone());
         });
     }
     app.run();
@@ -99,6 +100,12 @@ pub(crate) struct BuildStatus {
     watch: Option<Task<SourceStamps>>,
     stamps: Option<SourceStamps>,
     next_scan: Option<Instant>,
+}
+
+impl BuildStatus {
+    pub fn building(&self) -> bool {
+        self.build.is_some()
+    }
 }
 
 pub(crate) fn report(world: &mut World, message: String) {
@@ -254,9 +261,10 @@ fn build(root: &Path, settings: &ProjectSettings) -> (ProjectResult<Artifact>, S
                     }
                 }
                 Some("compiler-artifact")
-                    if message["target"]["name"].as_str() == Some(&settings.editor_target) =>
+                    if message["target"]["name"].as_str() == Some(&settings.editor_target)
+                        && let Some(path) = message["executable"].as_str() =>
                 {
-                    executable = message["executable"].as_str().map(PathBuf::from);
+                    executable = Some(PathBuf::from(path));
                 }
                 _ => {}
             }
@@ -305,7 +313,7 @@ fn launch(world: &mut World, launch: Launch) -> ProjectResult<()> {
         world.resource_mut::<BuildStatus>().ready = Some(launch);
         return Ok(());
     }
-    workspace::save_now(world);
+    workspace::save_now(world)?;
     let mut child = if let Some(artifact) = &launch.artifact {
         let mut command = Command::new(&artifact.executable);
         command.env_remove(STOCK);
@@ -318,7 +326,14 @@ fn launch(world: &mut World, launch: Launch) -> ProjectResult<()> {
         command.env(STOCK, "1");
         command
     };
-    child.current_dir(&launch.root).arg(&launch.root).spawn()?;
+    child
+        .current_dir(&launch.root)
+        .env(
+            "BEVY_EDITOR_STATE_DIR",
+            std::path::absolute(workspace::state_dir())?,
+        )
+        .arg(&launch.root)
+        .spawn()?;
     finish_exit(world);
     Ok(())
 }
@@ -412,9 +427,7 @@ fn scan_sources(root: &Path, stamps: &mut SourceStamps) {
             }
         } else if kind.is_file()
             && (path.extension().is_some_and(|ext| ext == "rs")
-                || ["Cargo.toml", "Cargo.lock"]
-                    .iter()
-                    .any(|name| entry.file_name() == *name))
+                || entry.file_name() == "Cargo.toml")
             && let Ok(meta) = entry.metadata()
             && let Ok(modified) = meta.modified()
         {
@@ -540,4 +553,50 @@ fn toml_path(path: &Path) -> ProjectResult<String> {
         path.to_str()
             .ok_or("The editor source path must be UTF-8")?,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cargo_failure_reports_source_and_preserves_saved_scene() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("test-project");
+        create_project(&root).unwrap();
+        let scene = root.join("assets/scenes/main.scn.ron");
+        let saved = fs::read(&scene).unwrap();
+        let mut settings = ProjectSettings::load(&root).unwrap();
+
+        // Reuse the scaffold's configuration with a tiny host so the test does not compile Bevy.
+        let binary = root.join("src/bin/editor.rs");
+        fs::write(
+            root.join("Cargo.toml"),
+            format!(
+                "[package]\nname = {:?}\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+                settings.package,
+            ),
+        )
+        .unwrap();
+        fs::write(root.join("src/lib.rs"), "").unwrap();
+        fs::remove_file(root.join("src/main.rs")).unwrap();
+        settings.editor_features.clear();
+
+        fs::write(&binary, "fn main() { unknown_game_registration(); }").unwrap();
+        let (artifact, log) = build(&root, &settings);
+        assert!(artifact.is_err());
+        assert!(log.contains("unknown_game_registration"));
+        assert!(log.replace('\\', "/").contains("src/bin/editor.rs"));
+        assert_eq!(fs::read(&scene).unwrap(), saved);
+
+        fs::write(&binary, "fn main() {}").unwrap();
+        let (artifact, log) = build(&root, &settings);
+        assert!(
+            artifact
+                .unwrap_or_else(|error| panic!("{error}\n{log}"))
+                .executable
+                .is_file()
+        );
+        assert_eq!(fs::read(&scene).unwrap(), saved);
+    }
 }
