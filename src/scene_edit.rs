@@ -1,5 +1,7 @@
 //! Reversible edits to the active scene document.
 
+mod clipboard;
+pub(crate) use clipboard::SceneClipboard;
 mod component;
 mod deletion;
 mod field;

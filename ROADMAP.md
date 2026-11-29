@@ -88,8 +88,9 @@ across fresh entity allocations and distinguish separate instances of the same l
 - [x] Pick type-compatible assets for reflected handles from the Assets catalog, including
   loader-produced labels. Assignment supports undo and redo.
 - [ ] Add custom map keys and set members.
-- [ ] Add duplicate and copy/paste for subtrees with internal reference remapping. Support
-  editing shared components across a selection, including mixed values. Use the same edit
+- [x] Duplicate and copy/paste authored subtrees with internal reference remapping. Duplication
+  keeps the original parent, and pasting creates roots in the active tab. Undo removes the copies.
+- [ ] Edit shared components across a selection, including mixed values. Use the same edit
   operations for an inspector field, a shortcut and a viewport handle.
 - [ ] Extend the gizmo with local/world axes, a choice of pivot, group transforms and editable
   snap increments. Verify that selecting both a parent and child applies the group delta once.

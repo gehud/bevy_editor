@@ -657,6 +657,20 @@ pub(super) fn scene_tree_shortcuts(
         commands.queue(move |world: &mut World| step_history(world, redo));
         return;
     }
+    use crate::scene_edit::SceneClipboard;
+    if modifier {
+        let action = [
+            (KeyCode::KeyC, SceneClipboard::copy as fn(&mut World)),
+            (KeyCode::KeyV, SceneClipboard::paste),
+            (KeyCode::KeyD, SceneClipboard::duplicate),
+        ]
+        .into_iter()
+        .find_map(|(key, action)| keys.just_pressed(key).then_some(action));
+        if let Some(action) = action {
+            commands.queue(action);
+            return;
+        }
+    }
     if keys.just_pressed(KeyCode::Delete) {
         let edit = SceneEdit::Delete(selection.entities().to_vec());
         commands.queue(move |world: &mut World| {
