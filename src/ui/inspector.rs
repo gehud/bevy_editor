@@ -23,7 +23,7 @@ use bevy::{
     feathers::{
         controls::{
             FeathersCheckbox, FeathersMenuItem, FeathersNumberInput, FeathersTextInput,
-            FeathersTextInputContainer, NumberInputValue,
+            FeathersTextInputContainer, NumberInputValue, text_input_placeholder,
         },
         display::caption as menu_caption,
         palette,
@@ -46,7 +46,8 @@ use crate::{
     editing::{SceneFilter, Selection},
     scene_edit::{
         CanceledScrub, ComponentAction, FieldPreview, ListAction, MapKey, SceneEdit, SceneField,
-        clone_value, entry_defaults, field_value, list_item_default, variant_available,
+        clone_value, entry_defaults, entry_types, field_value, list_item_default,
+        variant_available,
     },
     ui::icons,
 };
@@ -123,6 +124,7 @@ pub(super) struct Shown {
     /// The listed components and whether each card is collapsed.
     cards: Vec<(ComponentId, bool)>,
     field_shapes: Vec<FieldShape>,
+    selection: Vec<Entity>,
 }
 
 #[derive(PartialEq)]
@@ -224,6 +226,13 @@ pub(super) fn sync_inspector(
     let mut cards: Vec<(ComponentId, &ComponentInfo, String)> = Vec::new();
     if let Some(entity) = entity {
         for &id in entity.archetype().components() {
+            if selection.entities().iter().any(|&entity| {
+                !entities
+                    .get(entity)
+                    .is_ok_and(|entity| entity.contains_id(id))
+            }) {
+                continue;
+            }
             let Some(info) = components.get_info(id) else {
                 continue;
             };
@@ -259,6 +268,7 @@ pub(super) fn sync_inspector(
     }
     let shown = Shown {
         field_shapes,
+        selection: selection.entities().to_vec(),
         entity: entity.map(|e| e.id()),
         cards: cards
             .iter()
@@ -274,7 +284,16 @@ pub(super) fn sync_inspector(
         Some(_) if cards.is_empty() => vec![Box::new(note("No matching components"))],
         Some(entity) => cards
             .into_iter()
-            .map(|(_, info, title)| card(entity, info, title, is_collapsed(info), &registry))
+            .map(|(_, info, title)| {
+                card(
+                    entity,
+                    info,
+                    title,
+                    is_collapsed(info),
+                    &registry,
+                    selection.entities(),
+                )
+            })
             .collect(),
     };
     commands
@@ -479,6 +498,7 @@ fn card(
     title: String,
     collapsed: bool,
     registry: &TypeRegistry,
+    selection: &[Entity],
 ) -> Box<dyn Scene> {
     let type_id = info.type_id();
     let reflected = type_id.and_then(|t| {
@@ -491,7 +511,13 @@ fn card(
             @text("Not reflected", 11.0, Weight::Regular, ink::DIM)
         })],
         Some((t, _)) if t == TypeId::of::<Name>() => {
-            let binding = FieldBinding::new(entity.id(), t, String::new(), FieldKind::Name);
+            let mut binding = FieldBinding::new(entity.id(), t, String::new(), FieldKind::Name);
+            binding.peers.extend(
+                selection
+                    .iter()
+                    .copied()
+                    .filter(|&other| other != entity.id()),
+            );
             vec![text_field(None, binding, true)]
         }
         // Its matrix is unreadable as fields: show it decomposed, read-only.
@@ -516,6 +542,7 @@ fn card(
                 component: t,
                 editable: info.mutable(),
                 registry,
+                selection,
                 map_keys: Vec::new(),
             };
             struct_fields(value.as_partial_reflect(), "", &cx, 0)
@@ -652,6 +679,7 @@ struct FieldCx<'a> {
     component: TypeId,
     editable: bool,
     registry: &'a TypeRegistry,
+    selection: &'a [Entity],
     map_keys: Vec<MapKey>,
 }
 
@@ -659,6 +687,7 @@ struct FieldCx<'a> {
 #[derive(Component, Clone)]
 pub(super) struct FieldBinding {
     entity: Entity,
+    peers: Vec<Entity>,
     component: TypeId,
     /// A reflection path such as `.translation.x`; empty for the component itself.
     path: String,
@@ -681,6 +710,7 @@ impl FieldBinding {
     fn new(entity: Entity, component: TypeId, path: String, kind: FieldKind) -> Self {
         Self {
             entity,
+            peers: Vec::new(),
             component,
             path,
             map_keys: Vec::new(),
@@ -707,6 +737,7 @@ enum FieldKind {
     },
     Enum,
     Asset,
+    CollectionKey,
     ReadOnly,
 }
 
@@ -913,6 +944,17 @@ fn field(
     let bind = |path: String, kind| {
         let mut binding = FieldBinding::new(cx.entity, cx.component, path, kind);
         binding.map_keys.clone_from(&cx.map_keys);
+        if matches!(
+            kind,
+            FieldKind::Text | FieldKind::Bool | FieldKind::Number(_) | FieldKind::EulerAxis(_)
+        ) {
+            binding.peers.extend(
+                cx.selection
+                    .iter()
+                    .copied()
+                    .filter(|&entity| entity != cx.entity),
+            );
+        }
         binding
     };
 
@@ -958,7 +1000,7 @@ fn field(
 
     match value.reflect_ref() {
         ReflectRef::Enum(variant) => {
-            let picker = if cx.editable {
+            let picker = if cx.editable && cx.selection.len() == 1 {
                 choice_field(
                     None,
                     bind(path.clone(), FieldKind::Enum),
@@ -987,7 +1029,9 @@ fn field(
         ReflectRef::List(list) if depth < MAX_DEPTH => {
             let binding = bind(path.clone(), FieldKind::ReadOnly);
             let mut fields = vec![read_only_field(None, binding.clone())];
-            let can_edit = cx.editable && value.reflect_partial_eq(value) == Some(true);
+            let can_edit = cx.editable
+                && cx.selection.len() == 1
+                && value.reflect_partial_eq(value) == Some(true);
             if can_edit {
                 let action = ListAction::Append;
                 let control = list_control(&binding, action, list.len());
@@ -1018,9 +1062,35 @@ fn field(
             }
             return field_group(caption, fields);
         }
-        ReflectRef::Map(_) | ReflectRef::Set(_) if cx.editable => {
+        ReflectRef::Map(_) | ReflectRef::Set(_) if cx.editable && cx.selection.len() == 1 => {
             let binding = bind(path.clone(), FieldKind::ReadOnly);
             let mut fields = vec![read_only_field(None, binding.clone())];
+            if let Some((key, member)) = entry_types(value)
+                && cx.registry.get(key).is_some()
+                && member.is_none_or(|ty| {
+                    cx.registry
+                        .get_type_data::<bevy::reflect::std_traits::ReflectDefault>(ty)
+                        .is_some()
+                })
+            {
+                let title = match (member.is_some(), key == TypeId::of::<String>()) {
+                    (true, true) => "Type key and press Enter",
+                    (true, false) => "Type key as RON and press Enter",
+                    (false, true) => "Type member and press Enter",
+                    (false, false) => "Type member as RON and press Enter",
+                };
+                let key = bind(path.clone(), FieldKind::CollectionKey);
+                fields.push(Box::new(bsn! {
+                    @FeathersTextInputContainer
+                    Node { height: px(22), width: percent(100), flex_grow: 0.0 }
+                    Children [
+                        @FeathersTextInput
+                        @text_input_placeholder(title)
+                        key
+                        on(text_keys)
+                    ]
+                }));
+            }
             let picker = EntryPicker(binding);
             let add_picker = picker.clone();
             let has_defaults = entry_defaults(value, cx.registry).is_some();
@@ -1231,7 +1301,66 @@ fn disabled_unless(editable: bool, scene: impl Scene) -> Box<dyn Scene> {
     }
 }
 
+#[derive(Component, Clone)]
+pub(super) struct MixedValues(Vec<FieldBinding>);
+
+fn with_mixed_values(content: Box<dyn Scene>, fields: Vec<FieldBinding>) -> Box<dyn Scene> {
+    if fields.iter().all(|field| field.peers.is_empty()) {
+        return content;
+    }
+    let mixed = MixedValues(fields);
+    Box::new(bsn! {
+        Node { flex_direction: FlexDirection::Column, width: percent(100) }
+        Children [
+            @{content}
+            --
+            @text("Mixed values", 10.0, Weight::Regular, ink::DIM)
+            Node { display: Display::None }
+            mixed
+        ]
+    })
+}
+
+pub(super) fn refresh_mixed_values(
+    mut indicators: Query<(&MixedValues, &mut Node, &mut Text)>,
+    scene: Query<EntityRef, Without<Node>>,
+    registry: Res<AppTypeRegistry>,
+) {
+    let registry = registry.read();
+    for (bindings, mut node, mut label) in &mut indicators {
+        let mut mixed = false;
+        let mut unavailable = false;
+        for binding in &bindings.0 {
+            let primary = read_value(&scene, &registry, binding);
+            let mut peer = binding.clone();
+            for &entity in &binding.peers {
+                peer.entity = entity;
+                let value = read_value(&scene, &registry, &peer);
+                unavailable |= value.is_none();
+                mixed |= value != primary;
+            }
+        }
+        let display = if mixed || unavailable {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        let status = if unavailable {
+            "Field unavailable on part of selection"
+        } else {
+            "Mixed values"
+        };
+        if label.0 != status {
+            status.clone_into(&mut label.0);
+        }
+    }
+}
+
 fn number_field(caption: Option<String>, binding: FieldBinding, editable: bool) -> Box<dyn Scene> {
+    let mixed = vec![binding.clone()];
     let input = bsn! {
         @FeathersNumberInput
         Node { width: percent(100), height: px(22) }
@@ -1240,7 +1369,10 @@ fn number_field(caption: Option<String>, binding: FieldBinding, editable: bool) 
         on(number_changed_f64)
         on(number_changed_i64)
     };
-    captioned(caption, disabled_unless(editable, input))
+    captioned(
+        caption,
+        with_mixed_values(disabled_unless(editable, input), mixed),
+    )
 }
 
 /// A row of number inputs with colored X/Y/Z/W sigils.
@@ -1255,6 +1387,7 @@ fn vector_field(
         ("Z", feathers_tokens::TEXT_INPUT_Z_AXIS, palette::Z_AXIS),
         ("W", feathers_tokens::TEXT_INPUT_LABEL_BG, ink::DIM),
     ];
+    let mixed = axes.clone();
     let inputs: Vec<Box<dyn Scene>> = axes
         .into_iter()
         .zip(sigils)
@@ -1282,14 +1415,18 @@ fn vector_field(
         .collect();
     captioned(
         caption,
-        Box::new(bsn! {
-            Node { width: percent(100), column_gap: px(8), padding: UiRect::left(px(1)) }
-            Children [ {inputs} ]
-        }),
+        with_mixed_values(
+            Box::new(bsn! {
+                Node { width: percent(100), column_gap: px(8), padding: UiRect::left(px(1)) }
+                Children [ {inputs} ]
+            }),
+            mixed,
+        ),
     )
 }
 
 fn bool_field(caption: Option<String>, binding: FieldBinding, editable: bool) -> Box<dyn Scene> {
+    let mixed = vec![binding.clone()];
     let caption = caption.unwrap_or_default();
     let checkbox = disabled_unless(
         editable,
@@ -1299,17 +1436,21 @@ fn bool_field(caption: Option<String>, binding: FieldBinding, editable: bool) ->
             on(bool_changed)
         },
     );
-    Box::new(bsn! {
-        Node { column_gap: px(6), align_items: AlignItems::Center, padding: UiRect::vertical(px(2)) }
-        Children [
-            @{checkbox}
-            --
-            @text(caption, 11.0, Weight::Regular, ink::D1D1)
-        ]
-    })
+    with_mixed_values(
+        Box::new(bsn! {
+            Node { column_gap: px(6), align_items: AlignItems::Center, padding: UiRect::vertical(px(2)) }
+            Children [
+                @{checkbox}
+                --
+                @text(caption, 11.0, Weight::Regular, ink::D1D1)
+            ]
+        }),
+        mixed,
+    )
 }
 
 fn text_field(caption: Option<String>, binding: FieldBinding, editable: bool) -> Box<dyn Scene> {
+    let mixed = vec![binding.clone()];
     let input = disabled_unless(
         editable,
         bsn! {
@@ -1321,16 +1462,19 @@ fn text_field(caption: Option<String>, binding: FieldBinding, editable: bool) ->
     );
     captioned(
         caption,
-        Box::new(bsn! {
-            @FeathersTextInputContainer
-            Node {
-                height: px(22),
-                width: percent(100),
-                flex_grow: 0.0,
-                padding: UiRect::horizontal(px(6)),
-            }
-            Children [ @{input} ]
-        }),
+        with_mixed_values(
+            Box::new(bsn! {
+                @FeathersTextInputContainer
+                Node {
+                    height: px(22),
+                    width: percent(100),
+                    flex_grow: 0.0,
+                    padding: UiRect::horizontal(px(6)),
+                }
+                Children [ @{input} ]
+            }),
+            mixed,
+        ),
     )
 }
 
@@ -1802,6 +1946,7 @@ fn read_value(
                 .variant_name()
                 .to_owned(),
         ),
+        FieldKind::CollectionKey => return None,
         FieldKind::Asset => FieldValue::Text(asset_label(&reflected_handle(value, registry)?)),
         FieldKind::ReadOnly => FieldValue::Text(describe(value)),
         FieldKind::Name | FieldKind::GlobalPart { .. } => unreachable!(),
@@ -1890,7 +2035,7 @@ fn write_field(
     binding: &FieldBinding,
     source: Entity,
     final_value: bool,
-    write: impl FnOnce(&mut dyn PartialReflect) + Send + 'static,
+    write: impl FnMut(&mut dyn PartialReflect) + Send + 'static,
 ) {
     let field = SceneField {
         entity: binding.entity,
@@ -1898,7 +2043,20 @@ fn write_field(
         path: binding.path.clone(),
         map_keys: binding.map_keys.clone(),
     };
-    commands.queue(move |world: &mut World| field.edit(world, source, final_value, write));
+    if binding.peers.is_empty() {
+        commands.queue(move |world: &mut World| field.edit(world, source, final_value, write));
+    } else if final_value {
+        let fields = std::iter::once(binding.entity)
+            .chain(binding.peers.iter().copied())
+            .map(|entity| SceneField {
+                entity,
+                component: field.component,
+                path: field.path.clone(),
+                map_keys: field.map_keys.clone(),
+            })
+            .collect();
+        commands.queue(move |world: &mut World| SceneField::edit_batch(fields, world, write));
+    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "a Bevy system")]
@@ -2038,14 +2196,28 @@ fn commit_text(
     let text = input.value().to_string();
     match binding.kind {
         FieldKind::Name => {
-            let edit = SceneEdit::Rename(vec![binding.entity], text);
+            let edit = SceneEdit::Rename(
+                std::iter::once(binding.entity)
+                    .chain(binding.peers.iter().copied())
+                    .collect(),
+                text,
+            );
             commands.queue(move |world: &mut World| {
                 edit.commit(world);
             });
         }
+        FieldKind::CollectionKey => {
+            let target = SceneField {
+                entity: binding.entity,
+                component: binding.component,
+                path: binding.path.clone(),
+                map_keys: binding.map_keys.clone(),
+            };
+            commands.queue(move |world: &mut World| target.insert_entry(world, field, Some(&text)));
+        }
         FieldKind::Text => write_field(commands, binding, field, true, move |target| {
             if let Some(v) = target.try_downcast_mut::<String>() {
-                *v = text;
+                v.clone_from(&text);
             }
         }),
         _ => {}

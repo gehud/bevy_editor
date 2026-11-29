@@ -24,7 +24,7 @@ scene. The standalone sample runs the gameplay systems. [Panel definitions](src/
 
 ## Milestones
 
-Milestone 1 is complete for editor authoring, and milestone 2 is underway. Asset operations can
+Milestones 1 and 2 are complete for editor authoring. Asset operations can
 build on the document edit interface. Project integration can begin alongside authoring work.
 Play mode then has a document to run and a game target that understands its types.
 
@@ -87,11 +87,14 @@ across fresh entity allocations and distinguish separate instances of the same l
   Edits address entries by key and support nested maps.
 - [x] Pick type-compatible assets for reflected handles from the Assets catalog, including
   loader-produced labels. Assignment supports undo and redo.
-- [ ] Add custom map keys and set members.
+- [x] Insert custom reflected map keys and set members. Enter strings directly and use RON for
+  other registered key types. New map values use the registered value default.
 - [x] Duplicate and copy/paste authored subtrees with internal reference remapping. Duplication
   keeps the original parent, and pasting creates roots in the active tab. Undo removes the copies.
-- [ ] Edit shared components across a selection, including mixed values. Use the same edit
-  operations for an inspector field, a shortcut and a viewport handle.
+- [x] Show components shared by the selection, mark mixed values, and edit shared names,
+  numbers, booleans, strings, vectors and rotations as one undo step. Structural and handle
+  editing continue to use the single-entity inspector. Inspector edits, tree shortcuts and
+  viewport drags use the scene document history.
 - [x] Use local or world axes, the primary entity or selection center as pivot, and editable
   move, rotate and scale snap increments. Group transforms are undoable. A selected child inherits
   its selected parent’s delta once.
@@ -102,9 +105,10 @@ cover component requirements, undoing payload and collection item edits, restori
 and framing wide selections in narrow
 viewports. A desktop check showed an orthographic top view alongside perspective viewports.
 
-**Remaining acceptance check.** Assign a compatible asset, duplicate the entity and transform
-the copies as a group in two viewports. Undo the operation, then save and reopen to verify the
-values and remapped references.
+**Acceptance checks.** The desktop sample texture picker assigns a source-qualified image handle.
+The headless authoring test assigns a handle, duplicates a subtree, applies and undoes a group
+move, and reopens the scene with the handle and both internal references intact. Desktop checks
+cover mixed-value labels and same-frame viewport resizing.
 
 ### 3. Manage assets and reusable scenes
 

@@ -7,11 +7,14 @@ use bevy::{
         ReflectFromReflect, ReflectMut, ReflectPath, ReflectRef, TypeRegistry,
         enums::{DynamicEnum, DynamicVariant, VariantInfo},
         list::List,
+        serde::TypedReflectDeserializer,
         std_traits::ReflectDefault,
         structs::DynamicStruct,
         tuple::DynamicTuple,
     },
 };
+
+use serde::de::DeserializeSeed;
 
 use super::{HistoryEntry, TransformPreview, is_active, record};
 
@@ -109,6 +112,10 @@ impl SceneField {
     }
 
     pub fn insert_default_entry(self, world: &mut World, source: Entity) {
+        self.insert_entry(world, source, None);
+    }
+
+    pub fn insert_entry(self, world: &mut World, source: Entity, custom: Option<&str>) {
         let Some(current) = self.read(world) else {
             return;
         };
@@ -117,10 +124,34 @@ impl SceneField {
         }
         let (key, value) = {
             let registry = world.resource::<AppTypeRegistry>().read();
-            let Some((key, value)) = entry_defaults(current.as_partial_reflect(), &registry) else {
+            let Some((key_type, value_type)) = entry_types(current.as_partial_reflect()) else {
                 return;
             };
-            (key.default(), value.map(ReflectDefault::default))
+            let value = match value_type {
+                Some(ty) => {
+                    let Some(default) = registry.get_type_data::<ReflectDefault>(ty) else {
+                        return;
+                    };
+                    Some(default.default())
+                }
+                None => None,
+            };
+            let key = if let Some(text) = custom {
+                if key_type == TypeId::of::<String>() {
+                    Some(Box::new(text.to_owned()) as Box<dyn Reflect>)
+                } else {
+                    parse_entry_key(text, key_type, &registry)
+                }
+            } else {
+                registry
+                    .get_type_data::<ReflectDefault>(key_type)
+                    .map(ReflectDefault::default)
+            };
+            let Some(key) = key else {
+                warn!("Cannot read the collection key or member");
+                return;
+            };
+            (key, value)
         };
         if !same(&*key, &*key)
             || value
@@ -193,6 +224,41 @@ impl SceneField {
         self.edit(world, source, true, move |target| {
             let _ = target.try_apply(&variant);
         });
+    }
+
+    pub fn edit_batch(
+        fields: Vec<Self>,
+        world: &mut World,
+        mut update: impl FnMut(&mut dyn PartialReflect),
+    ) {
+        cancel_previews(world);
+        let Some(mut edits) = fields
+            .into_iter()
+            .map(|field| {
+                let before = field.read(world)?;
+                let mut after = before.reflect_clone().ok().or_else(|| field.read(world))?;
+                update(after.as_partial_reflect_mut());
+                Some(FieldChange {
+                    field,
+                    before,
+                    after,
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        if let Some(first) = edits.first()
+            && edits
+                .iter()
+                .any(|edit| edit.before.as_any().type_id() != first.before.as_any().type_id())
+        {
+            return;
+        }
+        edits.retain(|edit| !same(&*edit.before, &*edit.after));
+        if !edits.is_empty() && apply_fields(world, &edits, true) {
+            record(world, HistoryEntry::Fields(edits));
+        }
     }
 
     pub fn edit(
@@ -307,19 +373,41 @@ pub(crate) fn clone_value(
     })
 }
 
+fn parse_entry_key(
+    text: &str,
+    key_type: TypeId,
+    registry: &TypeRegistry,
+) -> Option<Box<dyn Reflect>> {
+    let registration = registry.get(key_type)?;
+    let mut deserializer = ron::de::Deserializer::from_str(text).ok()?;
+    let key = TypedReflectDeserializer::new(registration, registry)
+        .deserialize(&mut deserializer)
+        .ok()?;
+    deserializer.end().ok()?;
+    clone_value(key.as_ref(), registry)
+}
+
+pub(crate) fn entry_types(value: &dyn PartialReflect) -> Option<(TypeId, Option<TypeId>)> {
+    match value.get_represented_type_info()? {
+        bevy::reflect::TypeInfo::Map(map) => Some((map.key_ty().id(), Some(map.value_ty().id()))),
+        bevy::reflect::TypeInfo::Set(set) => Some((set.value_ty().id(), None)),
+        _ => None,
+    }
+}
+
 pub(crate) fn entry_defaults<'a>(
     value: &dyn PartialReflect,
     registry: &'a TypeRegistry,
 ) -> Option<(&'a ReflectDefault, Option<&'a ReflectDefault>)> {
-    let default = |ty: TypeId| registry.get_type_data::<ReflectDefault>(ty);
-    match value.get_represented_type_info()? {
-        bevy::reflect::TypeInfo::Map(map) => Some((
-            default(map.key_ty().id())?,
-            Some(default(map.value_ty().id())?),
-        )),
-        bevy::reflect::TypeInfo::Set(set) => Some((default(set.value_ty().id())?, None)),
-        _ => None,
-    }
+    let (key, value) = entry_types(value)?;
+    let default = |ty| registry.get_type_data::<ReflectDefault>(ty);
+    Some((
+        default(key)?,
+        match value {
+            Some(ty) => Some(default(ty)?),
+            None => None,
+        },
+    ))
 }
 
 pub(crate) fn list_item_default<'a>(
@@ -466,6 +554,26 @@ impl FieldChange {
     }
 }
 
+pub(super) fn apply_fields(world: &mut World, edits: &[FieldChange], forward: bool) -> bool {
+    if !edits.iter().all(|edit| {
+        let expected = if forward { &edit.before } else { &edit.after };
+        edit.field
+            .read(world)
+            .is_some_and(|current| same(&*current, &**expected))
+    }) {
+        return false;
+    }
+    for (index, edit) in edits.iter().enumerate() {
+        if !edit.apply(world, forward) {
+            for applied in edits[..index].iter().rev() {
+                applied.apply(world, !forward);
+            }
+            return false;
+        }
+    }
+    true
+}
+
 fn same(a: &dyn Reflect, b: &dyn Reflect) -> bool {
     if let (Some(a), Some(b)) = (a.downcast_ref::<f32>(), b.downcast_ref::<f32>()) {
         return a.to_bits() == b.to_bits();
@@ -537,6 +645,91 @@ mod tests {
     #[derive(Component, Reflect)]
     #[reflect(Component)]
     struct ChoiceComponent(Choice);
+
+    #[test]
+    fn batch_field_edits_restore_each_original_value_in_one_step() {
+        let mut app = App::new();
+        app.register_type::<Collection>()
+            .init_resource::<SceneDocuments>();
+        let world = app.world_mut();
+        let first = world
+            .spawn((
+                Transform::default(),
+                Collection {
+                    list: vec![10],
+                    array: [0; 2],
+                },
+            ))
+            .id();
+        let second = world
+            .spawn((
+                Transform::default(),
+                Collection {
+                    list: vec![20],
+                    array: [0; 2],
+                },
+            ))
+            .id();
+        let field = |entity, path: &str| SceneField {
+            entity,
+            component: TypeId::of::<Collection>(),
+            path: path.into(),
+            map_keys: Vec::new(),
+        };
+        let read = |world: &World| {
+            [first, second].map(|entity| world.get::<Collection>(entity).unwrap().list[0])
+        };
+        let write =
+            |target: &mut dyn PartialReflect| *target.try_downcast_mut::<i32>().unwrap() = 99;
+        SceneField::edit_batch(
+            vec![field(first, ".list[0]"), field(second, ".list[8]")],
+            world,
+            write,
+        );
+        assert_eq!(read(world), [10, 20]);
+        SceneField::edit_batch(
+            vec![field(first, ".list[0]"), field(second, ".list[0]")],
+            world,
+            write,
+        );
+        assert_eq!(read(world), [99, 99]);
+        step_history(world, false);
+        assert_eq!(read(world), [10, 20]);
+        step_history(world, true);
+        assert_eq!(read(world), [99, 99]);
+    }
+
+    #[test]
+    fn set_insertion_accepts_a_typed_custom_member() {
+        use bevy::platform::collections::HashSet;
+
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct NumberSet(HashSet<i32>);
+
+        let mut app = App::new();
+        app.register_type::<NumberSet>()
+            .init_resource::<SceneDocuments>();
+        let world = app.world_mut();
+        let entity = world
+            .spawn((Transform::default(), NumberSet(HashSet::default())))
+            .id();
+        let field = || SceneField {
+            entity,
+            component: TypeId::of::<NumberSet>(),
+            path: ".0".into(),
+            map_keys: Vec::new(),
+        };
+        field().insert_entry(world, Entity::PLACEHOLDER, Some("17"));
+        field().insert_entry(world, Entity::PLACEHOLDER, Some("17"));
+        field().insert_entry(world, Entity::PLACEHOLDER, Some("invalid"));
+        assert!(world.get::<NumberSet>(entity).unwrap().0.contains(&17));
+        assert_eq!(world.get::<NumberSet>(entity).unwrap().0.len(), 1);
+        step_history(world, false);
+        assert!(world.get::<NumberSet>(entity).unwrap().0.is_empty());
+        step_history(world, true);
+        assert!(world.get::<NumberSet>(entity).unwrap().0.contains(&17));
+    }
 
     #[test]
     fn asset_assignment_replays_a_typed_handle() {

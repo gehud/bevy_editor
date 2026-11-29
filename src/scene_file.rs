@@ -1208,6 +1208,81 @@ mod tests {
     }
 
     #[test]
+    fn authored_asset_and_subtree_references_survive_group_undo_and_reopen() {
+        use crate::scene_edit::{SceneClipboard, SceneField, TransformPreview, step_history};
+
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct AuthoringLink(Handle<Image>, #[entities] Entity);
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), SceneFilePlugin))
+            .init_asset::<Image>()
+            .init_resource::<WorldInstanceSpawner>()
+            .init_resource::<Selection>()
+            .register_type::<AuthoringLink>();
+        let world = app.world_mut();
+        let original = world
+            .spawn((Name::new("Original"), Transform::default()))
+            .id();
+        let child = world.spawn((Transform::default(), ChildOf(original))).id();
+        world
+            .entity_mut(original)
+            .insert(AuthoringLink(Handle::default(), child));
+        SceneField {
+            entity: original,
+            component: std::any::TypeId::of::<AuthoringLink>(),
+            path: ".0".into(),
+            map_keys: Vec::new(),
+        }
+        .assign_asset(
+            world,
+            Entity::PLACEHOLDER,
+            bevy::asset::AssetPath::parse("texture.png").into_owned(),
+        );
+        world.resource_mut::<Selection>().select(original);
+        SceneClipboard::duplicate(world);
+        let copy = world.resource::<Selection>().primary().unwrap();
+
+        let group = [original, copy];
+        TransformPreview::begin_group(
+            world,
+            group
+                .map(|entity| (entity, Transform::default(), None))
+                .to_vec(),
+        );
+        TransformPreview::update_group(
+            world,
+            group
+                .map(|entity| (entity, Transform::from_xyz(3.0, 0.0, 0.0)))
+                .to_vec(),
+        );
+        TransformPreview::finish(world, true);
+        assert!(
+            group.iter().all(
+                |&entity| world.get::<Transform>(entity).unwrap().translation == Vec3::X * 3.0
+            )
+        );
+        step_history(world, false);
+        assert!(
+            group
+                .iter()
+                .all(|&entity| world.get::<Transform>(entity).unwrap().translation == Vec3::ZERO)
+        );
+
+        let entities = scene_entities(world);
+        let data = encode_scene(world, &entities, &group, None).unwrap();
+        let roots = open(world, None, data.as_bytes()).unwrap();
+        assert_eq!(roots.len(), 2);
+        for root in roots {
+            let link = world.get::<AuthoringLink>(root).unwrap();
+            assert_eq!(link.0.path().unwrap().to_string(), "texture.png");
+            assert_eq!(link.1, world.get::<Children>(root).unwrap()[0]);
+            assert_ne!(link.1, child);
+        }
+    }
+
+    #[test]
     fn generated_references_survive_save_and_reopen() {
         #[derive(Component, Reflect)]
         #[reflect(Component)]
