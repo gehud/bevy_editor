@@ -34,7 +34,7 @@ use bevy::{
     picking::events::PointerClick,
     platform::collections::HashSet,
     prelude::*,
-    reflect::{ReflectPath, ReflectRef, TypeRegistry},
+    reflect::{ReflectRef, TypeRegistry},
     text::EditableText,
     ui::{Checked, InteractionDisabled, UiGlobalTransform},
     ui_widgets::{Activate, Button, ScrollArea, ValueChange},
@@ -44,8 +44,8 @@ use bevy::{
 use crate::{
     editing::{SceneFilter, Selection},
     scene_edit::{
-        CanceledScrub, ComponentAction, FieldPreview, ListAction, SceneEdit, SceneField,
-        clone_value, entry_defaults, list_item_default, variant_available,
+        CanceledScrub, ComponentAction, FieldPreview, ListAction, MapKey, SceneEdit, SceneField,
+        clone_value, entry_defaults, field_value, list_item_default, variant_available,
     },
     ui::icons,
 };
@@ -127,13 +127,19 @@ pub(super) struct Shown {
 enum FieldShape {
     Variant(usize),
     Collection(usize),
+    MapEntry(MapKey),
 }
 
-fn collect_field_shapes(value: &dyn PartialReflect, depth: usize, shapes: &mut Vec<FieldShape>) {
+fn collect_field_shapes(
+    value: &dyn PartialReflect,
+    depth: usize,
+    shapes: &mut Vec<FieldShape>,
+    registry: &TypeRegistry,
+) {
     if depth > MAX_DEPTH {
         return;
     }
-    let visit = |child| collect_field_shapes(child, depth + 1, shapes);
+    let visit = |child| collect_field_shapes(child, depth + 1, shapes, registry);
     match value.reflect_ref() {
         ReflectRef::Struct(value) => value.iter_fields().map(|(_, child)| child).for_each(visit),
         ReflectRef::TupleStruct(value) => value.iter_fields().for_each(visit),
@@ -141,13 +147,22 @@ fn collect_field_shapes(value: &dyn PartialReflect, depth: usize, shapes: &mut V
         ReflectRef::Enum(value) => {
             shapes.push(FieldShape::Variant(value.variant_index()));
             for field in value.iter_fields() {
-                collect_field_shapes(field.value(), depth + 1, shapes);
+                collect_field_shapes(field.value(), depth + 1, shapes, registry);
             }
         }
         ReflectRef::List(value) => {
             shapes.push(FieldShape::Collection(value.len()));
             for item in value.iter() {
-                collect_field_shapes(item, depth + 1, shapes);
+                collect_field_shapes(item, depth + 1, shapes, registry);
+            }
+        }
+        ReflectRef::Map(map) => {
+            shapes.push(FieldShape::Collection(map.len()));
+            for (key, value) in map.iter() {
+                if let Some(key) = editable_map_key(key, "", registry) {
+                    shapes.push(FieldShape::MapEntry(key));
+                    collect_field_shapes(value, depth + 1, shapes, registry);
+                }
             }
         }
         ReflectRef::Array(value) => value.iter().for_each(visit),
@@ -233,7 +248,7 @@ pub(super) fn sync_inspector(
                 && let Some(component) = registry.get_type_data::<ReflectComponent>(type_id)
                 && let Some(value) = component.reflect(entity)
             {
-                collect_field_shapes(value.as_partial_reflect(), 0, &mut field_shapes);
+                collect_field_shapes(value.as_partial_reflect(), 0, &mut field_shapes, &registry);
             }
         }
     }
@@ -496,6 +511,7 @@ fn card(
                 component: t,
                 editable: info.mutable(),
                 registry,
+                map_keys: Vec::new(),
             };
             struct_fields(value.as_partial_reflect(), "", &cx, 0)
         }
@@ -631,6 +647,7 @@ struct FieldCx<'a> {
     component: TypeId,
     editable: bool,
     registry: &'a TypeRegistry,
+    map_keys: Vec<MapKey>,
 }
 
 /// Ties a field widget to a value in the world: `path` inside the `component` of `entity`.
@@ -640,6 +657,7 @@ pub(super) struct FieldBinding {
     component: TypeId,
     /// A reflection path such as `.translation.x`; empty for the component itself.
     path: String,
+    map_keys: Vec<MapKey>,
     kind: FieldKind,
 }
 
@@ -660,6 +678,7 @@ impl FieldBinding {
             entity,
             component,
             path,
+            map_keys: Vec::new(),
             kind,
         }
     }
@@ -885,7 +904,11 @@ fn field(
     cx: &FieldCx<'_>,
     depth: usize,
 ) -> Box<dyn Scene> {
-    let bind = |path: String, kind| FieldBinding::new(cx.entity, cx.component, path, kind);
+    let bind = |path: String, kind| {
+        let mut binding = FieldBinding::new(cx.entity, cx.component, path, kind);
+        binding.map_keys.clone_from(&cx.map_keys);
+        binding
+    };
 
     let vector_axes = if value.try_downcast_ref::<Vec2>().is_some() {
         2
@@ -984,7 +1007,7 @@ fn field(
             return field_group(caption, fields);
         }
         ReflectRef::Map(_) | ReflectRef::Set(_) if cx.editable => {
-            let binding = bind(path, FieldKind::ReadOnly);
+            let binding = bind(path.clone(), FieldKind::ReadOnly);
             let mut fields = vec![read_only_field(None, binding.clone())];
             let picker = EntryPicker(binding);
             let add_picker = picker.clone();
@@ -1006,6 +1029,27 @@ fn field(
                 picker
                 on(open_entry_choices)
             }));
+            if depth < MAX_DEPTH
+                && let ReflectRef::Map(map) = value.reflect_ref()
+            {
+                let mut entries = Vec::new();
+                for (key, value) in map.iter() {
+                    let title = format!("{key:?}");
+                    if let Some(key) = editable_map_key(key, &path, cx.registry) {
+                        let mut entry = FieldCx {
+                            map_keys: cx.map_keys.clone(),
+                            ..*cx
+                        };
+                        entry.map_keys.push(key);
+                        entries.push((
+                            title.clone(),
+                            field(Some(title), value, String::new(), &entry, depth + 1),
+                        ));
+                    }
+                }
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                fields.extend(entries.into_iter().map(|(_, scene)| scene));
+            }
             return field_group(caption, fields);
         }
 
@@ -1065,6 +1109,18 @@ fn field(
     )
 }
 
+fn editable_map_key(
+    key: &dyn PartialReflect,
+    path: &str,
+    registry: &TypeRegistry,
+) -> Option<MapKey> {
+    let key = clone_value(key, registry)?;
+    (key.reflect_partial_eq(key.as_ref().as_partial_reflect()) == Some(true)).then(|| MapKey {
+        path: path.to_owned(),
+        key: key.into(),
+    })
+}
+
 #[derive(Component, Clone)]
 struct ListControl {
     binding: FieldBinding,
@@ -1088,6 +1144,7 @@ fn edit_list(event: On<Activate>, controls: Query<&ListControl>, mut commands: C
         entity: control.binding.entity,
         component: control.binding.component,
         path: control.binding.path.clone(),
+        map_keys: control.binding.map_keys.clone(),
     };
     let source = event.entity;
     let (action, expected_len) = (control.action, control.expected_len);
@@ -1319,7 +1376,7 @@ fn open_enum_choices(
                 .get_type_data::<ReflectComponent>(binding.component)?
                 .reflect(entity)
         })
-        .and_then(|root| at_path(root.as_partial_reflect(), &binding.path))
+        .and_then(|root| field_value(root.as_partial_reflect(), &binding.map_keys, &binding.path))
     else {
         return;
     };
@@ -1382,6 +1439,7 @@ fn insert_default_entry(event: On<Activate>, pickers: Query<&EntryPicker>, mut c
         entity: binding.entity,
         component: binding.component,
         path: binding.path.clone(),
+        map_keys: binding.map_keys.clone(),
     };
     let source = event.entity;
     commands.queue(move |world: &mut World| field.insert_default_entry(world, source));
@@ -1402,8 +1460,9 @@ fn open_entry_choices(
     let registry = registry.read();
     let Some(value) = entities.get(binding.entity).ok().and_then(|entity| {
         let component = registry.get_type_data::<ReflectComponent>(binding.component)?;
-        at_path(
+        field_value(
             component.reflect(entity)?.as_partial_reflect(),
+            &binding.map_keys,
             &binding.path,
         )
     }) else {
@@ -1456,11 +1515,12 @@ fn remove_entry_choice(event: On<Activate>, choices: Query<&EntryChoice>, mut co
         entity: choice.binding.entity,
         component: choice.binding.component,
         path: choice.binding.path.clone(),
+        map_keys: choice.binding.map_keys.clone(),
     };
     let source = event.entity;
     let key = choice.key.clone();
     commands.queue(move |world: &mut World| {
-        field.remove_entry(world, source, key.as_partial_reflect())
+        field.remove_entry(world, source, key.as_ref().as_partial_reflect())
     });
 }
 
@@ -1472,6 +1532,7 @@ fn select_enum_choice(event: On<Activate>, choices: Query<&EnumChoice>, mut comm
         entity: choice.binding.entity,
         component: choice.binding.component,
         path: choice.binding.path.clone(),
+        map_keys: choice.binding.map_keys.clone(),
     };
     let index = choice.index;
     let source = event.entity;
@@ -1497,15 +1558,6 @@ enum FieldValue {
     Number(NumberInputValue),
     Bool(bool),
     Text(String),
-}
-
-/// The value at `path` inside `root` (`root` itself for an empty path).
-fn at_path<'a>(root: &'a dyn PartialReflect, path: &str) -> Option<&'a dyn PartialReflect> {
-    if path.is_empty() {
-        Some(root)
-    } else {
-        path.reflect_element(root).ok()
-    }
 }
 
 /// Short text for a value that can't be edited.
@@ -1556,7 +1608,11 @@ fn read_value(
     let component = registry
         .get_type_data::<ReflectComponent>(binding.component)?
         .reflect(entity)?;
-    let value = at_path(component.as_partial_reflect(), &binding.path)?;
+    let value = field_value(
+        component.as_partial_reflect(),
+        &binding.map_keys,
+        &binding.path,
+    )?;
     Some(match binding.kind {
         FieldKind::Number(kind) => FieldValue::Number(kind.read(value)?),
         FieldKind::EulerAxis(axis) => {
@@ -1666,6 +1722,7 @@ fn write_field(
         entity: binding.entity,
         component: binding.component,
         path: binding.path.clone(),
+        map_keys: binding.map_keys.clone(),
     };
     commands.queue(move |world: &mut World| field.edit(world, source, final_value, write));
 }

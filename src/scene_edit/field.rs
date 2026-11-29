@@ -1,4 +1,4 @@
-use std::any::TypeId;
+use std::{any::TypeId, sync::Arc};
 
 use bevy::{
     prelude::*,
@@ -14,11 +14,26 @@ use bevy::{
 
 use super::{HistoryEntry, TransformPreview, is_active, record};
 
-#[derive(PartialEq, Eq)]
+/// A reflected lookup by the key itself, independent of the map's iteration order.
+#[derive(Clone)]
+pub(crate) struct MapKey {
+    pub path: String,
+    pub key: Arc<dyn Reflect>,
+}
+
+impl PartialEq for MapKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+            && (Arc::ptr_eq(&self.key, &other.key) || same(&*self.key, &*other.key))
+    }
+}
+
+#[derive(PartialEq)]
 pub(crate) struct SceneField {
     pub entity: Entity,
     pub component: TypeId,
     pub path: String,
+    pub map_keys: Vec<MapKey>,
 }
 
 impl SceneField {
@@ -29,15 +44,10 @@ impl SceneField {
         let registry = world.resource::<AppTypeRegistry>().read();
         let component = registry.get_type_data::<ReflectComponent>(self.component)?;
         let root = component.reflect(world.get_entity(self.entity).ok()?)?;
-        let value = if self.path.is_empty() {
-            root.as_partial_reflect()
-        } else {
-            self.path
-                .as_str()
-                .reflect_element(root.as_partial_reflect())
-                .ok()?
-        };
-        clone_value(value, &registry)
+        clone_value(
+            field_value(root.as_partial_reflect(), &self.map_keys, &self.path)?,
+            &registry,
+        )
     }
 
     fn write(&self, world: &mut World, new: &dyn Reflect) -> bool {
@@ -52,13 +62,9 @@ impl SceneField {
         let Some(mut root) = component.reflect_mut(&mut entity) else {
             return false;
         };
-        let root = root.as_partial_reflect_mut();
-        let target = if self.path.is_empty() {
-            Some(root)
-        } else {
-            self.path.as_str().reflect_element_mut(root).ok()
-        };
-        let Some(target) = target else {
+        let Some(target) =
+            field_value_mut(root.as_partial_reflect_mut(), &self.map_keys, &self.path)
+        else {
             return false;
         };
         if matches!(
@@ -216,6 +222,50 @@ impl SceneField {
         } else {
             world.insert_resource(FieldPreview { source, edit });
         }
+    }
+}
+
+pub(crate) fn field_value<'a>(
+    mut root: &'a dyn PartialReflect,
+    map_keys: &[MapKey],
+    path: &str,
+) -> Option<&'a dyn PartialReflect> {
+    for entry in map_keys {
+        if !entry.path.is_empty() {
+            root = entry.path.as_str().reflect_element(root).ok()?;
+        }
+        root = root
+            .reflect_ref()
+            .as_map()
+            .ok()?
+            .get(entry.key.as_ref().as_partial_reflect())?;
+    }
+    if path.is_empty() {
+        Some(root)
+    } else {
+        path.reflect_element(root).ok()
+    }
+}
+
+fn field_value_mut<'a>(
+    mut root: &'a mut dyn PartialReflect,
+    map_keys: &[MapKey],
+    path: &str,
+) -> Option<&'a mut dyn PartialReflect> {
+    for entry in map_keys {
+        if !entry.path.is_empty() {
+            root = entry.path.as_str().reflect_element_mut(root).ok()?;
+        }
+        root = root
+            .reflect_mut()
+            .as_map()
+            .ok()?
+            .get_mut(entry.key.as_ref().as_partial_reflect())?;
+    }
+    if path.is_empty() {
+        Some(root)
+    } else {
+        path.reflect_element_mut(root).ok()
     }
 }
 
@@ -451,6 +501,7 @@ mod tests {
             entity,
             component: TypeId::of::<ChoiceComponent>(),
             path: ".0".into(),
+            map_keys: Vec::new(),
         };
         let source = world.spawn_empty().id();
         binding().select_variant(world, source, 2);
@@ -498,6 +549,7 @@ mod tests {
             entity,
             component,
             path: path.into(),
+            map_keys: Vec::new(),
         };
         let choice = TypeId::of::<ChoiceComponent>();
         let collection = TypeId::of::<Collection>();
@@ -527,6 +579,65 @@ mod tests {
         );
         assert_eq!(world.get::<Collection>(entity).unwrap().list, [1, 2]);
         assert_eq!(world.get::<Collection>(entity).unwrap().array, [3, 4]);
+    }
+
+    #[test]
+    fn map_value_history_resolves_nested_keys_and_preserves_other_entries() {
+        use bevy::platform::collections::HashMap;
+
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct NestedMap(HashMap<String, HashMap<String, i32>>);
+
+        let mut app = App::new();
+        app.register_type::<NestedMap>()
+            .init_resource::<SceneDocuments>();
+        let world = app.world_mut();
+        let entity = world
+            .spawn((
+                Transform::IDENTITY,
+                NestedMap(HashMap::from_iter([(
+                    "outer".into(),
+                    HashMap::from_iter([("edited".into(), 12), ("other".into(), 7)]),
+                )])),
+            ))
+            .id();
+        let source = world.spawn_empty().id();
+        let field = SceneField {
+            entity,
+            component: TypeId::of::<NestedMap>(),
+            path: String::new(),
+            map_keys: vec![
+                MapKey {
+                    path: ".0".into(),
+                    key: Arc::new(String::from("outer")),
+                },
+                MapKey {
+                    path: String::new(),
+                    key: Arc::new(String::from("edited")),
+                },
+            ],
+        };
+        field.edit(world, source, true, |value| {
+            *value.try_downcast_mut::<i32>().unwrap() = 21
+        });
+        let edited = |world: &World| world.get::<NestedMap>(entity).unwrap().0["outer"]["edited"];
+        assert_eq!(edited(world), 21);
+        world
+            .get_mut::<NestedMap>(entity)
+            .unwrap()
+            .0
+            .get_mut("outer")
+            .unwrap()
+            .insert("other".into(), 99);
+        step_history(world, false);
+        assert_eq!(edited(world), 12);
+        assert_eq!(
+            world.get::<NestedMap>(entity).unwrap().0["outer"]["other"],
+            99
+        );
+        step_history(world, true);
+        assert_eq!(edited(world), 21);
     }
 
     #[test]
@@ -562,6 +673,7 @@ mod tests {
                 entity,
                 component: TypeId::of::<Keyed>(),
                 path: path.into(),
+                map_keys: Vec::new(),
             }
             .remove_entry(world, source, &key);
         }
@@ -583,6 +695,7 @@ mod tests {
             entity,
             component: TypeId::of::<Keyed>(),
             path: path.into(),
+            map_keys: Vec::new(),
         };
         field(".map").insert_default_entry(world, source);
         field(".set").insert_default_entry(world, source);
@@ -632,6 +745,7 @@ mod tests {
             entity,
             component: TypeId::of::<Collection>(),
             path: ".list".into(),
+            map_keys: Vec::new(),
         };
         let list = |world: &World| world.get::<Collection>(entity).unwrap().list.clone();
         ListAction::Append.apply(field(), world, source, 2);
@@ -677,6 +791,7 @@ mod tests {
             entity,
             component: TypeId::of::<Settings>(),
             path: path.into(),
+            map_keys: Vec::new(),
         };
         let source = world.spawn_empty().id();
 

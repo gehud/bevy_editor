@@ -11,8 +11,8 @@ pub(crate) use component::ComponentAction;
 use deletion::Deletion;
 pub(crate) use deletion::{DeletedScene, quarantine_deleted_children};
 pub(crate) use field::{
-    CanceledScrub, FieldPreview, ListAction, SceneField, cancel_previews, clone_value,
-    entry_defaults, list_item_default, variant_available,
+    CanceledScrub, FieldPreview, ListAction, MapKey, SceneField, cancel_previews, clone_value,
+    entry_defaults, field_value, list_item_default, variant_available,
 };
 use hierarchy::HierarchyMove;
 pub(crate) use hierarchy::{HierarchyDrop, RootOrder};
