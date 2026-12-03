@@ -7,10 +7,10 @@ use bevy::{
     prelude::*,
 };
 
-/// Shared registration for the game and every editor host.
-pub struct SampleRegistrations;
+/// Registration shared by the editor and the runtime.
+pub struct SampleShared;
 
-impl Plugin for SampleRegistrations {
+impl Plugin for SampleShared {
     fn build(&self, app: &mut App) {
         app.register_type::<Spinner>()
             .register_type::<Health>()
@@ -19,7 +19,7 @@ impl Plugin for SampleRegistrations {
     }
 
     fn finish(&self, app: &mut App) {
-        // Use the same embedded paths when this module is compiled into the editor example.
+        // Use stable embedded paths in both editor and runtime modes.
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/embedded");
         let registry = app.world().resource::<EmbeddedAssetRegistry>();
         let assets: [(&str, &'static [u8]); 2] = [
@@ -45,7 +45,7 @@ impl Plugin for SampleRegistrations {
 /// Rotates the entity around `axis`.
 #[derive(Component, Reflect, Clone)]
 #[reflect(Component)]
-#[type_path = "open_sample_project::scene"]
+#[type_path = "sample_project::scene"]
 pub struct Spinner {
     /// Radians per second.
     pub speed: f32,
@@ -54,7 +54,7 @@ pub struct Spinner {
 
 #[derive(Component, Reflect, Clone)]
 #[reflect(Component, Default)]
-#[type_path = "open_sample_project::scene"]
+#[type_path = "sample_project::scene"]
 pub struct Health {
     pub current: u32,
     pub max: u32,
@@ -88,7 +88,7 @@ pub struct Stats {
 
 #[derive(Component, Reflect, Clone)]
 #[reflect(Component)]
-#[type_path = "open_sample_project::scene"]
+#[type_path = "sample_project::scene"]
 pub struct Unit {
     pub display_name: String,
     pub team: Team,

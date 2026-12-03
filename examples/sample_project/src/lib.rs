@@ -1,14 +1,26 @@
-//! Registration and gameplay plugins shared by the sample binaries.
+//! Registration, editor and gameplay plugins for the sample game.
 
+mod editor;
 mod scene;
 
-pub use scene::{Health, SampleRegistrations};
+pub use editor::SampleEditor;
+pub use scene::{Health, SampleShared};
 
-/// Standalone simulation systems.
-pub struct SampleGameplay;
+use bevy::prelude::*;
 
-impl bevy::prelude::Plugin for SampleGameplay {
-    fn build(&self, app: &mut bevy::prelude::App) {
-        app.add_systems(bevy_editor::game_runtime::GameUpdate, scene::spin);
+/// Runtime plugin: simulation systems and the game camera.
+pub struct SampleRuntime;
+
+impl Plugin for SampleRuntime {
+    fn build(&self, app: &mut App) {
+        app.add_systems(bevy_editor::game_runtime::GameUpdate, scene::spin)
+            .add_systems(Startup, spawn_camera);
     }
+}
+
+fn spawn_camera(mut commands: Commands) {
+    commands.spawn((
+        Camera3d::default(),
+        Transform::from_xyz(-6.0, 5.0, 9.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y),
+    ));
 }

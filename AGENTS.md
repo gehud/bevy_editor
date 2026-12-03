@@ -4,51 +4,86 @@ This file is the shared project guidance for coding agents. Read it in full befo
 working in this repository, and follow any additional `AGENTS.md` instructions in
 directories you work in, including the `bevy/` submodule.
 
-An editor for the Bevy game engine: scene editing, asset inspection, and (planned) custom editor
-plugins. The UI is built with `bevy_feathers` and follows a Figma design.
+An editor for Bevy game projects: scene editing, asset inspection and custom editor plugins.
+Each game project compiles the editor into its own binary. The UI is built with `bevy_feathers`
+and follows a Figma design.
 
 ## Repository layout
 
 - `bevy/` is a git submodule holding **our Bevy fork** (`github.com/gehud/bevy`, branch
   `editor/0.20`, based on tag `v0.20.1`). Engine and widget changes go there.
-- `src/` is the editor (crate `bevy_editor`): a library (`lib.rs`, `EditorPlugin`) plus a thin
-  binary (`main.rs`) so that examples can reuse it.
-- `examples/` holds editor test entry points (`cargo run --example …`) and
-  `examples/sample_project/`, a small Bevy game (workspace member) to test against.
+- `src/` is the editor crate (`bevy_editor`): a library (`lib.rs`, `EditorPlugin`, `run`) plus a
+  standalone editor sandbox binary (`main.rs`).
+- `examples/` holds standalone editor test apps (`cargo run --example …`) and
+  `examples/sample_project/`, a small Bevy game (workspace member) that is the reference
+  integration.
 - `crates/bevy_ui_svg/` renders SVG icons in `bevy_ui` at each node's exact pixel size (Bevy has
   no SVG support, and down-scaled bitmaps look jagged).
 - `assets/` holds editor-only assets loaded from disk: `icons/*.svg`, `shaders/infinite_grid.wesl`.
+
+## Project workflow
+
+A game project depends on `bevy_editor` and defines three plugins:
+
+- **shared** — reflected types, loaders, embedded assets and other registrations used by both
+  modes.
+- **editor** — editor extensions: panels, field editors, commands and viewport tools registered
+  through `bevy_editor::extensions::EditorAppExt`.
+- **runtime** — simulation, input and the game camera.
+
+Its binary calls:
+
+```rust
+fn main() -> AppExit {
+    bevy_editor::run(env!("CARGO_MANIFEST_DIR"), Shared, Editor, Runtime)
+}
+```
+
+- With `--editor`, `run` adds `EditorPlugin` (Bevy's default plugins and the editor UI), then
+  `Shared`, then `Editor`. The project folder is the one passed to `run`.
+- Without the flag, it calls `bevy_editor::game_runtime::configure_game`, then adds `Shared` and
+  `Runtime`. The game loads `startup_scene` from `bevy-editor.ron`.
+- The editor's **Play** button re-launches the same executable without `--editor`, so the game
+  runs the saved startup scene. If that scene has unsaved changes the editor offers
+  Save / Play Without Saving / Cancel first. **Stop** ends the game process. There is no
+  pause/resume/step, no in-editor Cargo build, no packaging and no opening other projects.
+- Gameplay systems register in `bevy_editor::game_runtime::GameUpdate` from the runtime plugin.
+  Systems added by shared code to editor-only schedules will not run while editing.
+
+See [docs/project-integration.md](docs/project-integration.md) and the
+[sample project](examples/sample_project/).
 
 ## Build, run, test
 
 ```sh
 git submodule update --init      # first checkout
-cargo run                        # dev build, dynamic linking via the default `dev` feature
-cargo run -- <project folder>    # open a project (only its name is used so far)
-cargo run --example open_sample_project   # sample game's scene + project in the editor
+cargo run                        # standalone editor sandbox with the demo scene
+cargo run -p sample_project -- --editor   # editor on the sample project
+cargo run -p sample_project      # sample game (runtime mode)
 cargo run --example inspector_fields      # every inspector field kind, preselected
 cargo run --example large_scene           # ~600 entities (LARGE_SCENE_ROOTS=n to scale)
-cargo run -p sample_project      # run the sample game itself
-cargo test                       # dock layout unit tests
+cargo test                       # headless unit tests
 cargo build --release --no-default-features   # release without dynamic linking
 cargo fmt && cargo fmt -p sample_project && cargo clippy --workspace --all-targets
 ```
 
 - `BEVY_EDITOR_SCREENSHOT=<path.png> cargo run` saves a screenshot after 120 frames and exits
-  (`src/dev.rs`). Use it to check UI changes visually against the design.
+  (`src/dev.rs`). It also works for `cargo run -p sample_project -- --editor`. Use it to check UI
+  changes visually against the design.
 - A clean build compiles all of Bevy (~7 min). `.cargo/config.toml` uses `rust-lld` on Windows.
 
 ## Cargo setup (important)
 
 - `cargo fmt --all` fails on Windows (it also walks the Bevy fork: command line too long).
-- The root is a workspace with `members = ["crates/*", "examples/sample_project"]` that
-  **excludes `bevy/`** (it has its
-  own workspace). Do not add `"."` to `members`: that triggers a "multiple workspace roots" error.
+- The root is a workspace with `members = ["crates/*", "examples/*_project"]` that **excludes
+  `bevy/`** (it has its own workspace). Do not add `"."` to `members`: that triggers a "multiple
+  workspace roots" error.
 - `bevy` comes from the submodule path, and `[patch.crates-io]` points `bevy` at it. When adding
   a third-party crate that depends on Bevy sub-crates (`bevy_ecs`, `bevy_app`, …), add those to
   `[patch.crates-io]` too, then check `cargo tree -d` shows no duplicate `bevy_*` crates.
 - Enabled Bevy features: `bevy_feathers`, `system_font_discovery` (needed for the Windows
-  caption-button icon font).
+  caption-button icon font). Game projects depend on `bevy_editor` with
+  `default-features = false`.
 
 ## Working on the fork
 
@@ -76,11 +111,14 @@ cargo fmt && cargo fmt -p sample_project && cargo clippy --workspace --all-targe
 ## Architecture (`src/`)
 
 - `lib.rs`: `EditorPlugin { demo_scene, project }` adds `DefaultPlugins` with the borderless
-  window (`decorations: false`), `EditorUiPlugin`, `EditingPlugin`, `EditorCameraPlugin`,
-  `InfiniteGridPlugin`, `DevPlugin`, and optionally the demo scene. `main.rs` takes an optional
-  project folder argument. `project.rs`: `ProjectRoot` (shown in the status bar).
-- Examples include `examples/sample_project/src/scene.rs` via `#[path]`; keep that file to
-  `bevy` APIs only. `editing::Selection` is public so examples can preselect entities.
+  window (`decorations: false`) and the editor plugins. `run(root, shared, editor, runtime)`
+  selects editor or runtime mode (`editor_mode` checks for `--editor`). `main.rs` runs the
+  standalone sandbox. `project.rs`: `ProjectRoot`, `ProjectSettings` (`asset_roots`,
+  `startup_scene`), asset source registration. `console.rs`: the Console panel log.
+- `game_runtime.rs`: runtime mode. `configure_game` adds `DefaultPlugins`, registers asset
+  sources and loads the startup scene after Startup (`GameUpdate` runs gameplay once per frame).
+  `game_session.rs`: Play spawns the same executable in runtime mode with piped stdio, streams
+  its output into Console, and kills it on Stop/exit.
 - `editing.rs`: `EditorOnly` marker (editor entities hidden from scene views; UI nodes count as
   editor-only automatically) and the `Selection` resource (multi-selection, in selection order;
   the last entity is the primary one). Mark game UI and transformless content spawned directly
@@ -115,23 +153,22 @@ cargo fmt && cargo fmt -p sample_project && cargo clippy --workspace --all-targe
   of the whole selection, drag-and-drop reorder/reparent keeping world transforms; root order
   lives in `SceneTreeState::root_order`; new roots are listed in spawn order, recorded by an
   `On<Add<Transform>>` observer, because entity ids are reused and don't follow spawn order),
-  `project_files.rs` (Project Files), `viewport.rs` (toolbar, view, demo
+  `viewport.rs` (toolbar, view, demo
   scene), `axis_gizmo.rs` (orientation gizmo per viewport, UI nodes positioned from the camera
   rotation each frame; clicking an axis calls `look_along`), `asset_browser.rs`, `inspector.rs` (Components: the primary selection's components
   through reflection; cards rebuilt only when the entity/component set/collapse/filter change,
   values refreshed into the widgets every frame via `FieldBinding` (component `TypeId` +
-  reflect path), edits written back with `ReflectComponent::reflect_mut`), plus `title_bar.rs`,
-  `status_bar.rs`, `window_frame.rs` (resize zones, maximized state from winit).
+  reflect path), edits written back with `ReflectComponent::reflect_mut`), plus `title_bar.rs`
+  (Play/Stop launch and stop the game), `status_bar.rs`, `window_frame.rs` (resize zones,
+  maximized state from winit).
 - `ui/style.rs`: colors, text/icon helpers, `HoverBackground`. `ui/widgets.rs`: search fields,
   wide buttons, dividers. `ui/icons.rs`: icon paths.
 
 ## Current state
 
-- The Scene Tree and the Components panel show the real world. Project Files and the asset
-  browser still show the design's **sample data**; next step: bind them to disk. Inspector
-  gaps: enums, lists, maps and handles are read-only; "Add Component" and the card "…" menu do
-  nothing; no undo.
-- Not done: layout persistence, orthographic axis views, and window corner rounding.
+- The Scene Tree, Components, Assets and workspace views operate on the real project. Play runs
+  the saved startup scene in a separate process; the Console shows its output and exit status,
+  and Resources/Systems show the editor world until a game connects.
 - Known issue: when a viewport changes size, its render looks stretched for one frame (Bevy
   updates the camera's target size a frame after `ViewportNode` resizes the image).
 
@@ -172,9 +209,9 @@ cargo fmt && cargo fmt -p sample_project && cargo clippy --workspace --all-targe
 - Run checks appropriate to the changes using the commands above. Avoid `cargo fmt --all`;
   the Bevy fork is a separate workspace. State any checks you could not run.
 - Verify UI changes with the screenshot hook. For interaction paths that can't be clicked from a
-  script, a temporary system that mutates `DockLayout` on a fixed frame works; remove it afterwards.
-  Use the screenshot hook when graphics support is available, and remove temporary
-  screenshot/test instrumentation before finishing.
+  script, a temporary system that mutates `DockLayout` or triggers a button on a fixed frame
+  works; remove it afterwards. Use the screenshot hook when graphics support is available, and
+  remove temporary screenshot/test instrumentation before finishing.
 
 ## Git conventions
 

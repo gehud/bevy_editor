@@ -20,7 +20,7 @@ pub struct EditorOnly;
 
 /// Places an entity in the active scene document. Use this when spawning game UI or entities
 /// without a transform into the editor. Opened scenes and editor-created entities are marked
-/// automatically. This marker is editor state and is omitted from game scenes and snapshots.
+/// automatically. This marker is editor state and is omitted from saved game scenes.
 #[derive(Component, Clone, Copy, Default)]
 pub struct SceneContent;
 

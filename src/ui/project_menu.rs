@@ -1,6 +1,4 @@
-//! Project actions, shared settings, and build diagnostics.
-
-use std::path::PathBuf;
+//! Project actions, shared settings, and console output.
 
 use bevy::{
     feathers::{
@@ -18,8 +16,8 @@ use bevy::{
 
 use crate::{
     ProjectRoot,
+    console::ConsoleLog,
     project::{PROJECT_FILE, ProjectResult, ProjectSettings, save_settings},
-    project_host::{self, BuildStatus},
     workspace::{Shortcuts, Workspace},
 };
 
@@ -34,36 +32,20 @@ pub(super) struct EditorRoot;
 
 #[derive(Component, Clone)]
 enum Action {
-    Create,
-    Open,
-    Recent(PathBuf),
     Settings,
-    Reopen,
-    Build,
-    Package,
-    Restart,
     Console,
     ResetDock,
 }
 
-pub(super) fn project_menu(recents: Vec<PathBuf>) -> impl Scene {
-    let mut items = vec![
-        menu_item(Action::Create, "New Project…".into()),
-        menu_item(Action::Open, "Open Project…".into()),
-    ];
-    items.extend(recents.into_iter().map(|path| {
-        let title = format!("Open Recent · {}", path.display());
-        menu_item(Action::Recent(path), title)
-    }));
-    items.extend([
+pub(super) fn project_menu() -> impl Scene {
+    let items = [
         menu_item(Action::Settings, "Project Settings…".into()),
-        menu_item(Action::Reopen, "Reopen Project".into()),
-        menu_item(Action::Build, "Build and Restart Host".into()),
-        menu_item(Action::Package, "Build Game…".into()),
-        menu_item(Action::Restart, "Restart with Built Host".into()),
-        menu_item(Action::Console, "Build Diagnostics".into()),
+        menu_item(Action::Console, "Console".into()),
         menu_item(Action::ResetDock, "Reset Dock Layout".into()),
-    ]);
+    ]
+    .into_iter()
+    .map(|item| Box::new(item) as Box<dyn Scene>)
+    .collect::<Vec<_>>();
     bsn! {
         @FeathersMenu
         Children [
@@ -88,47 +70,11 @@ fn run_action(event: On<Activate>, actions: Query<&Action>, mut commands: Comman
         return;
     };
     commands.queue(move |world: &mut World| match action {
-        Action::Create => {
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Choose an empty project folder")
-                .pick_folder()
-            {
-                match project_host::create_project(&path) {
-                    Ok(()) => project_host::request_open(world, path),
-                    Err(err) => show_error(&format!("Could not create project: {err}")),
-                }
-            }
-        }
-        Action::Open => {
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Open project folder")
-                .pick_folder()
-            {
-                project_host::request_open(world, path);
-            }
-        }
-        Action::Recent(path) => project_host::request_open(world, path),
         Action::Settings => {
             if let Err(err) = show_settings(world) {
                 show_error(&err.to_string());
             }
         }
-        Action::Reopen => {
-            if let Some(root) = world
-                .get_resource::<ProjectRoot>()
-                .map(|root| root.0.clone())
-            {
-                project_host::request_open(world, root);
-            }
-        }
-        Action::Build => project_host::rebuild(world),
-        Action::Package => {
-            if let Err(error) = super::game_build::show(world) {
-                project_host::report(world, format!("Could not build game: {error}"));
-                show_console(world);
-            }
-        }
-        Action::Restart => project_host::restart_ready(world),
         Action::Console => show_console(world),
         Action::ResetDock => {
             let layout = default_layout(world.resource::<Panels>());
@@ -153,11 +99,6 @@ pub(super) struct SettingsWindow;
 
 #[derive(Clone, Copy, Component)]
 enum Field {
-    Package,
-    Game,
-    GameFeatures,
-    Host,
-    Features,
     Assets,
     Startup,
     Undo,
@@ -200,19 +141,6 @@ fn show_settings(world: &mut World) -> ProjectResult<()> {
     let shortcuts = &world.resource::<Workspace>().shortcuts;
     let heading = format!("Project Settings · {}", root.name());
     let fields = [
-        (Field::Package, "Cargo package", settings.package),
-        (Field::Game, "Game binary target", settings.game_target),
-        (
-            Field::GameFeatures,
-            "Game features (comma-separated)",
-            settings.game_features.join(", "),
-        ),
-        (Field::Host, "Editor binary target", settings.editor_target),
-        (
-            Field::Features,
-            "Host features (comma-separated)",
-            settings.editor_features.join(", "),
-        ),
         (
             Field::Assets,
             "Named asset roots (RON map)",
@@ -239,7 +167,7 @@ fn show_settings(world: &mut World) -> ProjectResult<()> {
         .map(|(field, label, value)| Box::new(setting_field(field, label, value)) as Box<dyn Scene>)
         .collect::<Vec<_>>();
     fields.insert(
-        7,
+        2,
         Box::new(bsn! {
             @text("Local shortcuts · physical key names", 13.0, Weight::Medium, ink::E6)
         }),
@@ -289,7 +217,7 @@ fn show_settings(world: &mut World) -> ProjectResult<()> {
 
 fn setting_field(field: Field, title: &'static str, initial: String) -> impl Scene {
     let value = InitialValue(initial);
-    let focus = matches!(field, Field::Package).then(|| bsn! { AutoFocus });
+    let focus = matches!(field, Field::Assets).then(|| bsn! { AutoFocus });
     bsn! {
         Node { column_gap: px(8), min_height: px(27), align_items: AlignItems::Center, flex_shrink: 0.0 }
         Children [
@@ -340,11 +268,6 @@ fn save_form(world: &mut World) -> ProjectResult<()> {
     for (field, input) in world.query::<(&Field, &EditableText)>().iter(world) {
         let value = input.value().to_string().trim().to_owned();
         match field {
-            Field::Package => settings.package = value,
-            Field::Game => settings.game_target = value,
-            Field::GameFeatures => settings.game_features = parse_features(&value),
-            Field::Host => settings.editor_target = value,
-            Field::Features => settings.editor_features = parse_features(&value),
             Field::Assets => settings.asset_roots = ron::from_str(&value)?,
             Field::Startup => settings.startup_scene = (!value.is_empty()).then(|| value.into()),
             Field::Undo => shortcuts.undo = value,
@@ -382,19 +305,16 @@ pub(super) fn console_content() -> impl Scene {
         }
         BackgroundColor(colors::PANE_BG)
         ScrollArea
-        Children [ @label("No build diagnostics", ink::DADA) ConsoleText ]
+        Children [ @label("No output", ink::DADA) ConsoleText ]
     }
 }
 
-pub(super) fn refresh_console(
-    status: Res<BuildStatus>,
-    mut text: Query<&mut Text, With<ConsoleText>>,
-) {
+pub(super) fn refresh_console(log: Res<ConsoleLog>, mut text: Query<&mut Text, With<ConsoleText>>) {
     for mut text in &mut text {
-        let value = if status.text.is_empty() {
-            "No build diagnostics"
+        let value = if log.text.is_empty() {
+            "No output"
         } else {
-            &status.text
+            &log.text
         };
         if text.0 != value {
             text.0 = value.to_owned();
@@ -421,13 +341,4 @@ pub(crate) fn show_console(world: &mut World) {
         let leaf = dock.first_leaf();
         dock.add_panel(panel, leaf);
     }
-}
-
-fn parse_features(value: &str) -> Vec<String> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|feature| !feature.is_empty())
-        .map(str::to_owned)
-        .collect()
 }

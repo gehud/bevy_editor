@@ -26,7 +26,6 @@ pub const MINUS: &str = "icons/minus.svg";
 pub const MOVE_3D: &str = "icons/move-3d.svg";
 pub const MOVE_3D_SMALL: &str = "icons/move-3d-small.svg";
 pub const PACKAGE_PLUS: &str = "icons/package-plus.svg";
-pub const PAUSE: &str = "icons/pause.svg";
 pub const PLAY: &str = "icons/play.svg";
 pub const PLUS: &str = "icons/plus.svg";
 pub const ROTATE_3D: &str = "icons/rotate-3d.svg";

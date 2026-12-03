@@ -1,19 +1,17 @@
+//! Editor extensions compiled into the sample's binary.
+
 use bevy::{
     prelude::*,
     ui_widgets::{Activate, Button},
 };
 use bevy_editor::extensions::{EditorAppExt, FieldEditorContext};
-use sample_project::Health;
 
-fn main() {
-    bevy_editor::run_project_editor(env!("CARGO_MANIFEST_DIR"), |app, _root| {
-        app.add_plugins((sample_project::SampleRegistrations, SampleEditorTools));
-    });
-}
+use crate::Health;
 
-struct SampleEditorTools;
+/// Editor plugin: a Sample Tools panel and a custom Health editor.
+pub struct SampleEditor;
 
-impl Plugin for SampleEditorTools {
+impl Plugin for SampleEditor {
     fn build(&self, app: &mut App) {
         app.register_editor_panel("sample-project.tools", "Sample Tools", || {
             bsn! {

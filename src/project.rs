@@ -21,11 +21,6 @@ pub(crate) type ProjectResult<T> = Result<T, Box<dyn std::error::Error + Send + 
 #[serde(default)]
 pub(crate) struct ProjectSettings {
     pub version: u32,
-    pub package: String,
-    pub game_target: String,
-    pub game_features: Vec<String>,
-    pub editor_target: String,
-    pub editor_features: Vec<String>,
     pub asset_roots: BTreeMap<String, PathBuf>,
     pub startup_scene: Option<PathBuf>,
 }
@@ -34,11 +29,6 @@ impl Default for ProjectSettings {
     fn default() -> Self {
         Self {
             version: 1,
-            package: String::new(),
-            game_target: String::new(),
-            game_features: Vec::new(),
-            editor_target: String::new(),
-            editor_features: Vec::new(),
             asset_roots: [(PROJECT_ASSET_SOURCE.into(), PathBuf::from("assets"))].into(),
             startup_scene: None,
         }
@@ -59,11 +49,6 @@ impl ProjectSettings {
     pub fn validate(&self) -> ProjectResult<()> {
         if self.version != 1 {
             return Err(format!("Unsupported project settings version {}", self.version).into());
-        }
-        if !self.editor_target.is_empty()
-            && (self.package.is_empty() || self.game_target.is_empty())
-        {
-            return Err("Set a Cargo package and game target for the editor host.".into());
         }
         if !self.asset_roots.contains_key(PROJECT_ASSET_SOURCE) {
             return Err("An asset root named project is required.".into());

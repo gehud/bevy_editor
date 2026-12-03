@@ -31,14 +31,9 @@ struct ScreenshotRequest(String);
 fn capture_screenshot(
     mut commands: Commands,
     request: Res<ScreenshotRequest>,
-    launch: Option<Res<crate::project_host::LaunchContext>>,
-    build: Res<crate::project_host::BuildStatus>,
     mut frame: Local<u32>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    if launch.is_some_and(|launch| launch.waiting) && build.building() {
-        return;
-    }
     *frame += 1;
     if *frame == CAPTURE_FRAME {
         commands

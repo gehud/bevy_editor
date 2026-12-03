@@ -4,19 +4,13 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 default-run = "sample_project"
-description = "A small Bevy game used to test the editor: `cargo run -p sample_project`."
+description = "A small Bevy game used to test the editor: `cargo run -p sample_project [-- --editor]`."
 
 [features]
 # Same as the editor's `dev` feature, so both reuse one Bevy build.
 default = ["dev"]
 dev = ["bevy/dynamic_linking"]
-editor = ["bevy_editor/dev"]
 
 [dependencies]
 bevy = { workspace = true }
 bevy_editor = { path = "../..", default-features = false }
-
-[[bin]]
-name = "sample_editor"
-path = "src/bin/editor.rs"
-required-features = ["editor"]

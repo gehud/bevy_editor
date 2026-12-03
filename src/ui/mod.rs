@@ -17,7 +17,6 @@ mod animation;
 mod asset_browser;
 mod axis_gizmo;
 pub(crate) mod dock;
-mod game_build;
 mod game_debug;
 mod hierarchy;
 pub mod icons;

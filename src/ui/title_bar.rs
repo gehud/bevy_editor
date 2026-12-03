@@ -109,7 +109,6 @@ fn menus() -> impl Scene {
         .into_iter()
         .map(|title| bsn! { @menu_title(title) })
         .collect::<Vec<_>>();
-    let recents = crate::project_host::recent_projects();
     bsn! {
         Node { column_gap: px(16), align_items: AlignItems::Center, flex_shrink: 0.0 }
         Children [
@@ -117,7 +116,7 @@ fn menus() -> impl Scene {
             --
             {items}
             --
-            @super::project_menu::project_menu(recents)
+            @super::project_menu::project_menu()
             --
             @menu_title("Help")
         ]
@@ -376,10 +375,6 @@ fn play_controls() -> impl Scene {
         Children [
             @game_button("Play", crate::game_session::play)
             --
-            @game_button("Pause", crate::game_session::toggle_pause)
-            --
-            @game_button("Step", crate::game_session::step)
-            --
             @game_button("Stop", crate::game_session::stop)
             --
             @label("Editor", ink::DIM) GameStatusText Pickable::IGNORE
@@ -393,44 +388,22 @@ struct GameAction(fn(&mut World));
 #[derive(Component, Clone, Default)]
 pub(super) struct GameStatusText;
 
-#[derive(Component, Clone)]
-pub(super) struct GameButtonText(&'static str);
-
 pub(super) fn update_game_controls(
     session: Res<crate::game_session::GameSession>,
-    mut status: Query<&mut Text, (With<GameStatusText>, Without<GameButtonText>)>,
-    mut buttons: Query<(&GameButtonText, &mut Text)>,
+    mut status: Query<&mut Text, With<GameStatusText>>,
 ) {
     for mut text in &mut status {
         if text.0 != session.label() {
             text.0 = session.label().into();
         }
     }
-    for (button, mut text) in &mut buttons {
-        let title = if button.0 == "Pause"
-            && session.state == Some(crate::game_runtime::session::State::Paused)
-        {
-            "Resume"
-        } else {
-            button.0
-        };
-        if text.0 != title {
-            text.0 = title.into();
-        }
-    }
 }
 
 fn game_button(title: &'static str, action: fn(&mut World)) -> impl Scene {
     let action = GameAction(action);
-    let button_text = GameButtonText(title);
-    let artwork = match title {
-        "Play" => Some((icons::PLAY, 11.0, 11.0)),
-        "Pause" => Some((icons::PAUSE, 7.0, 10.0)),
-        _ => None,
-    };
-    let artwork = artwork
+    let artwork = (title == "Play")
+        .then(|| bsn! { @icon(icons::PLAY, 11.0, 11.0, ink::E6) Pickable::IGNORE })
         .into_iter()
-        .map(|(path, width, height)| bsn! { @icon(path, width, height, ink::E6) Pickable::IGNORE })
         .collect::<Vec<_>>();
     bsn! {
         Button
@@ -439,7 +412,7 @@ fn game_button(title: &'static str, action: fn(&mut World)) -> impl Scene {
         HoverBackground { normal: Color::NONE, hover: colors::TOGGLE_ACTIVE_BG }
         action
         on(game_action)
-        Children [ {artwork} -- @label(title, ink::E6) button_text Pickable::IGNORE ]
+        Children [ {artwork} -- @label(title, ink::E6) Pickable::IGNORE ]
     }
 }
 

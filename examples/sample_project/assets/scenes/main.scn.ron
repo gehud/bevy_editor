@@ -64,7 +64,7 @@
           rotation: (0.0, 0.0, 0.0, 1.0),
           scale: (1.0, 1.0, 1.0),
         ),
-        "open_sample_project::scene::Spinner": (
+        "sample_project::scene::Spinner": (
           speed: 0.8,
           axis: (0.0, 1.0, 0.0),
         ),
@@ -81,12 +81,12 @@
           rotation: (0.0, 0.0, 0.0, 1.0),
           scale: (1.0, 1.0, 1.0),
         ),
-        "open_sample_project::scene::Health": (
+        "sample_project::scene::Health": (
           current: 80,
           max: 100,
           regenerating: false,
         ),
-        "open_sample_project::scene::Unit": (
+        "sample_project::scene::Unit": (
           display_name: "Red Knight",
           team: Red,
           stats: (
@@ -108,12 +108,12 @@
           rotation: (0.0, 0.0, 0.0, 1.0),
           scale: (1.0, 1.0, 1.0),
         ),
-        "open_sample_project::scene::Health": (
+        "sample_project::scene::Health": (
           current: 80,
           max: 100,
           regenerating: true,
         ),
-        "open_sample_project::scene::Unit": (
+        "sample_project::scene::Unit": (
           display_name: "Blue Archer",
           team: Blue,
           stats: (

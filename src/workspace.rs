@@ -188,12 +188,6 @@ impl Workspace {
 }
 
 pub(crate) fn restore(world: &mut World) {
-    if world
-        .get_resource::<crate::project_host::LaunchContext>()
-        .is_some_and(|launch| launch.waiting)
-    {
-        return;
-    }
     let workspace = world.resource::<Workspace>();
     let (paths, active) = match &workspace.saved {
         Some(file) => (file.tabs.clone(), file.active.clone()),
@@ -229,11 +223,7 @@ pub(crate) fn save_now(world: &mut World) -> ProjectResult<()> {
     let Some(workspace) = world.get_resource::<Workspace>() else {
         return Ok(());
     };
-    if !workspace.writable
-        || world
-            .get_resource::<crate::project_host::LaunchContext>()
-            .is_some_and(|launch| launch.waiting)
-    {
+    if !workspace.writable {
         return Ok(());
     }
     let cameras = crate::editor_camera::capture_cameras(world);
@@ -281,8 +271,8 @@ fn reopening_workspace_restores_saved_health_edit_tabs_and_dock() {
     use sample_project::Health;
 
     use crate::{
+        console::ConsoleLog,
         editing::Selection,
-        project_host::BuildStatus,
         scene_edit::SceneField,
         scene_file::{SceneFilePlugin, save_tab, select_tab, try_open_tab},
         ui::panels::{PanelKind, default_layout},
@@ -298,7 +288,7 @@ fn reopening_workspace_restores_saved_health_edit_tabs_and_dock() {
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), SceneFilePlugin))
             .init_resource::<WorldInstanceSpawner>()
             .init_resource::<Selection>()
-            .init_resource::<BuildStatus>()
+            .init_resource::<ConsoleLog>()
             .register_type::<Health>()
             .insert_resource(panels)
             .insert_resource(workspace)

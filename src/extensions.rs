@@ -1,4 +1,4 @@
-//! Registration API for plugins compiled into a project editor host.
+//! Registration API for the project's editor plugin.
 
 use std::{any::TypeId, collections::HashMap, sync::Arc};
 

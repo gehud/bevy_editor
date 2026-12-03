@@ -9,7 +9,7 @@ failure and build a standalone game from the same project.
 
 | Area | What works today | Where to look |
 | --- | --- | --- |
-| Editor host | Create, open and reopen recent projects. The launcher builds the configured editor binary to load the game’s reflected types and asset registrations. Compiler diagnostics appear in Console and the current editor stays open if a rebuild fails. | [Project integration](docs/project-integration.md) · [Sample host](examples/sample_project/src/bin/editor.rs) |
+| Project modes | One binary per game starts the editor with `--editor` or the game without it. The project supplies shared, editor and runtime plugins; editor UI and asset registrations are compiled in. Play launches the same binary in runtime mode and streams its output to Console. | [Project integration](docs/project-integration.md) · [Sample entry point](examples/sample_project/src/main.rs) |
 | Workspace | The Feathers UI has a borderless window, draggable and resizable dock splits, tab reordering, close/reopen menus and three viewport panels. Moving a panel preserves its contents and widget state. The per-user workspace restores the dock, viewport cameras, saved scene tabs and shortcuts. | [Dock model](src/ui/dock/layout.rs) · [Dock view](src/ui/dock/view.rs) · [Panel registry](src/ui/panels.rs) |
 | Scene Tree | Browse and filter the live hierarchy, select multiple entities, toggle visibility, create, batch rename, delete, reorder and reparent. Reparenting preserves world transforms. The tree and viewports share an ordered selection. The document owns root order, which survives tab switches and scene round trips. | [Hierarchy](src/ui/hierarchy.rs) · [Selection](src/editing.rs) |
 | Viewports | Each viewport has its own camera with fly, pan, dolly and orthographic axis views. Press F over a viewport to frame the selection. Hidden viewports suspend rendering. Visible meshes support picking and selection outlines. The primary selection has move, rotate and scale handles with optional fixed-step snapping. | [Camera](src/editor_camera.rs) · [Picking and outlines](src/scene_selection.rs) · [Transform tools](src/ui/transform_gizmo.rs) |
@@ -17,12 +17,15 @@ failure and build a standalone game from the same project.
 | Scene documents | File → New, Open, Save and Save As operate on scene tabs. Switching tabs suspends inactive entities and restores selection and root order. Each tab has undo/redo and a saved revision. Tabs mark unsaved edits, and close or quit offers Save, Discard and Cancel. Scene files use Bevy RON. Opening validates hierarchy links. Saving rejects ephemeral handles, detects external file changes and replaces the destination through a temporary file. File → Recover Scene opens autosave snapshots in an unsaved tab. | [Scene files and tabs](src/scene_file.rs) · [File menu](src/ui/title_bar.rs) |
 | Assets and linked scenes | The Assets pane indexes the project's assets and read-only embedded assets in the background. It shows texture thumbnails, loader-produced labels and a glTF scene preview. Import source files, create reusable scenes, and move, rename or delete project assets after reviewing references. Drop a scene file or glTF scene label to create a linked instance. Edit linked scene sources in their own tabs or override supported fields on one instance. | [Asset catalog](src/ui/asset_browser/catalog.rs) · [Project assets](src/project_assets.rs) · [Scene overrides](src/scene_instance/overrides.rs) |
 
-The title bar runs and controls a separate game process. Console displays editor-host and
-game build diagnostics, game output and exit status. Resources and Systems show the editor
-world or the connected game session. [Game session](src/game_session.rs) ·
-[Sample game entry point](examples/sample_project/src/main.rs)
+The title bar runs and stops a separate game process. Console displays game output and exit
+status. Resources and Systems show the editor world or the connected game session.
+[Game session](src/game_session.rs) · [Sample game entry point](examples/sample_project/src/main.rs)
 
 ## Milestones
+
+> The project-host and in-editor build workflow from milestones 4–5 was replaced by the
+> single-binary editor/runtime workflow above. Those entries are kept as history; Play now runs
+> the saved startup scene, and there is no in-editor build, packaging, pause or single-step.
 
 Milestones 1–4 cover editor authoring, project integration and workspace restoration.
 
@@ -222,17 +225,17 @@ generated sprite render data, UI camera references, command undo, dock restorati
 | Give scene mutations one owner | UI observers translate input into edit requests. The document layer validates and applies them, records inverses and advances the revision. Refresh the inspector, tree and outlines after edits commit. Camera navigation, panel docking and game simulation have separate lifetimes from scene history. |
 | Preserve the scene format and its boundaries | Keep Bevy RON scenes readable by the game. Use the type registry for reflected data and source-qualified handles for assets. Specify migration and round-trip behavior before persisting new identities or overrides. Preserve existing files and report unsupported data before a save can discard it. |
 | Register tools behind the existing shell | Keep the dock model independent of Bevy UI nodes and retain the existing panel-content lifetime. Convert fixed `PanelKind` cases to registrations as callers appear. Keep editor behavior in the editor crate, generic Feathers or engine improvements in the pinned Bevy fork, and reusable SVG rendering in its existing crate. |
-| Keep long-running work off the UI thread | Follow the asset catalog's background-task pattern for imports, project builds and scene dependency reads. Return results to the main world with the originating project, document and revision so a late result cannot overwrite a newer edit. |
+| Keep long-running work off the UI thread | Follow the asset catalog's background-task pattern for imports and scene dependency reads. Return results to the main world with the originating project, document and revision so a late result cannot overwrite a newer edit. |
 
 ## Release checks
 
 - Exercise document and command semantics headlessly. Extend the existing scene round-trip, tab
   isolation, recursion, camera and dock tests with edit/undo/redo, failed-save recovery and old
   scene fixtures. Run `cargo test` and `cargo clippy --workspace --all-targets`.
-- Use `cargo run --example open_sample_project` for project data, `inspector_fields` for field
+- Use `cargo run -p sample_project -- --editor` for project data, `inspector_fields` for field
   coverage and `large_scene` for hierarchy and selection responsiveness. Record frame times and
   asset scan latency on a repeatable fixture before setting performance targets.
 - Check focus, keyboard-only editing, display scaling and panel movement in the running editor.
   Capture representative layouts with `BEVY_EDITOR_SCREENSHOT`. Smoke-test the editor's
-  `cargo build --release --no-default-features` build and the separately packaged sample game on
-  each supported desktop platform.
+  `cargo build --release --no-default-features` build and the sample game's runtime mode on each
+  supported desktop platform.

@@ -380,7 +380,7 @@ pub(crate) fn restore_tabs(
     for path in paths {
         if let Err(error) = try_open_tab(world, path) {
             failed.push(path.clone());
-            crate::project_host::report(
+            crate::console::report(
                 world,
                 format!("Could not restore {}: {error}", path.display()),
             );
@@ -434,6 +434,58 @@ fn confirm_close(world: &mut World, index: usize) -> bool {
         .show();
     match choice {
         MessageDialogResult::Custom(choice) if choice == "Discard" => true,
+        MessageDialogResult::Custom(choice) if choice == "Save" => {
+            select_tab(world, id);
+            let saved = save_from_dialog(world, false);
+            select_tab(world, active_id);
+            match saved {
+                Ok(saved) => saved,
+                Err(err) => {
+                    show_file_error(err.as_ref());
+                    false
+                }
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Ask to save the startup scene before Play. Returns whether the game should launch.
+pub(crate) fn confirm_play(world: &mut World, startup: &Path) -> bool {
+    cancel_previews(world);
+    let startup = std::path::absolute(startup).unwrap_or_else(|_| startup.to_owned());
+    let startup = startup.canonicalize().unwrap_or(startup);
+    let Some((id, name, dirty, active_id)) = ({
+        let documents = world.resource::<SceneDocuments>();
+        documents
+            .tabs
+            .iter()
+            .find(|tab| tab.path.as_deref() == Some(startup.as_path()))
+            .map(|tab| {
+                (
+                    tab.id,
+                    tab.title(),
+                    tab.history.is_dirty(),
+                    documents.tabs[documents.active].id,
+                )
+            })
+    }) else {
+        return true;
+    };
+    if !dirty {
+        return true;
+    }
+    let choice = MessageDialog::new()
+        .set_title("Save scene before Play?")
+        .set_description(format!("Save changes to {name} before playing?"))
+        .set_buttons(MessageButtons::YesNoCancelCustom(
+            "Save".into(),
+            "Play Without Saving".into(),
+            "Cancel".into(),
+        ))
+        .show();
+    match choice {
+        MessageDialogResult::Custom(choice) if choice == "Play Without Saving" => true,
         MessageDialogResult::Custom(choice) if choice == "Save" => {
             select_tab(world, id);
             let saved = save_from_dialog(world, false);
@@ -578,18 +630,6 @@ fn save_from_dialog(world: &mut World, save_as: bool) -> Result<bool, Box<dyn st
     };
     save_tab(world, &path)?;
     Ok(true)
-}
-
-pub(crate) fn play_snapshot(world: &mut World) -> Result<String, Box<dyn std::error::Error>> {
-    cancel_previews(world);
-    let entities = scene_entities(world);
-    let documents = world.resource::<SceneDocuments>();
-    encode_scene(
-        world,
-        &entities,
-        &world.resource::<RootOrder>().entities,
-        documents.current_path(),
-    )
 }
 
 pub(crate) fn load_game_scene(
@@ -2021,8 +2061,15 @@ mod tests {
         assert_eq!(world.get::<Target>(again[0]).unwrap().0, again[1]);
     }
 
+    fn scene_snapshot(world: &mut World) -> String {
+        cancel_previews(world);
+        let entities = scene_entities(world);
+        let roots = world.resource::<RootOrder>().entities.clone();
+        encode_scene(world, &entities, &roots, None).unwrap()
+    }
+
     #[test]
-    fn game_ui_and_sprites_survive_play_snapshot_and_reopen() {
+    fn game_ui_and_sprites_survive_scene_round_trip() {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_resource::<WorldInstanceSpawner>()
@@ -2092,7 +2139,7 @@ mod tests {
             Sprite::from_color(Color::srgb(1.0, 0.2, 0.1), Vec2::splat(144.)),
         ));
         world.spawn((Name::new("Editor UI"), Node::default()));
-        let snapshot = play_snapshot(world).unwrap();
+        let snapshot = scene_snapshot(world);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("play.scn.ron");
         fs::write(&path, &snapshot).unwrap();
@@ -2130,7 +2177,7 @@ mod tests {
             .iter(world)
             .collect();
         remove_entities(world, &extra);
-        let reopened = play_snapshot(world).unwrap();
+        let reopened = scene_snapshot(world);
         assert_eq!(copied.len(), 7);
         assert_eq!(
             decode(world, reopened.as_bytes()).unwrap().entities.len(),

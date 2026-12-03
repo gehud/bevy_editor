@@ -1,4 +1,4 @@
-//! Scene loading and editor session support for a project's standalone game.
+//! Scene loading and session support for a project's game runtime.
 
 use std::{env, path::Path};
 
@@ -16,12 +16,11 @@ use crate::{
 };
 
 pub(crate) const PROJECT_ENV: &str = "BEVY_EDITOR_GAME_PROJECT";
-pub(crate) const SCENE_ENV: &str = "BEVY_EDITOR_GAME_SCENE";
 
 #[derive(Resource)]
 struct SceneLoadFailed;
 
-/// Gameplay systems in this schedule run once per running frame or single step.
+/// Gameplay systems in this schedule run once per frame.
 /// Fixed-timestep gameplay can also use Bevy's FixedUpdate schedule.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GameUpdate;
@@ -30,18 +29,15 @@ pub struct GameUpdate;
 struct RunGameUpdate;
 
 fn run_game_update(world: &mut World) {
-    if !world.contains_resource::<SceneLoadFailed>()
-        && !world
-            .get_resource::<session::Session>()
-            .is_some_and(session::Session::paused)
-    {
+    if !world.contains_resource::<SceneLoadFailed>() {
         world.run_schedule(GameUpdate);
     }
 }
 
-/// Installs Bevy's default plugins and the project's asset mappings. Register the game's
-/// reflected types, loaders, camera and gameplay on the app after calling this function.
-/// The selected scene loads after Startup, so procedural handles can be populated there.
+/// Installs Bevy's default plugins, the project's asset mappings and the startup scene.
+/// Register the game's reflected types, loaders, camera and gameplay on the app after calling
+/// this function. The startup scene loads after Startup, so procedural handles can be populated
+/// there.
 pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()> {
     let current_exe = env::current_exe()?;
     let installed = current_exe
@@ -53,9 +49,10 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
         .unwrap_or_else(|| root.as_ref().to_owned())
         .canonicalize()?;
     let settings = ProjectSettings::load(&root)?;
-    let scene = env::var_os(SCENE_ENV)
-        .map(Into::into)
-        .or_else(|| settings.startup_scene.as_ref().map(|path| root.join(path)))
+    let scene = settings
+        .startup_scene
+        .as_ref()
+        .map(|path| root.join(path))
         .ok_or("Set a startup scene in bevy-editor.ron")?;
 
     register_asset_sources(app, &root, &settings);
