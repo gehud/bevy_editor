@@ -148,7 +148,7 @@ pub(crate) fn look_along(
     match projection {
         Projection::Perspective(perspective) => {
             let ground_distance = (forward.y < -0.01)
-                .then(|| -transform.translation.y / forward.y)
+                .then_some(-transform.translation.y / forward.y)
                 .filter(|distance| (0.1..1000.0).contains(distance));
             fly.orbit_distance = ground_distance.unwrap_or(DEFAULT_ORBIT_DISTANCE);
             fly.perspective = perspective.clone();

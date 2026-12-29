@@ -5,10 +5,11 @@ use bevy::{
     prelude::*,
 };
 
-use super::{attach_overrides, read_world};
+use crate::scene::{attach_overrides, read_world};
 
 #[derive(TypePath)]
-pub(super) struct EditorSceneLoader(AppTypeRegistry);
+#[type_path = "bevy_editor::scene_file::loader"]
+pub struct EditorSceneLoader(AppTypeRegistry);
 
 impl FromWorld for EditorSceneLoader {
     fn from_world(world: &mut World) -> Self {

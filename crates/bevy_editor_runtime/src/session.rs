@@ -8,16 +8,16 @@ use std::{
 use bevy::{ecs::schedule::Schedules, prelude::*};
 use serde::{Deserialize, Serialize};
 
-pub(crate) const SESSION_ENV: &str = "BEVY_EDITOR_GAME_SESSION";
-pub(crate) const REPORT_PREFIX: &str = "BEVY_EDITOR_SESSION_V1 ";
+pub const SESSION_ENV: &str = "BEVY_EDITOR_GAME_SESSION";
+pub const REPORT_PREFIX: &str = "BEVY_EDITOR_SESSION_V1 ";
 
 #[derive(Default, Serialize, Deserialize)]
-pub(crate) struct Inspection {
+pub struct Inspection {
     pub resources: String,
     pub systems: String,
 }
 
-pub(crate) fn inspect(world: &World) -> Inspection {
+pub fn inspect(world: &World) -> Inspection {
     let mut resources: Vec<_> = world
         .iter_resources()
         .map(|(_, info, _)| info.name().to_string())
@@ -52,11 +52,11 @@ pub(crate) fn inspect(world: &World) -> Inspection {
 }
 
 #[derive(Resource)]
-pub(super) struct Session {
+pub struct Session {
     closed: Mutex<mpsc::Receiver<()>>,
 }
 
-pub(super) fn connect(app: &mut App) {
+pub fn connect(app: &mut App) {
     let (sender, closed) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let stdin = io::stdin();
@@ -86,7 +86,7 @@ fn report(world: &mut World, mut next: Local<Option<Instant>>) {
         return;
     }
     *next = Some(now + Duration::from_secs(1));
-    if world.contains_resource::<super::SceneLoadFailed>() {
+    if world.contains_resource::<crate::game::SceneLoadFailed>() {
         return;
     }
     let inspection = inspect(world);

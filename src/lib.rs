@@ -4,18 +4,17 @@
 //! call [`run`] from their binary. With `--editor` the process starts the editor; without it, the
 //! game. The editor's Play button launches the same binary without that argument.
 
+mod assets;
 mod console;
 mod dev;
 pub mod editing;
 mod editor_camera;
 pub mod extensions;
-pub mod game_runtime;
 mod game_session;
 mod git;
 mod grid;
 mod project;
 mod project_assets;
-mod scene_animation;
 mod scene_edit;
 mod scene_file;
 mod scene_instance;
@@ -27,8 +26,9 @@ use std::path::{Path, PathBuf};
 
 use bevy::{prelude::*, window::WindowResolution};
 
-pub use project::ProjectRoot;
-pub use scene_animation::{TransformClip, TransformKeyframe};
+pub use bevy_editor_runtime::{
+    self as game_runtime, GameUpdate, ProjectRoot, TransformClip, TransformKeyframe,
+};
 
 /// Everything the editor needs, including Bevy's `DefaultPlugins` and the editor window.
 pub struct EditorPlugin {
@@ -69,12 +69,20 @@ impl Plugin for EditorPlugin {
                 ),
             }
         }
+        // The same default source as in the game, so asset paths in shared code work in both.
+        let asset_folder = root.as_ref().map_or_else(
+            || AssetPlugin::default().file_path,
+            |root| {
+                let settings = app.world().get_resource::<project::ProjectSettings>();
+                root.assets(settings).to_string_lossy().into_owned()
+            },
+        );
         app.insert_resource(workspace::Workspace::load(root.as_ref()));
         ui::register_asset_inspection_source(app);
         app.add_plugins(
             DefaultPlugins
                 .set(AssetPlugin {
-                    file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),
+                    file_path: asset_folder,
                     ..default()
                 })
                 .set(WindowPlugin {
@@ -88,8 +96,9 @@ impl Plugin for EditorPlugin {
                     close_when_requested: false,
                     ..default()
                 }),
-        )
-        .add_plugins((
+        );
+        assets::embed(app);
+        app.add_plugins((
             ui::EditorUiPlugin,
             editing::EditingPlugin,
             scene_file::SceneFilePlugin,
@@ -144,11 +153,6 @@ pub fn run(
         });
         app.add_plugins((shared, editor)).run()
     } else {
-        let mut app = App::new();
-        if let Err(error) = game_runtime::configure_game(&mut app, root) {
-            eprintln!("Could not start game project {}: {error}", root.display());
-            return AppExit::error();
-        }
-        app.add_plugins((shared, runtime)).run()
+        game_runtime::run(root, shared, runtime)
     }
 }

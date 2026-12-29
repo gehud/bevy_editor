@@ -30,7 +30,7 @@ use crate::{
 };
 
 pub(crate) const OUTLINE_LAYER: usize = 63;
-const SHADER: &str = "shaders/selection_outline.wesl";
+const SHADER: &str = "embedded://bevy_editor/shaders/selection_outline.wesl";
 const OTHER_END: MeshVertexAttribute =
     MeshVertexAttribute::new("OutlineOtherEnd", 0xA0B0_C001, VertexFormat::Float32x3);
 const FACE_A: MeshVertexAttribute =

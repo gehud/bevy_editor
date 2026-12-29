@@ -1,10 +1,10 @@
-use std::{any::TypeId, sync::Arc};
+use std::any::TypeId;
 
 use bevy::{
     asset::{AssetPath, ReflectHandle},
     prelude::*,
     reflect::{
-        ReflectFromReflect, ReflectMut, ReflectPath, ReflectRef, TypeRegistry,
+        ReflectMut, TypeRegistry,
         enums::{DynamicEnum, DynamicVariant, VariantInfo},
         list::List,
         serde::TypedReflectDeserializer,
@@ -16,21 +16,10 @@ use bevy::{
 
 use serde::de::DeserializeSeed;
 
+pub(crate) use bevy_editor_runtime::field::{MapKey, clone_value, field_value};
+use bevy_editor_runtime::field::{read_field, same, write_field};
+
 use super::{HistoryEntry, TransformPreview, is_active, record};
-
-/// A reflected lookup by the key itself, independent of the map's iteration order.
-#[derive(Clone)]
-pub(crate) struct MapKey {
-    pub path: String,
-    pub key: Arc<dyn Reflect>,
-}
-
-impl PartialEq for MapKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.path == other.path
-            && (Arc::ptr_eq(&self.key, &other.key) || same(&*self.key, &*other.key))
-    }
-}
 
 #[derive(PartialEq)]
 pub(crate) struct SceneField {
@@ -49,48 +38,24 @@ impl SceneField {
     }
 
     pub(crate) fn read_unchecked(&self, world: &World) -> Option<Box<dyn Reflect>> {
-        let registry = world.resource::<AppTypeRegistry>().read();
-        let component = registry.get_type_data::<ReflectComponent>(self.component)?;
-        let root = component.reflect(world.get_entity(self.entity).ok()?)?;
-        clone_value(
-            field_value(root.as_partial_reflect(), &self.map_keys, &self.path)?,
-            &registry,
+        read_field(
+            world,
+            self.entity,
+            self.component,
+            &self.map_keys,
+            &self.path,
         )
     }
 
     pub(crate) fn write(&self, world: &mut World, new: &dyn Reflect) -> bool {
-        let registry = world.resource::<AppTypeRegistry>().clone();
-        let registry = registry.read();
-        let Some(component) = registry.get_type_data::<ReflectComponent>(self.component) else {
-            return false;
-        };
-        let Ok(mut entity) = world.get_entity_mut(self.entity) else {
-            return false;
-        };
-        let Some(mut root) = component.reflect_mut(&mut entity) else {
-            return false;
-        };
-        let Some(target) =
-            field_value_mut(root.as_partial_reflect_mut(), &self.map_keys, &self.path)
-        else {
-            return false;
-        };
-        if matches!(
-            new.reflect_ref(),
-            ReflectRef::List(_) | ReflectRef::Map(_) | ReflectRef::Set(_)
-        ) || registry
-            .get_type_data::<ReflectHandle>(new.as_any().type_id())
-            .is_some()
-        {
-            // Applying reflected collections merges entries. Replace the whole value to replay removals.
-            let Some(replacement) = clone_value(new.as_partial_reflect(), &registry) else {
-                return false;
-            };
-            return target
-                .try_as_reflect_mut()
-                .is_some_and(|target| target.set(replacement).is_ok());
-        }
-        target.try_apply(new.as_partial_reflect()).is_ok()
+        write_field(
+            world,
+            self.entity,
+            self.component,
+            &self.map_keys,
+            &self.path,
+            new,
+        )
     }
 
     pub(crate) fn record_replacement(
@@ -353,7 +318,14 @@ impl SceneField {
             .get::<crate::scene_instance::InstanceMember>(self.entity)
             .copied();
         let entry = member.and_then(|member| {
-            crate::scene_instance::make_override(world, member, &self, next.as_ref())
+            crate::scene_instance::make_override(
+                world,
+                member,
+                self.entity,
+                self.component,
+                self.map_keys.is_empty().then_some(self.path.as_str())?,
+                next.as_ref(),
+            )
         });
         if member.is_some() && entry.is_none() {
             return;
@@ -383,62 +355,6 @@ impl SceneField {
             world.insert_resource(FieldPreview { source, edit });
         }
     }
-}
-
-pub(crate) fn field_value<'a>(
-    mut root: &'a dyn PartialReflect,
-    map_keys: &[MapKey],
-    path: &str,
-) -> Option<&'a dyn PartialReflect> {
-    for entry in map_keys {
-        if !entry.path.is_empty() {
-            root = entry.path.as_str().reflect_element(root).ok()?;
-        }
-        root = root
-            .reflect_ref()
-            .as_map()
-            .ok()?
-            .get(entry.key.as_ref().as_partial_reflect())?;
-    }
-    if path.is_empty() {
-        Some(root)
-    } else {
-        path.reflect_element(root).ok()
-    }
-}
-
-fn field_value_mut<'a>(
-    mut root: &'a mut dyn PartialReflect,
-    map_keys: &[MapKey],
-    path: &str,
-) -> Option<&'a mut dyn PartialReflect> {
-    for entry in map_keys {
-        if !entry.path.is_empty() {
-            root = entry.path.as_str().reflect_element_mut(root).ok()?;
-        }
-        root = root
-            .reflect_mut()
-            .as_map()
-            .ok()?
-            .get_mut(entry.key.as_ref().as_partial_reflect())?;
-    }
-    if path.is_empty() {
-        Some(root)
-    } else {
-        path.reflect_element_mut(root).ok()
-    }
-}
-
-pub(crate) fn clone_value(
-    value: &dyn PartialReflect,
-    registry: &TypeRegistry,
-) -> Option<Box<dyn Reflect>> {
-    value.reflect_clone().ok().or_else(|| {
-        let id = value.get_represented_type_info()?.type_id();
-        registry
-            .get_type_data::<ReflectFromReflect>(id)?
-            .from_reflect(value)
-    })
 }
 
 fn parse_entry_key(
@@ -642,19 +558,6 @@ pub(super) fn apply_fields(world: &mut World, edits: &[FieldChange], forward: bo
     true
 }
 
-fn same(a: &dyn Reflect, b: &dyn Reflect) -> bool {
-    if let (Some(a), Some(b)) = (a.downcast_ref::<f32>(), b.downcast_ref::<f32>()) {
-        return a.to_bits() == b.to_bits();
-    }
-    if let (Some(a), Some(b)) = (a.downcast_ref::<f64>(), b.downcast_ref::<f64>()) {
-        return a.to_bits() == b.to_bits();
-    }
-    if let (Some(a), Some(b)) = (a.downcast_ref::<Quat>(), b.downcast_ref::<Quat>()) {
-        return a.to_array().map(f32::to_bits) == b.to_array().map(f32::to_bits);
-    }
-    a.reflect_partial_eq(b.as_partial_reflect()) == Some(true)
-}
-
 #[derive(Resource)]
 pub(crate) struct FieldPreview {
     pub source: Entity,
@@ -691,6 +594,8 @@ pub(crate) fn cancel_previews(world: &mut World) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::scene_edit::{SceneDocuments, step_history};
 

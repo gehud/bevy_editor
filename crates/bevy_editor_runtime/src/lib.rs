@@ -1,0 +1,47 @@
+//! Runs games made with Bevy Editor: project settings, scene files, linked scenes with overrides,
+//! and transform clips. A shipped game needs this crate, and not the editor.
+//!
+//! The public API is what this page lists. Hidden modules are shared with the editor and can change
+//! in any release.
+
+mod game;
+mod loader;
+
+#[doc(hidden)]
+pub mod animation;
+#[doc(hidden)]
+pub mod field;
+#[doc(hidden)]
+pub mod instance;
+#[doc(hidden)]
+pub mod overrides;
+#[doc(hidden)]
+pub mod project;
+#[doc(hidden)]
+pub mod scene;
+#[doc(hidden)]
+pub mod session;
+
+use std::path::Path;
+
+use bevy::prelude::*;
+
+pub use animation::{TransformClip, TransformKeyframe};
+#[doc(hidden)]
+pub use game::PROJECT_ENV;
+pub use game::{GameUpdate, configure_game};
+pub use project::ProjectRoot;
+
+/// Runs the game in `root`: the runtime first, then the project's `shared` and `runtime` plugins.
+///
+/// `root` is used during development. An exported game reads the `bevy-editor.ron` next to its
+/// executable instead.
+pub fn run(root: impl AsRef<Path>, shared: impl Plugin, runtime: impl Plugin) -> AppExit {
+    let root = root.as_ref();
+    let mut app = App::new();
+    if let Err(error) = configure_game(&mut app, root) {
+        eprintln!("Could not start game project {}: {error}", root.display());
+        return AppExit::error();
+    }
+    app.add_plugins((shared, runtime)).run()
+}

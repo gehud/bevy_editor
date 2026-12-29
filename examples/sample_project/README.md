@@ -4,7 +4,8 @@ A small Bevy game for testing the editor against a real project: its own reflect
 (`Spinner`, `Health`, `Unit` with a nested `Stats` struct and a `Team` enum), a hierarchy, and a
 system that animates it.
 
-The project is one binary that calls `bevy_editor::run` with three plugins:
+The project is one binary with three plugins. The editor is an optional feature, so
+`cargo build --release -p sample_project --no-default-features` builds only the game.
 
 - `SampleShared` registers reflected types, embedded assets and procedural handles for both
   modes (`src/scene.rs`).

@@ -47,12 +47,15 @@ impl AssetPathChange {
         self.matched && self.destination.is_some()
     }
     pub(crate) fn rewrite(&mut self, path: &AssetPath<'static>) -> Option<AssetPath<'static>> {
-        if path.source().as_str() != Some(PROJECT_ASSET_SOURCE) || path.path() != self.source {
+        // The default source is the project's asset folder too.
+        if !matches!(path.source().as_str(), None | Some(PROJECT_ASSET_SOURCE))
+            || path.path() != self.source
+        {
             return None;
         }
         self.matched = true;
-        let mut new =
-            AssetPath::from_path_buf(self.destination.clone()?).with_source(PROJECT_ASSET_SOURCE);
+        let mut new = AssetPath::from_path_buf(self.destination.clone()?)
+            .with_source(path.source().clone_owned());
         if let Some(label) = path.label() {
             new = new.with_label(label.to_owned());
         }
@@ -698,6 +701,27 @@ mod tests {
         assert_eq!(deletion.models, [destination]);
         assert!(deletion.commit(world).is_err());
         assert!(assets.join("models/mesh.bin").exists());
+    }
+
+    #[test]
+    fn moves_update_paths_with_and_without_the_project_source() {
+        let mut change = AssetPathChange {
+            paths: HashMap::new(),
+            source: "a.png".into(),
+            destination: Some("b/c.png".into()),
+            matched: false,
+        };
+        let mut rewrite = |path: &str| {
+            let path = AssetPath::parse(path).into_owned();
+            change.rewrite(&path).map(|path| path.to_string())
+        };
+        assert_eq!(rewrite("a.png").as_deref(), Some("b/c.png"));
+        assert_eq!(
+            rewrite("project://a.png#Label").as_deref(),
+            Some("project://b/c.png#Label")
+        );
+        assert_eq!(rewrite("embedded://a.png"), None);
+        assert_eq!(rewrite("other.png"), None);
     }
 
     #[test]

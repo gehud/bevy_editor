@@ -2,8 +2,6 @@
 
 use std::{env, path::Path};
 
-pub(crate) mod session;
-
 use bevy::{
     app::{MainScheduleOrder, SceneSpawnerSystems},
     ecs::schedule::ScheduleLabel,
@@ -11,14 +9,15 @@ use bevy::{
 };
 
 use crate::{
+    animation, instance, overrides,
     project::{ProjectResult, ProjectSettings, register_asset_sources},
-    scene_file, scene_instance,
+    scene, session,
 };
 
-pub(crate) const PROJECT_ENV: &str = "BEVY_EDITOR_GAME_PROJECT";
+pub const PROJECT_ENV: &str = "BEVY_EDITOR_GAME_PROJECT";
 
 #[derive(Resource)]
-struct SceneLoadFailed;
+pub(crate) struct SceneLoadFailed;
 
 /// Gameplay systems in this schedule run once per frame.
 /// Fixed-timestep gameplay can also use Bevy's FixedUpdate schedule.
@@ -66,9 +65,9 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
             ..default()
         }),
     );
-    scene_file::register_scene_loader(app);
-    app.register_type::<crate::TransformClip>()
-        .add_systems(GameUpdate, crate::scene_animation::play_scene_clips)
+    scene::register_scene_loader(app);
+    app.register_type::<animation::TransformClip>()
+        .add_systems(GameUpdate, animation::play_scene_clips)
         .init_schedule(GameUpdate)
         .add_systems(RunGameUpdate, run_game_update)
         .world_mut()
@@ -78,7 +77,7 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
         session::connect(app);
     }
     app.add_systems(PostStartup, move |world: &mut World| {
-        if let Err(error) = scene_file::load_game_scene(world, &scene) {
+        if let Err(error) = scene::load_game_scene(world, &scene) {
             error!("Could not load {}: {error}", scene.display());
             world.insert_resource(SceneLoadFailed);
             world.write_message(AppExit::error());
@@ -87,12 +86,8 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
     app.add_systems(
         SpawnScene,
         (
-            scene_instance::stop_recursive_instances
-                .before(SceneSpawnerSystems::WorldInstanceSpawn),
-            (
-                scene_instance::remap_reloaded_instances,
-                scene_instance::sync_overrides,
-            )
+            instance::stop_recursive_instances.before(SceneSpawnerSystems::WorldInstanceSpawn),
+            (instance::remap_instances, overrides::sync_overrides)
                 .chain()
                 .after(SceneSpawnerSystems::WorldInstanceSpawn),
         ),

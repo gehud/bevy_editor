@@ -1,21 +1,48 @@
 # Integrate a game project with Bevy Editor
 
-A project is one binary that depends on `bevy_editor` and can start either the editor or the
-game. From the sample project:
+A project is one binary that can start either the editor or the game. From the sample project:
 
 ```sh
 cargo run -p sample_project -- --editor   # editor on the sample project
 cargo run -p sample_project               # the game alone
 ```
 
-The sample's `main` calls `bevy_editor::run` with the project folder and the project's three
-plugins. Launching with `--editor` starts the editor; launching without it starts the game.
-The editor's **Play** button starts the same executable without `--editor`. There is no
-in-editor build step: rebuild with Cargo and relaunch when Rust registrations change.
+The editor's **Play** button starts the same executable without `--editor`. There is no in-editor
+build step: rebuild with Cargo and relaunch when Rust registrations change.
+
+## Set up a project
+
+A project uses two crates:
+
+- `bevy_editor_runtime` loads scenes and runs the game. The game always needs it.
+- `bevy_editor` is the editor. It is an optional dependency, so a shipped game does not contain it.
+
+Both need the Bevy version in this repository's `bevy/` submodule, so the game has to use it too.
+Clone this repository with its submodules next to your game, and add this to the game's
+`Cargo.toml`:
+
+```toml
+[features]
+default = ["dev", "editor"]
+dev = ["bevy/dynamic_linking"]
+editor = ["dep:bevy_editor"]
+
+[dependencies]
+bevy = { path = "../bevy_editor/bevy" }
+bevy_editor = { path = "../bevy_editor", default-features = false, optional = true }
+bevy_editor_runtime = { path = "../bevy_editor/crates/bevy_editor_runtime" }
+
+# Without this, scenes are slow in development builds.
+[profile.dev.package."*"]
+opt-level = 3
+```
+
+Then add a `bevy-editor.ron` file ([shared settings](#shared-settings)) and a startup scene. An empty
+scene is `(resources: {}, entities: {})`.
 
 ## Entry point and the three plugins
 
-Split the project's registrations into three plugins:
+Split the project's registrations into three plugins. Plain functions that take `&mut App` work too.
 
 | Plugin | Role |
 | --- | --- |
@@ -25,15 +52,19 @@ Split the project's registrations into three plugins:
 
 ```rust
 use bevy::prelude::*;
-use sample_project::{SampleEditor, SampleRuntime, SampleShared};
+use sample_project::{SampleRuntime, SampleShared};
 
+const PROJECT: &str = env!("CARGO_MANIFEST_DIR");
+
+#[cfg(feature = "editor")]
 fn main() -> AppExit {
-    bevy_editor::run(
-        env!("CARGO_MANIFEST_DIR"),
-        SampleShared,
-        SampleEditor,
-        SampleRuntime,
-    )
+    // Starts the editor with `--editor`, and the game without it.
+    bevy_editor::run(PROJECT, SampleShared, sample_project::SampleEditor, SampleRuntime)
+}
+
+#[cfg(not(feature = "editor"))]
+fn main() -> AppExit {
+    bevy_editor_runtime::run(PROJECT, SampleShared, SampleRuntime)
 }
 ```
 
@@ -47,7 +78,7 @@ See the [sample binary](../examples/sample_project/src/main.rs),
 - **Editor:** `EditorPlugin` (Bevy's default plugins, window and editor UI), then shared, then
   editor. The editor framework must come first so project plugins can register into the default
   schedules.
-- **Runtime:** `game_runtime::configure_game` (default plugins, asset sources and startup scene),
+- **Runtime:** `bevy_editor_runtime::configure_game` (default plugins, asset sources and startup scene),
   then shared, then runtime.
 
 Call `bevy_editor::editor_mode()` if the project needs the branch for anything else.
@@ -70,6 +101,20 @@ read:
 Change these fields in **Project → Project Settings**. Asset roots and the startup scene take
 effect when the project reopens. The same dialog edits the local shortcuts.
 
+The `project` folder is also Bevy's default asset source, in the editor and in the game. Code can
+load `"textures/a.png"` or `"project://textures/a.png"`. The editor saves the second form.
+
+## Ship the game
+
+Build without the editor and without dynamic linking:
+
+```sh
+cargo build --release --no-default-features
+```
+
+Put the executable, `bevy-editor.ron` and the asset folders it names into one folder. The game reads
+the settings next to its executable first.
+
 ## Play and inspect
 
 **Play** launches `std::env::current_exe()` without `--editor`, so the game uses the runtime
@@ -81,7 +126,7 @@ game process. The Console shows game output and the exit status. Resources and S
 live editor world until a game connects, then show the game's resource inventory and systems
 grouped by schedule.
 
-Register variable-rate simulation in `bevy_editor::game_runtime::GameUpdate` from the runtime
+Register variable-rate simulation in `bevy_editor_runtime::GameUpdate` from the runtime
 plugin. You can also use Bevy's `FixedUpdate` for fixed-rate simulation. Gameplay systems should
 live in the runtime plugin: shared systems added to `GameUpdate` are only executed when
 `configure_game` installed the runtime schedule.

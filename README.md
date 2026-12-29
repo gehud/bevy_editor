@@ -49,7 +49,7 @@ editor for the controls.
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets
-cargo fmt -p bevy_editor -p bevy_ui_svg -p sample_project
+cargo fmt -p bevy_editor -p bevy_editor_runtime -p bevy_ui_svg -p sample_project
 ```
 
 A further test compares the editor window with the picture above. It needs a display:

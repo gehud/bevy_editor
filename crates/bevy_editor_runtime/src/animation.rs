@@ -8,6 +8,7 @@ use bevy::{
 /// A local transform at a time measured in seconds from the beginning of a clip.
 #[derive(Reflect, Default, Clone, PartialEq)]
 #[reflect(Default, PartialEq)]
+#[type_path = "bevy_editor::scene_animation"]
 pub struct TransformKeyframe {
     pub seconds: f32,
     pub transform: Transform,
@@ -16,6 +17,8 @@ pub struct TransformKeyframe {
 /// An authored clip. The game plays it on load using Bevy's animation system.
 #[derive(Component, Reflect, Default, Clone, PartialEq)]
 #[reflect(Component, Default, PartialEq)]
+// Saved in scene files, so it has to stay the same.
+#[type_path = "bevy_editor::scene_animation"]
 #[require(Transform)]
 pub struct TransformClip {
     pub repeat: bool,
@@ -23,7 +26,7 @@ pub struct TransformClip {
 }
 
 impl TransformClip {
-    pub(crate) fn build(&self) -> Option<AnimationClip> {
+    pub fn build(&self) -> Option<AnimationClip> {
         let mut keys: Vec<_> = self.keyframes.iter().collect();
         if keys.len() < 2
             || keys.iter().any(|key| {
@@ -84,7 +87,7 @@ fn clip_target() -> AnimationTargetId {
     AnimationTargetId::from_iter(["bevy-editor.transform-clip"])
 }
 
-pub(crate) fn start_clip(
+pub fn start_clip(
     mut entity: EntityCommands,
     clip: Handle<AnimationClip>,
     graphs: &mut Assets<AnimationGraph>,
@@ -111,7 +114,7 @@ type NewClipFilter = (
     Without<AnimationPlayer>,
 );
 
-pub(crate) fn play_scene_clips(
+pub fn play_scene_clips(
     tracks: Query<(Entity, &TransformClip), NewClipFilter>,
     mut clips: ResMut<Assets<AnimationClip>>,
     mut graphs: ResMut<Assets<AnimationGraph>>,

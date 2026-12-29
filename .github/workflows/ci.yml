@@ -26,7 +26,7 @@ jobs:
         with:
           submodules: true
       - run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
-      - run: cargo fmt -p bevy_editor -p bevy_ui_svg -p sample_project -- --check
+      - run: cargo fmt -p bevy_editor -p bevy_editor_runtime -p bevy_ui_svg -p sample_project -- --check
 
   test:
     strategy:
@@ -42,10 +42,15 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+          sudo apt-get install --no-install-recommends libasound2-dev libfontconfig1-dev libudev-dev libwayland-dev libxkbcommon-dev
       # llvm-tools provides the linker chosen in .cargo/config.toml for Windows.
       - run: rustup toolchain install stable --profile minimal --component clippy --component llvm-tools
       - run: rustup default stable
       # Without default features, Bevy is linked statically, as in a release.
-      - run: cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
-      - run: cargo test --workspace --no-default-features --locked
+      - run: cargo clippy --workspace --all-targets --no-default-features --features sample_project/editor --locked -- -D warnings
+      - run: cargo test --workspace --no-default-features --features sample_project/editor --locked
+      - name: Check the game without the editor
+        run: cargo clippy -p sample_project --no-default-features --locked -- -D warnings
+      - name: Make sure the game does not depend on the editor
+        if: runner.os == 'Linux'
+        run: "! cargo tree -p sample_project --no-default-features -e normal --prefix none | grep -E '^bevy_(editor|feathers) '"

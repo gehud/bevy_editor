@@ -8,14 +8,22 @@ default-run = "sample_project"
 description = "A small Bevy game used to test the editor: `cargo run -p sample_project [-- --editor]`."
 
 [features]
+default = ["dev", "editor"]
 # Same as the editor's `dev` feature, so both reuse one Bevy build.
-default = ["dev"]
 dev = ["bevy/dynamic_linking"]
+# Leave this out to build the game without the editor:
+#   cargo build --release -p sample_project --no-default-features
+editor = ["dep:bevy_editor"]
 
 [dependencies]
 bevy = { workspace = true }
-bevy_editor = { path = "../..", default-features = false }
+bevy_editor = { path = "../..", default-features = false, optional = true }
+bevy_editor_runtime = { path = "../../crates/bevy_editor_runtime" }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 tempfile = "3"
+
+[[test]]
+name = "editor_screenshot"
+required-features = ["editor"]

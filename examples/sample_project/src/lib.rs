@@ -1,8 +1,10 @@
 //! Registration, editor and gameplay plugins for the sample game.
 
+#[cfg(feature = "editor")]
 mod editor;
 mod scene;
 
+#[cfg(feature = "editor")]
 pub use editor::SampleEditor;
 pub use scene::{Health, SampleShared};
 
@@ -13,7 +15,7 @@ pub struct SampleRuntime;
 
 impl Plugin for SampleRuntime {
     fn build(&self, app: &mut App) {
-        app.add_systems(bevy_editor::game_runtime::GameUpdate, scene::spin)
+        app.add_systems(bevy_editor_runtime::GameUpdate, scene::spin)
             .add_systems(Startup, spawn_camera);
     }
 }

@@ -824,6 +824,7 @@ name = "bevy_editor"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "bevy_editor_runtime",
  "bevy_ui_svg",
  "percent-encoding",
  "rfd",
@@ -832,6 +833,16 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "bevy_editor_runtime"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "ron",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4906,6 +4917,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "bevy_editor",
+ "bevy_editor_runtime",
  "image",
  "tempfile",
 ]

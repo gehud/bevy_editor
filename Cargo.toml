@@ -11,7 +11,8 @@ default = ["dev"]
 dev = ["bevy/dynamic_linking"]
 
 [dependencies]
-bevy = { workspace = true }
+bevy = { workspace = true, features = ["bevy_feathers", "system_font_discovery", "debug"] }
+bevy_editor_runtime = { path = "crates/bevy_editor_runtime" }
 bevy_ui_svg = { path = "crates/bevy_ui_svg" }
 percent-encoding = "2"
 serde_json = "1"
@@ -29,7 +30,7 @@ members = ["crates/*", "examples/*_project"]
 exclude = ["bevy"]
 
 [workspace.dependencies]
-bevy = { path = "bevy", version = "0.20.1", features = ["bevy_feathers", "system_font_discovery", "debug"] }
+bevy = { path = "bevy", version = "0.20.1" }
 
 # Bevy fork (git submodule at ./bevy, branch `editor/0.20`, based on v0.20.1).
 #

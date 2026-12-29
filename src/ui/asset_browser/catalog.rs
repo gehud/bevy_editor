@@ -399,7 +399,7 @@ async fn scan_embedded(reader: &dyn ErasedAssetReader, catalog: &mut Catalog) {
         };
         let mut entries = Vec::new();
         while let Some(child) = children.next().await {
-            if child.file_name().is_none() {
+            if child.file_name().is_none() || child == Path::new(crate::assets::FOLDER) {
                 continue;
             }
             if reader.is_directory(&child).await == Ok(true) {

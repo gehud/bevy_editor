@@ -20,7 +20,7 @@ All of this has to stay responsive with 10,000 entities in a scene.
 
 ## Status at a glance
 
-Eleven milestones are complete and thirteen are pending. Milestone numbers never change, so
+Twelve milestones are complete and twelve are pending. Milestone numbers never change, so
 they can be used in issues and commits.
 
 ### Completed
@@ -33,11 +33,12 @@ they can be used in issues and commits.
 | [M4 Scene Tree](#m4-scene-tree) | 1 |
 | [M5 3D viewport](#m5-3d-viewport) | 8 |
 | [M6 Inspector](#m6-inspector) | 2 |
-| [M7 Assets](#m7-assets) | 7 |
+| [M7 Assets](#m7-assets) | 8 |
 | [M8 Linked scenes and overrides](#m8-linked-scenes-and-overrides) | 3 |
 | [M9 Project setup and Play](#m9-project-setup-and-play) | 5 |
 | [M10 Extension API](#m10-extension-api) | 2 |
 | [M11 Transform clips](#m11-transform-clips) | 1 |
+| [M13 Split the runtime from the editor](#m13-split-the-runtime-from-the-editor) | 0 |
 
 "Complete" means the listed features exist from the UI down to saved files. Missing parts are
 listed as tasks in the pending milestones.
@@ -47,7 +48,6 @@ listed as tasks in the pending milestones.
 | Milestone | Size | Needs | Suggested version |
 | --- | --- | --- | --- |
 | [M12 Stabilize the baseline](#m12-stabilize-the-baseline) (in progress) | M | | 0.2 |
-| [M13 Split the runtime from the editor](#m13-split-the-runtime-from-the-editor) | L | M12 | 0.2 |
 | [M14 Large scenes](#m14-large-scenes) | L | M12 | 0.2 |
 | [M15 Rust iteration and scene compatibility](#m15-rust-iteration-and-scene-compatibility) | L | M13 | 0.2 |
 | [M16 Everyday scene editing](#m16-everyday-scene-editing) | L | M12, D2 | 0.3 |
@@ -73,7 +73,6 @@ them on.
 ### Why this order
 
 - **M12 first.** Known defects make everything else hard to judge.
-- **M13 early.** Every feature added to the game side makes the split harder.
 - **M14 is a measured problem.** The editor drops to 13 frames per second at about 10,000
   entities.
 - **M15 protects users' work.** Today, renaming a component stops every scene that uses it from
@@ -90,9 +89,9 @@ Measured on 2026-12-29 on Linux (Wayland, RTX 3050 laptop GPU, 144 Hz display).
 | Check | Result |
 | --- | --- |
 | Code size | 22,828 lines of Rust in `src`, `crates` and `examples` |
-| `cargo test --workspace` | 78 passed, 0 failed |
+| `cargo test --workspace` | 79 passed, 0 failed |
 | `cargo clippy --workspace --all-targets` | No warnings |
-| `cargo fmt --check` on the three workspace crates | Clean |
+| `cargo fmt --check` on the workspace crates | Clean |
 | Editor on the sample project | Starts and renders |
 | Sample game | Ran for 12 seconds without errors |
 | Windows and macOS | Not tested, although the code has branches for both |
@@ -202,7 +201,7 @@ Code: [project_assets.rs](src/project_assets.rs), [gltf.rs](src/project_assets/g
 - [x] Override simple values on one instance, then apply them to the source or revert them.
 - [x] Overrides whose field no longer exists are reported.
 
-Code: [scene_instance.rs](src/scene_instance.rs), [overrides.rs](src/scene_instance/overrides.rs),
+Code: [scene_instance.rs](src/scene_instance.rs), [overrides.rs](crates/bevy_editor_runtime/src/overrides.rs),
 [instances.rs](src/ui/inspector/instances.rs)
 
 ### M9. Project setup and Play
@@ -215,7 +214,7 @@ Code: [scene_instance.rs](src/scene_instance.rs), [overrides.rs](src/scene_insta
 - [x] Integration guide and a sample project.
 
 Code: [lib.rs](src/lib.rs), [project.rs](src/project.rs), [game_session.rs](src/game_session.rs),
-[game_runtime.rs](src/game_runtime.rs). Guide:
+[game.rs](crates/bevy_editor_runtime/src/game.rs). Guide:
 [project-integration.md](docs/project-integration.md)
 
 ### M10. Extension API
@@ -232,7 +231,20 @@ Code: [extensions.rs](src/extensions.rs). Example:
 - [x] A component that stores position, rotation and scale keys for one entity.
 - [x] Capture keys from the current pose, preview them on a copy, and play them in the game.
 
-Code: [scene_animation.rs](src/scene_animation.rs), [animation.rs](src/ui/animation.rs)
+Code: [animation.rs](crates/bevy_editor_runtime/src/animation.rs), [animation.rs](src/ui/animation.rs)
+
+### M13. Split the runtime from the editor
+
+- [x] A runtime crate with everything a game needs: scene loading, linked scenes, overrides,
+  `GameUpdate`, transform clips and project settings.
+- [x] The editor is an optional dependency of game projects. Without it, a game contains no editor
+  code.
+- [x] The editor's icons and shaders are part of its binary, so it runs from any folder.
+- [x] The project's asset folder is the default source in the editor, as in the game.
+- [x] Guide for a game outside this repository, tried with a small project.
+
+Code: [bevy_editor_runtime](crates/bevy_editor_runtime/src/lib.rs), [assets.rs](src/assets.rs),
+[main.rs](examples/sample_project/src/main.rs)
 
 ## Phase 1: Foundation
 
@@ -274,29 +286,13 @@ Project hygiene:
   design, and their names match the Lucide set.
 - [x] README with a screenshot, setup steps and supported platforms.
 - [ ] CI for formatting, clippy, tests and builds on Linux, Windows and macOS. The
-  [workflow](.github/workflows/ci.yml) is written but has not run yet.
+  [workflow](.github/workflows/ci.yml) runs, but has not passed on every platform yet.
 - [x] `Cargo.lock` is committed, so that builds are repeatable.
 - [x] Tests for the Scene Tree, Inspector, Play and project settings.
 - [x] A [screenshot test](examples/sample_project/tests/editor_screenshot.rs) of the whole window.
   It needs a display, so CI does not run it.
 
 **Done when** this list is empty and CI passes on all three platforms.
-
-### M13. Split the runtime from the editor
-
-**Goal:** a shipped game contains no editor code, and the editor runs from any folder.
-
-- [ ] Move what games need into a runtime crate: scene loading, linked scenes, overrides,
-  `GameUpdate`, transform clips and project settings.
-- [ ] Make the editor an optional dependency of game projects.
-- [ ] Embed the editor's icons and shaders in its binary. Their folder is fixed at compile time
-  today.
-- [ ] Use the project's asset folder as the default source in the editor, as the game already does.
-  Today `load("textures/a.png")` works in the game, but the editor looks in its own folder.
-- [ ] Document and test a game project that lives outside this repository.
-
-**Done when** `cargo tree` shows no editor crate in a release build of the sample game, and a copied
-editor binary starts from another folder.
 
 ### M14. Large scenes
 
@@ -551,7 +547,7 @@ Bevy projects out:
 - [ ] Propose the two remaining changes to Bevy: the entity mapping of scene instances, and stable
   keys for glTF entities.
 - [ ] Report that `UiTargetCamera` does not update its entity reference when a scene loads. The
-  workaround is in [scene_file.rs](src/scene_file.rs).
+  workaround is in [scene.rs](crates/bevy_editor_runtime/src/scene.rs).
 
 Prepare for BSN:
 

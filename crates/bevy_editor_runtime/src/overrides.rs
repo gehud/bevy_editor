@@ -10,44 +10,44 @@ use bevy::{
 use serde::{Deserialize, Serialize, de::DeserializeSeed};
 
 use crate::{
+    field::{clone_value, field_value, read_field, write_field},
     project::PROJECT_ASSET_SOURCE,
-    scene_edit::{SceneField, clone_value, field_value},
 };
 
 #[derive(Component, Reflect, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[reflect(Component, Serialize, Deserialize)]
 #[reflect(opaque)]
-pub(crate) struct InstanceOverrides(pub(crate) Vec<FieldOverride>);
+pub struct InstanceOverrides(pub Vec<FieldOverride>);
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct FieldOverride {
-    pub(crate) target: OverrideTarget,
+pub struct FieldOverride {
+    pub target: OverrideTarget,
     #[serde(default)]
-    pub(crate) source_name: Option<String>,
+    pub source_name: Option<String>,
     value: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) struct OverrideTarget {
-    pub(crate) source: u64,
-    pub(crate) component: String,
-    pub(crate) field: String,
+pub struct OverrideTarget {
+    pub source: u64,
+    pub component: String,
+    pub field: String,
     value_type: String,
 }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct InstanceMember {
-    pub(crate) root: Entity,
-    pub(crate) source: Option<u64>,
+pub struct InstanceMember {
+    pub root: Entity,
+    pub source: Option<u64>,
 }
 
 #[derive(Component, Default, PartialEq, Eq)]
-pub(crate) struct OverrideProblems(pub(crate) Vec<OverrideTarget>);
+pub struct OverrideProblems(pub Vec<OverrideTarget>);
 
 #[derive(Resource, Default)]
 struct AppliedOverrides(HashMap<(Entity, OverrideTarget), (Entity, String, bool)>);
 
-pub(crate) fn supports_override(value: &dyn PartialReflect, path: &str) -> bool {
+pub fn supports_override(value: &dyn PartialReflect, path: &str) -> bool {
     !path.contains('[')
         && value.get_represented_type_info().is_some_and(|info| {
             let allowed = [
@@ -72,38 +72,36 @@ pub(crate) fn supports_override(value: &dyn PartialReflect, path: &str) -> bool 
         })
 }
 
-pub(crate) fn is_project_link(root: &DynamicWorldRoot) -> bool {
+pub fn is_project_link(root: &DynamicWorldRoot) -> bool {
     root.0
         .path()
         .is_some_and(|path| path.source().as_str() == Some(PROJECT_ASSET_SOURCE))
 }
 
-pub(crate) fn make_override(
+pub fn make_override(
     world: &World,
     member: InstanceMember,
-    field: &SceneField,
+    entity: Entity,
+    component: TypeId,
+    path: &str,
     value: &dyn Reflect,
 ) -> Option<FieldOverride> {
-    if !field.map_keys.is_empty() || !supports_override(value.as_partial_reflect(), &field.path) {
+    if !supports_override(value.as_partial_reflect(), path) {
         return None;
     }
     let registry = world.resource::<AppTypeRegistry>().read();
-    let component = registry
-        .get(field.component)?
-        .type_info()
-        .type_path()
-        .to_owned();
+    let component = registry.get(component)?.type_info().type_path().to_owned();
     let value_type = value.get_represented_type_info()?.type_path().to_owned();
     let value = ron::to_string(&TypedReflectSerializer::new(value, &registry)).ok()?;
     Some(FieldOverride {
         target: OverrideTarget {
             source: member.source?,
             component,
-            field: field.path.clone(),
+            field: path.to_owned(),
             value_type,
         },
         source_name: world
-            .get::<Name>(field.entity)
+            .get::<Name>(entity)
             .map(|name| name.as_str().to_owned()),
         value,
     })
@@ -139,20 +137,17 @@ fn source_value(world: &World, root: Entity, target: &OverrideTarget) -> Option<
 }
 
 impl FieldOverride {
-    pub(crate) fn field(&self, world: &World, entity: Entity) -> Option<SceneField> {
+    /// The type of the component this override changes.
+    pub fn component(&self, world: &World) -> Option<TypeId> {
         let registry = world.resource::<AppTypeRegistry>().read();
-        let component = registry
-            .get_with_type_path(&self.target.component)?
-            .type_id();
-        Some(SceneField {
-            entity,
-            component,
-            path: self.target.field.clone(),
-            map_keys: Vec::new(),
-        })
+        Some(
+            registry
+                .get_with_type_path(&self.target.component)?
+                .type_id(),
+        )
     }
 
-    pub(crate) fn value(&self, world: &World) -> Option<Box<dyn Reflect>> {
+    pub fn value(&self, world: &World) -> Option<Box<dyn Reflect>> {
         let registry = world.resource::<AppTypeRegistry>().read();
         let registration = registry.get_with_type_path(&self.target.value_type)?;
         let mut de = ron::de::Deserializer::from_str(&self.value).ok()?;
@@ -167,23 +162,20 @@ impl FieldOverride {
     }
 
     fn apply(&self, world: &mut World, entity: Entity) -> bool {
-        let (Some(field), Some(value)) = (self.field(world, entity), self.value(world)) else {
+        let (Some(component), Some(value)) = (self.component(world), self.value(world)) else {
             return false;
         };
-        let Some(current) = field.read_unchecked(world) else {
+        let path = &self.target.field;
+        let Some(current) = read_field(world, entity, component, &[], path) else {
             return false;
         };
         current.as_any().type_id() == value.as_any().type_id()
             && (current.reflect_partial_eq(value.as_partial_reflect()) == Some(true)
-                || field.write(world, value.as_ref()))
+                || write_field(world, entity, component, &[], path, value.as_ref()))
     }
 }
 
-pub(crate) fn replace_overrides(
-    world: &mut World,
-    root: Entity,
-    value: &InstanceOverrides,
-) -> bool {
+pub fn replace_overrides(world: &mut World, root: Entity, value: &InstanceOverrides) -> bool {
     if world.get::<DynamicWorldRoot>(root).is_none() {
         return false;
     }
@@ -197,9 +189,16 @@ pub(crate) fn replace_overrides(
         }
         if let Some(entity) = live_target(world, root, entry.target.source)
             && let Some(base) = source_value(world, root, &entry.target)
-            && let Some(field) = entry.field(world, entity)
+            && let Some(component) = entry.component(world)
         {
-            field.write(world, base.as_ref());
+            write_field(
+                world,
+                entity,
+                component,
+                &[],
+                &entry.target.field,
+                base.as_ref(),
+            );
         }
     }
     if value.0.is_empty() {
@@ -212,7 +211,7 @@ pub(crate) fn replace_overrides(
     true
 }
 
-pub(crate) fn sync_overrides(world: &mut World) {
+pub fn sync_overrides(world: &mut World) {
     use bevy::ecs::{entity_disabling::Disabled, query::Allow};
     let roots: Vec<_> = world
         .query_filtered::<(Entity, &InstanceOverrides), Allow<Disabled>>()

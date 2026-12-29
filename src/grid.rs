@@ -17,7 +17,7 @@ use bevy::{
 
 use crate::editing::EditorOnly;
 
-const SHADER: &str = "shaders/infinite_grid.wesl";
+const SHADER: &str = "embedded://bevy_editor/shaders/infinite_grid.wesl";
 
 pub struct InfiniteGridPlugin;
 

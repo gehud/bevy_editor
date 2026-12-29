@@ -5,7 +5,7 @@ use bevy::{camera::visibility::RenderLayers, prelude::*, ui::UiSystems, ui_widge
 use crate::{
     editing::{EditorOnly, SceneFilter, Selection},
     extensions::{EditorAppExt, edit_scene_field},
-    scene_animation::{TransformClip, TransformKeyframe, start_clip},
+    game_runtime::{TransformClip, TransformKeyframe, animation::start_clip},
     scene_instance::InstanceMember,
 };
 
