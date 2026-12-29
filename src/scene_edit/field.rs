@@ -111,7 +111,14 @@ impl SceneField {
         }
     }
 
-    pub fn assign_asset(self, world: &mut World, source: Entity, path: AssetPath<'static>) {
+    /// Assigns an asset to this field and to the same field of `peers`.
+    pub fn assign_asset(
+        self,
+        world: &mut World,
+        source: Entity,
+        peers: &[Entity],
+        path: AssetPath<'static>,
+    ) {
         let Some(current) = self.read(world) else {
             return;
         };
@@ -124,11 +131,31 @@ impl SceneField {
             .resource::<AssetServer>()
             .load_builder()
             .load_erased(handle.asset_type_id(), path);
-        let replacement = handle.typed(asset);
+        if peers.is_empty() {
+            let replacement = handle.typed(asset);
+            drop(registry);
+            self.edit(world, source, true, |target| {
+                if let Some(target) = target.try_as_reflect_mut() {
+                    let _ = target.set(replacement);
+                }
+            });
+            return;
+        }
+        let handle = handle.clone();
         drop(registry);
-        self.edit(world, source, true, |target| {
+        let mut fields: Vec<_> = peers
+            .iter()
+            .map(|&entity| Self {
+                entity,
+                component: self.component,
+                path: self.path.clone(),
+                map_keys: self.map_keys.clone(),
+            })
+            .collect();
+        fields.push(self);
+        Self::edit_batch(fields, world, |target| {
             if let Some(target) = target.try_as_reflect_mut() {
-                let _ = target.set(replacement);
+                let _ = target.set(handle.typed(asset.clone()));
             }
         });
     }
@@ -796,6 +823,7 @@ mod tests {
         field.assign_asset(
             world,
             Entity::PLACEHOLDER,
+            &[],
             AssetPath::parse("example.png").into_owned(),
         );
         assert_eq!(
@@ -824,6 +852,48 @@ mod tests {
                 .to_string(),
             "example.png"
         );
+    }
+
+    #[test]
+    fn asset_assignment_covers_the_selection_in_one_undo_step() {
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct AssetField(Handle<Image>);
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .register_type::<AssetField>()
+            .init_resource::<SceneDocuments>();
+        let world = app.world_mut();
+        let all = [0; 2].map(|_| {
+            world
+                .spawn((Transform::default(), AssetField(Handle::default())))
+                .id()
+        });
+        SceneField {
+            entity: all[1],
+            component: TypeId::of::<AssetField>(),
+            path: ".0".into(),
+            map_keys: Vec::new(),
+        }
+        .assign_asset(
+            world,
+            Entity::PLACEHOLDER,
+            &all[..1],
+            AssetPath::parse("example.png").into_owned(),
+        );
+        for entity in all {
+            let handle = &world.get::<AssetField>(entity).unwrap().0;
+            assert_eq!(handle.path().unwrap().to_string(), "example.png");
+        }
+        step_history(world, false);
+        for entity in all {
+            assert_eq!(
+                world.get::<AssetField>(entity).unwrap().0,
+                Handle::default()
+            );
+        }
     }
 
     #[test]

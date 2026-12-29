@@ -636,9 +636,7 @@ pub(super) fn scene_tree_shortcuts(
     focus: Res<InputFocus>,
     text_inputs: Query<(), With<TextInput>>,
     mut commands: Commands,
-    mut state: ResMut<SceneTreeState>,
-    (selection, workspace): (Res<Selection>, Res<crate::workspace::Workspace>),
-    scene: Query<(), SceneFilter>,
+    workspace: Res<crate::workspace::Workspace>,
 ) {
     // Keys typed into a text field are not shortcuts.
     if focus
@@ -677,16 +675,26 @@ pub(super) fn scene_tree_shortcuts(
         }
     }
     if pressed(&shortcuts.delete) {
-        let edit = SceneEdit::Delete(selection.entities().to_vec());
-        commands.queue(move |world: &mut World| {
-            edit.commit(world);
-        });
+        commands.queue(delete_selection);
     }
-    if pressed(&shortcuts.rename)
-        && let Some(primary) = selection.primary()
-        && scene.contains(primary)
+    if pressed(&shortcuts.rename) {
+        commands.queue(rename_selection);
+    }
+}
+
+pub(super) fn delete_selection(world: &mut World) {
+    let selected = world.resource::<Selection>().entities().to_vec();
+    SceneEdit::Delete(selected).commit(world);
+}
+
+/// Starts renaming the primary selection in its tree row.
+pub(super) fn rename_selection(world: &mut World) {
+    if let Some(primary) = world.resource::<Selection>().primary()
+        && world
+            .get_entity(primary)
+            .is_ok_and(crate::editing::belongs_to_scene)
     {
-        state.renaming = Some(primary);
+        world.resource_mut::<SceneTreeState>().renaming = Some(primary);
     }
 }
 

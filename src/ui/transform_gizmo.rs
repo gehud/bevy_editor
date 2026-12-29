@@ -515,7 +515,8 @@ type Targets<'w, 's> = Query<
         &'static GlobalTransform,
         Option<&'static ChildOf>,
     ),
-    SceneFilter,
+    // Generated parts of a linked scene can only be moved through their instance.
+    (SceneFilter, Without<crate::scene_instance::InstanceMember>),
 >;
 
 fn gizmo_frame(

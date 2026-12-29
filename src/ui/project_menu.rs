@@ -323,8 +323,13 @@ pub(super) fn refresh_console(log: Res<ConsoleLog>, mut text: Query<&mut Text, W
 }
 
 pub(crate) fn show_console(world: &mut World) {
+    show_panel(world, "console");
+}
+
+/// Brings a docked panel to the front, or docks it again if it was closed.
+pub(super) fn show_panel(world: &mut World, id: &str) {
     let panels = world.resource::<Panels>();
-    let Some(panel) = panels.ids().find(|id| panels.get(*id).id == "console") else {
+    let Some(panel) = panels.ids().find(|panel| panels.get(*panel).id == id) else {
         return;
     };
     let mut dock = world.resource_mut::<DockLayout>();

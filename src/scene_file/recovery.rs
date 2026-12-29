@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -246,31 +246,12 @@ fn project_path(world: &World) -> Option<PathBuf> {
 }
 
 fn directory(world: &World) -> PathBuf {
-    let base = if cfg!(target_os = "windows") {
-        env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    } else if cfg!(target_os = "macos") {
-        env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
-    } else {
-        env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
-    };
+    // The snapshot also stores the full project path.
     let scope = project_path(world).map_or_else(
         || "standalone".to_owned(),
-        |path| {
-            // Use a stable FNV-1a folder key. The snapshot also stores the full project path.
-            let mut hash = 0xcbf29ce484222325u64;
-            for byte in path.as_os_str().as_encoded_bytes() {
-                hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
-            }
-            format!("{hash:016x}")
-        },
+        |path| crate::workspace::project_key(&path),
     );
-    base.unwrap_or_else(env::temp_dir)
-        .join("bevy-editor")
-        .join("recovery")
-        .join(scope)
+    crate::workspace::state_dir().join("recovery").join(scope)
 }
 
 enum Job {

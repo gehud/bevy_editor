@@ -127,18 +127,18 @@ pub(crate) fn state_dir() -> PathBuf {
     base.unwrap_or_else(env::temp_dir).join("bevy-editor")
 }
 
+/// A stable folder key (FNV-1a) for a project's local state.
+pub(crate) fn project_key(root: &Path) -> String {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in root.as_os_str().as_encoded_bytes() {
+        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
 impl Workspace {
     pub fn load(root: Option<&ProjectRoot>) -> Self {
-        let scope = root.map_or_else(
-            || "standalone".into(),
-            |root| {
-                let mut hash = 0xcbf29ce484222325u64;
-                for byte in root.0.as_os_str().as_encoded_bytes() {
-                    hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
-                }
-                format!("{hash:016x}")
-            },
-        );
+        let scope = root.map_or_else(|| "standalone".into(), |root| project_key(&root.0));
         let path = state_dir().join("workspaces").join(format!("{scope}.ron"));
         Self::load_file(path)
     }

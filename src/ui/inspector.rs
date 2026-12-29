@@ -12,7 +12,7 @@
 //! - Click a card header to collapse it (remembered per component type).
 //! - The filter field hides cards whose name doesn't contain its text.
 
-use std::any::TypeId;
+use std::{any::TypeId, sync::Arc};
 
 use bevy::{
     asset::{AssetPath, ReflectHandle},
@@ -398,9 +398,9 @@ fn note(message: &'static str) -> impl Scene {
 #[derive(Component, Default, Clone)]
 struct AddComponentButton;
 
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone)]
 struct ComponentMenuItem {
-    entity: Entity,
+    entities: Arc<[Entity]>,
     type_id: TypeId,
     action: ComponentAction,
 }
@@ -426,9 +426,9 @@ fn apply_component_action(
     menu: Query<&ComponentMenuItem>,
     mut commands: Commands,
 ) {
-    if let Ok(&item) = menu.get(event.entity) {
+    if let Ok(item) = menu.get(event.entity).cloned() {
         commands.queue(move |world: &mut World| {
-            item.action.commit(world, item.entity, item.type_id);
+            item.action.commit(world, &item.entities, item.type_id);
         });
     }
 }
@@ -452,11 +452,14 @@ fn open_add_component(
         return;
     };
     let mut items = Vec::new();
-    let selected = selection
-        .primary()
-        .and_then(|id| entities.get(id).ok())
-        .filter(|entity| !entity.contains::<InstanceMember>());
-    if let Some(entity) = selected {
+    let selected: Vec<_> = selection
+        .entities()
+        .iter()
+        .filter_map(|&id| entities.get(id).ok())
+        .filter(|entity| !entity.contains::<InstanceMember>())
+        .collect();
+    if !selected.is_empty() {
+        let targets: Arc<[Entity]> = selected.iter().map(EntityRef::id).collect();
         let registry = registry.read();
         let mut choices: Vec<_> = registry
             .iter()
@@ -467,7 +470,9 @@ fn open_add_component(
                         .type_path()
                         .starts_with("bevy_editor::ui::")
                     && registration.type_id() != TypeId::of::<InstanceOverrides>()
-                    && ComponentAction::Add.available(entity, components, registration)
+                    && selected.iter().any(|&entity| {
+                        ComponentAction::Add.available(entity, components, registration)
+                    })
             })
             .map(|registration| {
                 let path = registration.type_info().type_path_table();
@@ -481,7 +486,7 @@ fn open_add_component(
                     .get(index + 1)
                     .is_some_and(|choice| choice.0 == short);
             let action = ComponentMenuItem {
-                entity: entity.id(),
+                entities: targets.clone(),
                 type_id,
                 action: ComponentAction::Add,
             };
@@ -491,7 +496,7 @@ fn open_add_component(
             ));
         }
     }
-    let empty = if selected.is_some() {
+    let empty = if !selected.is_empty() {
         "No components to add"
     } else {
         "Select an entity"
@@ -505,6 +510,7 @@ fn open_card_actions(
     buttons: Query<(&CardActions, &ComputedNode, &UiGlobalTransform)>,
     root: PopupRoot,
     menus: Query<Entity, With<PopupMenu>>,
+    selection: Res<Selection>,
     entities: Query<EntityRef, SceneFilter>,
     components: &Components,
     registry: Res<AppTypeRegistry>,
@@ -515,17 +521,24 @@ fn open_card_actions(
     };
     let registry = registry.read();
     let mut items = Vec::new();
-    if let Ok(target) = entities.get(entity)
-        && let Some(registration) = registry.get(type_id)
-    {
+    let targets: Arc<[Entity]> = if selection.contains(entity) {
+        selection.entities().into()
+    } else {
+        [entity].into()
+    };
+    if let Some(registration) = registry.get(type_id) {
         for (action, title) in [
             (ComponentAction::Reset, "Reset"),
             (ComponentAction::Remove, "Remove"),
         ] {
-            if action.available(target, components, registration) {
+            if targets.iter().any(|&target| {
+                entities
+                    .get(target)
+                    .is_ok_and(|target| action.available(target, components, registration))
+            }) {
                 items.push(component_menu_item(
                     ComponentMenuItem {
-                        entity,
+                        entities: targets.clone(),
                         type_id,
                         action,
                     },
@@ -1042,7 +1055,11 @@ fn field(
         binding.map_keys.clone_from(&cx.map_keys);
         if matches!(
             kind,
-            FieldKind::Text | FieldKind::Bool | FieldKind::Number(_) | FieldKind::EulerAxis(_)
+            FieldKind::Text
+                | FieldKind::Bool
+                | FieldKind::Number(_)
+                | FieldKind::EulerAxis(_)
+                | FieldKind::Asset
         ) {
             binding.peers.extend(
                 cx.selection
@@ -1599,30 +1616,34 @@ struct EnumChoice {
 }
 
 fn choice_field(caption: Option<String>, binding: FieldBinding, current: String) -> Box<dyn Scene> {
+    let mixed = vec![binding.clone()];
     captioned(
         caption,
-        Box::new(bsn! {
-            Button
-            Node {
-                width: percent(100),
-                height: px(22),
-                padding: UiRect::horizontal(px(5)),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::SpaceBetween,
-                border_radius: BorderRadius::all(px(3)),
-            }
-            BackgroundColor(colors::ITEM_BG)
-            binding
-            on(open_enum_choices)
-            on(open_asset_choices)
-            Children [
-                @text(current, 11.0, Weight::Regular, ink::DCDC)
-                Pickable::IGNORE
-                --
-                @icon_sq(icons::CHEVRON_DOWN, 12.0, ink::C4C4)
-                Pickable::IGNORE
-            ]
-        }),
+        with_mixed_values(
+            Box::new(bsn! {
+                Button
+                Node {
+                    width: percent(100),
+                    height: px(22),
+                    padding: UiRect::horizontal(px(5)),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::SpaceBetween,
+                    border_radius: BorderRadius::all(px(3)),
+                }
+                BackgroundColor(colors::ITEM_BG)
+                binding
+                on(open_enum_choices)
+                on(open_asset_choices)
+                Children [
+                    @text(current, 11.0, Weight::Regular, ink::DCDC)
+                    Pickable::IGNORE
+                    --
+                    @icon_sq(icons::CHEVRON_DOWN, 12.0, ink::C4C4)
+                    Pickable::IGNORE
+                ]
+            }),
+            mixed,
+        ),
     )
 }
 
@@ -1850,7 +1871,8 @@ fn select_asset_choice(event: On<Activate>, choices: Query<&AssetChoice>, mut co
     };
     let source = event.entity;
     let path = choice.path.clone();
-    commands.queue(move |world: &mut World| field.assign_asset(world, source, path));
+    let peers = choice.binding.peers.clone();
+    commands.queue(move |world: &mut World| field.assign_asset(world, source, &peers, path));
 }
 
 #[derive(Component, Clone, Default)]

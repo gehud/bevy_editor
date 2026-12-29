@@ -27,16 +27,16 @@ they can be used in issues and commits.
 
 | Milestone | Automated tests |
 | --- | ---: |
-| [M1 Editor shell and docking](#m1-editor-shell-and-docking) | 11 |
+| [M1 Editor shell and docking](#m1-editor-shell-and-docking) | 12 |
 | [M2 Scene documents](#m2-scene-documents) | 13 |
-| [M3 Editing and undo](#m3-editing-and-undo) | 20 |
+| [M3 Editing and undo](#m3-editing-and-undo) | 22 |
 | [M4 Scene Tree](#m4-scene-tree) | 0 |
-| [M5 3D viewport](#m5-3d-viewport) | 7 |
+| [M5 3D viewport](#m5-3d-viewport) | 8 |
 | [M6 Inspector](#m6-inspector) | 0 |
-| [M7 Assets](#m7-assets) | 5 |
+| [M7 Assets](#m7-assets) | 7 |
 | [M8 Linked scenes and overrides](#m8-linked-scenes-and-overrides) | 3 |
-| [M9 Project setup and Play](#m9-project-setup-and-play) | 0 |
-| [M10 Extension API](#m10-extension-api) | 1 |
+| [M9 Project setup and Play](#m9-project-setup-and-play) | 1 |
+| [M10 Extension API](#m10-extension-api) | 2 |
 | [M11 Transform clips](#m11-transform-clips) | 1 |
 
 "Complete" means the listed features exist from the UI down to saved files. Missing parts are
@@ -46,7 +46,7 @@ listed as tasks in the pending milestones.
 
 | Milestone | Size | Needs | Suggested version |
 | --- | --- | --- | --- |
-| [M12 Stabilize the baseline](#m12-stabilize-the-baseline) | M | | 0.2 |
+| [M12 Stabilize the baseline](#m12-stabilize-the-baseline) (in progress) | M | | 0.2 |
 | [M13 Split the runtime from the editor](#m13-split-the-runtime-from-the-editor) | L | M12 | 0.2 |
 | [M14 Large scenes](#m14-large-scenes) | L | M12 | 0.2 |
 | [M15 Rust iteration and scene compatibility](#m15-rust-iteration-and-scene-compatibility) | L | M13 | 0.2 |
@@ -72,8 +72,8 @@ them on.
 
 ### Why this order
 
-- **M12 first.** Placeholder controls and known defects make everything else hard to judge, and
-  there is no license or CI yet.
+- **M12 first.** Known defects make everything else hard to judge, and there is no license or CI
+  yet.
 - **M13 early.** Every feature added to the game side makes the split harder.
 - **M14 is a measured problem.** The editor drops to 13 frames per second at about 10,000
   entities.
@@ -91,7 +91,7 @@ Measured on 2026-12-29 on Linux (Wayland, RTX 3050 laptop GPU, 144 Hz display).
 | Check | Result |
 | --- | --- |
 | Code size | 22,828 lines of Rust in `src`, `crates` and `examples` |
-| `cargo test --workspace` | 61 passed, 0 failed |
+| `cargo test --workspace` | 69 passed, 0 failed |
 | `cargo clippy --workspace --all-targets` | No warnings |
 | `cargo fmt --check` on the three workspace crates | Clean |
 | Editor on the sample project | Starts and renders |
@@ -120,7 +120,7 @@ difference. To repeat the large case, run `LARGE_SCENE_ROOTS=320 cargo run --exa
 
 - [x] Frameless window with its own title bar, window buttons, edge resizing and double-click to
   maximize.
-- [x] File and Project menus, and a scrollable tab for each open scene with an unsaved marker.
+- [x] File, Edit, Debug, Project and Help menus, and a scrollable tab for each open scene with an unsaved marker.
 - [x] Docking: split, stack, resize, move, add and close panels.
 - [x] Dock layout, cameras, open scenes and shortcuts saved separately for each project checkout.
 
@@ -241,29 +241,26 @@ Code: [scene_animation.rs](src/scene_animation.rs), [animation.rs](src/ui/animat
 **Goal:** every visible control works, known defects are fixed, and every change is checked
 automatically.
 
-Placeholders that look finished:
+Placeholders that looked finished:
 
-- [ ] Status bar: show the real Git branch and real error and warning counts. All three are sample
-  text.
-- [ ] Edit, Debug and Help menus: add commands or remove them. They are plain labels.
-- [ ] The **Scene View** dropdown and the **…** next to the filters: make them work or remove them.
+- [x] Status bar: shows the real Git branch, and counts errors and warnings in the Console.
+- [x] Edit, Debug and Help menus have commands.
+- [x] The **Scene View** dropdown and the **…** next to the filters are removed. They had no
+  function.
 
-Defects seen while running:
+Defects:
 
-- [ ] Grid and axis lines vanish in patches on a floor at height 0, including in the sample scene.
-- [ ] The editor and the game both log a warning about a duplicate scene loader at startup.
-
-Defects found by reading the code, still to be reproduced:
-
-- [ ] Ctrl+S does nothing. Saving needs Ctrl+Alt+S or the menu.
-- [ ] Clicking part of a model or linked scene selects a generated child that the gizmo cannot
-  move. The first click should select the whole instance.
-- [ ] With several entities selected, asset fields and Add, Remove and Reset Component change only
+- [x] Grid and axis lines vanished in patches on a floor at height 0.
+- [x] The editor and the game both logged a warning about a duplicate scene loader at startup.
+- [x] Ctrl+S did nothing. It now saves, and Ctrl+Shift+S is Save As.
+- [x] Clicking part of a model or linked scene selected a generated child that the gizmo could not
+  move. The first click now selects the whole instance, and a second one selects the part.
+- [x] With several entities selected, asset fields and Add, Remove and Reset Component changed only
   the last one selected.
-- [ ] Importing a `.gltf` file leaves out the buffer and texture files it refers to.
-- [ ] One unreadable scene blocks moving and deleting every asset in the project.
-- [ ] Crash recovery ignores `BEVY_EDITOR_STATE_DIR`, although the guide says that variable moves
-  the editor's state.
+- [x] Importing a `.gltf` file left out the buffer and texture files it refers to.
+- [x] One unreadable scene blocked moving and deleting every asset in the project. It now blocks
+  only assets that it may refer to.
+- [x] Crash recovery ignored `BEVY_EDITOR_STATE_DIR`.
 
 Protecting work:
 

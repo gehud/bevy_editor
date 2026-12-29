@@ -44,6 +44,9 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     );
     var out: VertexOutput;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
+    // A small reverse-Z offset keeps the lines visible on a floor at the same height.
+    // It has to stay linear, because some corners of the quad are behind the camera.
+    out.clip_position.z = out.clip_position.z * 1.002 + 0.0000001 * out.clip_position.w;
     out.world_position = world;
     return out;
 }

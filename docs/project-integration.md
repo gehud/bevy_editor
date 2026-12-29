@@ -96,7 +96,8 @@ Set `BEVY_EDITOR_STATE_DIR` to use a different directory.
 
 The **Project Settings** screen edits the local shortcuts. Use Bevy physical key names such as
 `KeyF` or `F2`. Undo, copy, paste and duplicate use Ctrl (Command on macOS). Redo also uses
-Shift. **Project → Reset Dock Layout** restores the default panel arrangement.
+Shift. Ctrl+S saves the scene and Ctrl+Shift+S saves it under a new name. **Project → Reset Dock
+Layout** restores the default panel arrangement.
 
 ## Editor extensions
 

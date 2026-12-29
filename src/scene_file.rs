@@ -647,8 +647,13 @@ pub(crate) fn load_game_scene(
 }
 
 pub(crate) fn register_scene_loader(app: &mut App) {
-    app.register_type::<InstanceOverrides>()
-        .init_asset_loader::<loader::EditorSceneLoader>();
+    app.register_type::<InstanceOverrides>();
+    // This loader replaces Bevy's on purpose: the last one registered for a type and extension
+    // wins. Silence the duplicate-loader warning for this registration only.
+    bevy::log::tracing::subscriber::with_default(
+        bevy::log::tracing::subscriber::NoSubscriber::default(),
+        || app.init_asset_loader::<loader::EditorSceneLoader>(),
+    );
     register_ui_camera_mapping(app);
 }
 
@@ -1914,6 +1919,7 @@ mod tests {
         .assign_asset(
             world,
             Entity::PLACEHOLDER,
+            &[],
             bevy::asset::AssetPath::parse("texture.png").into_owned(),
         );
         world.resource_mut::<Selection>().select(original);

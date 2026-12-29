@@ -20,10 +20,12 @@ use bevy::{
 
 use bevy_ui_svg::SvgIcon;
 
+use crate::scene_edit::{SceneClipboard, step_history};
 use crate::scene_file::{FileAction, SceneDocuments, close_tab, select_tab};
 use crate::ui::icons;
 
 use super::{
+    project_menu::show_panel,
     style::{HoverBackground, Weight, colors, icon, icon_sq, ink, label, text},
     window_frame::WindowMaximized,
 };
@@ -63,14 +65,12 @@ pub fn title_bar() -> impl Scene {
                 @document_tabs()
             ]
             --
-            // Right: view selector, play controls, caption buttons.
+            // Right: play controls, caption buttons.
             Node { column_gap: px(10), align_items: AlignItems::Center, flex_shrink: 0.0 }
             DragsWindow
             Children [
                 Node { column_gap: px(5), align_items: AlignItems::Center }
                 Children [
-                    @view_select()
-                    --
                     @play_controls()
                 ]
                 --
@@ -105,20 +105,61 @@ fn logo() -> impl Scene {
 }
 
 fn menus() -> impl Scene {
-    let items = ["Edit", "Debug"]
-        .into_iter()
-        .map(|title| bsn! { @menu_title(title) })
-        .collect::<Vec<_>>();
     bsn! {
         Node { column_gap: px(16), align_items: AlignItems::Center, flex_shrink: 0.0 }
         Children [
             @file_menu()
             --
-            {items}
+            @command_menu("Edit", vec![
+                ("Undo", |world| step_history(world, false)),
+                ("Redo", |world| step_history(world, true)),
+                ("Copy", SceneClipboard::copy),
+                ("Paste", SceneClipboard::paste),
+                ("Duplicate", SceneClipboard::duplicate),
+                ("Rename", super::hierarchy::rename_selection),
+                ("Delete", super::hierarchy::delete_selection),
+            ])
+            --
+            @command_menu("Debug", vec![
+                ("Play", crate::game_session::play),
+                ("Stop", crate::game_session::stop),
+                ("Show Console", |world| show_panel(world, "console")),
+                ("Show Resources", |world| show_panel(world, "resources")),
+                ("Show Systems", |world| show_panel(world, "systems")),
+            ])
             --
             @super::project_menu::project_menu()
             --
-            @menu_title("Help")
+            @command_menu("Help", vec![
+                ("Keyboard Shortcuts…", super::help::show_shortcuts),
+                ("About…", super::help::show_about),
+            ])
+        ]
+    }
+}
+
+type MenuCommand = (&'static str, fn(&mut World));
+
+/// A title bar menu whose items each run one command.
+fn command_menu(title: &'static str, commands: Vec<MenuCommand>) -> impl Scene {
+    let items = commands
+        .into_iter()
+        .map(|(title, run)| {
+            let action = CommandButton(run);
+            bsn! {
+                @FeathersMenuItem { @caption: bsn! { @caption(title) Pickable::IGNORE } }
+                action
+                on(run_command)
+            }
+        })
+        .collect::<Vec<_>>();
+    bsn! {
+        @FeathersMenu
+        Children [
+            @FeathersMenuButton { @caption: bsn! { @menu_title(title) Pickable::IGNORE }, @arrow: false }
+            --
+            @FeathersMenuPopup
+            Children [ {items} ]
         ]
     }
 }
@@ -337,28 +378,6 @@ fn tab_marker(color: Color) -> impl Scene {
     }
 }
 
-fn view_select() -> impl Scene {
-    bsn! {
-        Button
-        Node {
-            width: px(130),
-            height: px(22),
-            padding: UiRect { left: px(9), right: px(7), top: px(4), bottom: px(4) },
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::SpaceBetween,
-            border: UiRect::all(px(1)),
-            border_radius: BorderRadius::all(px(5)),
-        }
-        BackgroundColor(colors::ITEM_BG)
-        BorderColor { top: colors::ITEM_BORDER, bottom: colors::ITEM_BORDER, left: colors::ITEM_BORDER, right: colors::ITEM_BORDER }
-        Children [
-            @label("Scene View", ink::DADA)
-            --
-            @icon_sq(icons::CHEVRON_DOWN, 12.0, ink::E6)
-        ]
-    }
-}
-
 fn play_controls() -> impl Scene {
     bsn! {
         Node {
@@ -383,7 +402,7 @@ fn play_controls() -> impl Scene {
 }
 
 #[derive(Component, Clone)]
-struct GameAction(fn(&mut World));
+struct CommandButton(fn(&mut World));
 
 #[derive(Component, Clone, Default)]
 pub(super) struct GameStatusText;
@@ -400,7 +419,7 @@ pub(super) fn update_game_controls(
 }
 
 fn game_button(title: &'static str, action: fn(&mut World)) -> impl Scene {
-    let action = GameAction(action);
+    let action = CommandButton(action);
     let artwork = (title == "Play")
         .then(|| bsn! { @icon(icons::PLAY, 11.0, 11.0, ink::E6) Pickable::IGNORE })
         .into_iter()
@@ -411,13 +430,13 @@ fn game_button(title: &'static str, action: fn(&mut World)) -> impl Scene {
         Node { height: percent(100), padding: UiRect::horizontal(px(3)), column_gap: px(4), align_items: AlignItems::Center }
         HoverBackground { normal: Color::NONE, hover: colors::TOGGLE_ACTIVE_BG }
         action
-        on(game_action)
+        on(run_command)
         Children [ {artwork} -- @label(title, ink::E6) Pickable::IGNORE ]
     }
 }
 
-fn game_action(event: On<Activate>, actions: Query<&GameAction>, mut commands: Commands) {
-    if let Ok(&GameAction(action)) = actions.get(event.entity) {
+fn run_command(event: On<Activate>, actions: Query<&CommandButton>, mut commands: Commands) {
+    if let Ok(&CommandButton(action)) = actions.get(event.entity) {
         commands.queue(action);
     }
 }

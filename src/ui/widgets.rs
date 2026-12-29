@@ -54,21 +54,17 @@ pub fn search_field(
     }
 }
 
-/// Filter field with a funnel icon plus a trailing "more" button (Scene Tree, Inspector).
+/// Filter field with a funnel icon (Scene Tree, Inspector).
 pub fn filter_bar() -> impl Scene {
     bsn! {
         Node {
             height: px(24),
             width: percent(100),
-            column_gap: px(3),
             align_items: AlignItems::Center,
         }
         Children [
             @search_field("Filter...", icons::FUNNEL, 24.0, ink::B1B1)
             Node { flex_grow: 1.0, padding: UiRect { left: px(8), right: px(2) } }
-            --
-            Node { padding: UiRect::horizontal(px(4)) }
-            Children [ @icon_sq(icons::ELLIPSIS, 15.0, ink::B1B1) ]
         ]
     }
 }

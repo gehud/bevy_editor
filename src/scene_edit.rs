@@ -91,7 +91,7 @@ enum HistoryEntry {
         after: crate::scene_instance::InstanceOverrides,
     },
     Fields(Vec<field::FieldChange>),
-    Component(component::ComponentChange),
+    Components(Vec<component::ComponentChange>),
     Deletion(Deletion),
     Creation {
         edit: Deletion,
@@ -144,7 +144,11 @@ impl SceneHistory {
                         edit.remap_entities(&mut mapper, registry);
                     }
                 }
-                HistoryEntry::Component(edit) => edit.remap_entities(&mut mapper, registry),
+                HistoryEntry::Components(edits) => {
+                    for edit in edits {
+                        edit.remap_entities(&mut mapper, registry);
+                    }
+                }
                 HistoryEntry::Deletion(edit) => edit.remap_entities(&mut mapper),
                 HistoryEntry::Creation {
                     edit,
@@ -450,7 +454,7 @@ pub(crate) fn step_history(world: &mut World, redo: bool) {
             ),
             HistoryEntry::Field(edit) => edit.apply(world, redo),
             HistoryEntry::Fields(edits) => field::apply_fields(world, edits, redo),
-            HistoryEntry::Component(edit) => edit.apply(world, redo),
+            HistoryEntry::Components(edits) => component::apply_components(world, edits, redo),
             HistoryEntry::Deletion(edit) => {
                 RootOrder::refresh(world);
                 edit.apply(world, redo)

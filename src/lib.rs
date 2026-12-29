@@ -11,6 +11,7 @@ mod editor_camera;
 pub mod extensions;
 pub mod game_runtime;
 mod game_session;
+mod git;
 mod grid;
 mod project;
 mod project_assets;

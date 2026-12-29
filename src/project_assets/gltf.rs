@@ -23,6 +23,32 @@ pub(super) fn is_model(path: &Path) -> bool {
     )
 }
 
+/// Relative paths of the external buffers and images a model needs.
+pub(super) fn dependencies(bytes: &[u8], binary: bool) -> Result<Vec<String>, Error> {
+    let json = if binary { glb_chunks(bytes)?.0 } else { bytes };
+    let model: serde_json::Value = serde_json::from_slice(json)?;
+    let mut paths = Vec::new();
+    for section in ["buffers", "images"] {
+        for entry in model
+            .get(section)
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(uri) = entry.get("uri").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let path = percent_decode_str(uri).decode_utf8()?;
+            if !path.starts_with("data:") && !path.contains("://") {
+                paths.push(path.into_owned());
+            }
+        }
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    Ok(paths)
+}
+
 pub(super) fn rewrite(
     bytes: &[u8],
     old_model: &AssetPath<'static>,

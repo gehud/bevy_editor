@@ -25,6 +25,7 @@ use bevy::{
 use crate::{
     editing::{EditorOnly, SceneFilter, Selection},
     editor_camera::viewport_ray,
+    scene_instance::InstanceMember,
     ui::editor_colors,
 };
 
@@ -61,6 +62,7 @@ pub(crate) fn pick_scene(
     scene_meshes: Query<(), (SceneFilter, With<Mesh3d>)>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
+    members: Query<&InstanceMember>,
     mut ray_cast: MeshRayCast,
     mut selection: ResMut<Selection>,
 ) {
@@ -99,12 +101,40 @@ pub(crate) fn pick_scene(
         KeyCode::SuperRight,
     ]);
     let add = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    match hits.first() {
-        Some(&(entity, _)) if toggle => selection.toggle(entity),
-        Some(&(entity, _)) if add => selection.add(entity),
-        Some(&(entity, _)) => selection.select(entity),
+    let hit = hits.first().map(|&(entity, _)| {
+        click_target(entity, &selection, |entity| {
+            members.get(entity).ok().map(|member| member.root)
+        })
+    });
+    match hit {
+        Some(entity) if toggle => selection.toggle(entity),
+        Some(entity) if add => selection.add(entity),
+        Some(entity) => selection.select(entity),
         None if !toggle && !add => selection.clear(),
         None => {}
+    }
+}
+
+/// Picks the whole linked scene first. Another click inside a selected one picks the part.
+fn click_target(
+    hit: Entity,
+    selection: &Selection,
+    instance_root: impl Fn(Entity) -> Option<Entity>,
+) -> Entity {
+    let outermost = |mut entity| {
+        while let Some(root) = instance_root(entity) {
+            entity = root;
+        }
+        entity
+    };
+    let root = outermost(hit);
+    if selection
+        .primary()
+        .is_some_and(|primary| outermost(primary) == root)
+    {
+        hit
+    } else {
+        root
     }
 }
 
@@ -313,6 +343,23 @@ fn outline_mesh(source: &Mesh) -> Option<Mesh> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicking_a_linked_scene_selects_the_instance_before_its_parts() {
+        let [root, nested, part, other] = [1, 2, 3, 4].map(Entity::from_bits);
+        let instance_root = |entity| match entity {
+            e if e == part => Some(nested),
+            e if e == nested => Some(root),
+            _ => None,
+        };
+        let mut selection = Selection::default();
+        assert_eq!(click_target(part, &selection, instance_root), root);
+        selection.select(root);
+        assert_eq!(click_target(part, &selection, instance_root), part);
+        selection.select(other);
+        assert_eq!(click_target(part, &selection, instance_root), root);
+        assert_eq!(click_target(other, &selection, instance_root), other);
+    }
 
     #[test]
     fn unwelded_quad_has_four_boundary_edges_and_one_shared_edge() {

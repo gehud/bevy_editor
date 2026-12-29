@@ -57,64 +57,91 @@ impl ComponentAction {
         }
     }
 
-    pub fn commit(self, world: &mut World, entity: Entity, type_id: TypeId) -> bool {
-        if !super::is_authored(world, entity) {
+    /// Applies the action to every entity it is available for, as one undo step.
+    pub fn commit(self, world: &mut World, entities: &[Entity], type_id: TypeId) -> bool {
+        cancel_previews(world);
+        let edits: Vec<_> = entities
+            .iter()
+            .filter_map(|&entity| self.prepare(world, entity, type_id))
+            .collect();
+        if edits.is_empty() || !apply_components(world, &edits, true) {
             return false;
         }
-        cancel_previews(world);
+        for edit in &edits {
+            if world.get::<Node>(edit.entity).is_some() {
+                world.entity_mut(edit.entity).insert(SceneContent);
+            }
+        }
+        record(world, HistoryEntry::Components(edits));
+        true
+    }
+
+    fn prepare(
+        self,
+        world: &mut World,
+        entity: Entity,
+        type_id: TypeId,
+    ) -> Option<ComponentChange> {
+        if !super::is_authored(world, entity) {
+            return None;
+        }
         let registry = world.resource::<AppTypeRegistry>().clone();
         let registry = registry.read();
-        let Some(registration) = registry.get(type_id) else {
-            return false;
-        };
+        let registration = registry.get(type_id)?;
         let target = world.entity(entity);
         if !self.available(target, world.components(), registration) {
-            return false;
+            return None;
         }
-        let component = registration.data::<ReflectComponent>().unwrap();
+        let component = registration.data::<ReflectComponent>()?;
         let before = clone_component(registration, component, target);
         let after = match self {
             Self::Remove => None,
-            Self::Add | Self::Reset => {
-                Some(registration.data::<ReflectDefault>().unwrap().default())
-            }
+            Self::Add | Self::Reset => Some(registration.data::<ReflectDefault>()?.default()),
         };
         if let (Some(before), Some(after)) = (&before, &after)
             && before.reflect_partial_eq(after.as_partial_reflect()) == Some(true)
         {
-            return false;
+            return None;
         }
         let id = component.register_component(world);
         if matches!(self, Self::Add) && !valid_requirements(world.components(), id) {
-            return false;
+            return None;
         }
         let mut added = vec![id];
         if matches!(self, Self::Add) {
             let target = world.entity(entity);
-            let info = world.components().get_info(id).unwrap();
+            let info = world.components().get_info(id)?;
             added.extend(
                 info.required_components()
                     .iter_ids()
                     .filter(|&id| !target.contains_id(id)),
             );
         }
-        let edit = ComponentChange {
+        Some(ComponentChange {
             entity,
             type_id,
             before,
             after,
             added,
-        };
-        drop(registry);
-        if !edit.apply(world, true) {
+        })
+    }
+}
+
+/// Applies every change, or none of them.
+pub(super) fn apply_components(
+    world: &mut World,
+    edits: &[ComponentChange],
+    forward: bool,
+) -> bool {
+    for (index, edit) in edits.iter().enumerate() {
+        if !edit.apply(world, forward) {
+            for applied in edits[..index].iter().rev() {
+                applied.apply(world, !forward);
+            }
             return false;
         }
-        if world.get::<Node>(entity).is_some() {
-            world.entity_mut(entity).insert(SceneContent);
-        }
-        record(world, HistoryEntry::Component(edit));
-        true
     }
+    true
 }
 
 pub(super) struct ComponentChange {
@@ -270,7 +297,7 @@ mod tests {
         let world = app.world_mut();
         let entity = world.spawn(Transform::IDENTITY).id();
         let id = TypeId::of::<TestComponent>();
-        assert!(ComponentAction::Add.commit(world, entity, id));
+        assert!(ComponentAction::Add.commit(world, &[entity], id));
         assert!(world.get::<Requirement>(entity).is_some());
         step_history(world, false);
         assert!(world.get::<TestComponent>(entity).is_none());
@@ -280,12 +307,12 @@ mod tests {
         assert!(world.get::<Requirement>(entity).is_some());
 
         world.get_mut::<TestComponent>(entity).unwrap().value = 25;
-        assert!(ComponentAction::Reset.commit(world, entity, id));
+        assert!(ComponentAction::Reset.commit(world, &[entity], id));
         assert_eq!(world.get::<TestComponent>(entity).unwrap().value, 0);
         step_history(world, false);
         assert_eq!(world.get::<TestComponent>(entity).unwrap().value, 25);
 
-        assert!(ComponentAction::Remove.commit(world, entity, id));
+        assert!(ComponentAction::Remove.commit(world, &[entity], id));
         assert!(world.get::<TestComponent>(entity).is_none());
         assert!(world.get::<Requirement>(entity).is_some());
         step_history(world, false);
@@ -299,9 +326,36 @@ mod tests {
             .init_resource::<SceneDocuments>();
         let world = app.world_mut();
         let entity = world.spawn((Transform::IDENTITY, Requirement)).id();
-        assert!(ComponentAction::Add.commit(world, entity, TypeId::of::<TestComponent>()));
+        assert!(ComponentAction::Add.commit(world, &[entity], TypeId::of::<TestComponent>()));
         step_history(world, false);
         assert!(world.get::<TestComponent>(entity).is_none());
         assert!(world.get::<Requirement>(entity).is_some());
+    }
+
+    #[test]
+    fn component_actions_cover_the_selection_in_one_undo_step() {
+        let mut app = App::new();
+        app.register_type::<TestComponent>()
+            .init_resource::<SceneDocuments>();
+        let world = app.world_mut();
+        let first = world.spawn(Transform::IDENTITY).id();
+        let second = world
+            .spawn((Transform::IDENTITY, TestComponent { value: 5 }))
+            .id();
+        let third = world.spawn(Transform::IDENTITY).id();
+        let all = [first, second, third];
+        let id = TypeId::of::<TestComponent>();
+        let values = |world: &World| all.map(|e| world.get::<TestComponent>(e).map(|c| c.value));
+
+        assert!(ComponentAction::Add.commit(world, &all, id));
+        assert_eq!(values(world), [Some(0), Some(5), Some(0)]);
+        assert!(ComponentAction::Reset.commit(world, &all, id));
+        assert!(ComponentAction::Remove.commit(world, &all, id));
+        assert_eq!(values(world), [None; 3]);
+        step_history(world, false);
+        step_history(world, false);
+        assert_eq!(values(world), [Some(0), Some(5), Some(0)]);
+        step_history(world, false);
+        assert_eq!(values(world), [None, Some(5), None]);
     }
 }

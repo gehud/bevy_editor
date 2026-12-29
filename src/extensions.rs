@@ -6,7 +6,7 @@ use bevy::{asset::AssetPath, input_focus::InputFocus, prelude::*};
 
 pub use crate::{editor_camera::viewport_ray, ui::ViewportSlot};
 
-use crate::scene_edit::SceneField;
+use crate::{scene_edit::SceneField, scene_file::FileAction};
 
 type PanelScene = Arc<dyn Fn(&Extensions) -> Box<dyn Scene> + Send + Sync>;
 type ToolScene = Arc<dyn Fn(u8) -> Vec<Box<dyn Scene>> + Send + Sync>;
@@ -280,21 +280,40 @@ pub fn run_editor_command(world: &mut World, id: &str) -> bool {
 
 pub(crate) fn shortcuts(
     keys: Res<ButtonInput<KeyCode>>,
-    focus: Res<InputFocus>,
+    mut focus: ResMut<InputFocus>,
     editable: Query<(), With<bevy::text::EditableText>>,
     extensions: Res<Extensions>,
+    mut pending_save: Local<Option<FileAction>>,
     mut commands: Commands,
 ) {
+    match pending_save.take() {
+        Some(FileAction::Save) => commands.queue(|world: &mut World| {
+            run_editor_command(world, "bevy.save-scene");
+        }),
+        Some(action) => commands.queue(move |world: &mut World| action.run(world)),
+        None => {}
+    }
     let command = if cfg!(target_os = "macos") {
         keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight])
     } else {
         keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
     };
-    if focus.get().is_some_and(|entity| editable.contains(entity))
-        || !command
-        || !keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
-        || keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
-    {
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let typing = focus.get().is_some_and(|entity| editable.contains(entity));
+    if command && !alt && keys.just_pressed(KeyCode::KeyS) {
+        // Leaving a text field applies its text at the end of this frame, so save in the next one.
+        if typing {
+            focus.clear();
+        }
+        *pending_save = Some(if shift {
+            FileAction::SaveAs
+        } else {
+            FileAction::Save
+        });
+        return;
+    }
+    if typing || !command || !alt || shift {
         return;
     }
     for command in &extensions.commands {
@@ -310,6 +329,44 @@ mod tests {
     use super::*;
     use crate::scene_edit::step_history;
     use crate::scene_file::SceneDocuments;
+
+    #[test]
+    fn ctrl_s_applies_the_focused_text_field_before_saving() {
+        #[derive(Resource, Default)]
+        struct Saves(usize);
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<InputFocus>()
+            .init_resource::<Saves>()
+            .register_editor_command("bevy.save-scene", None, |world| {
+                assert!(world.resource::<InputFocus>().get().is_none());
+                world.resource_mut::<Saves>().0 += 1;
+            })
+            .add_systems(Update, shortcuts);
+        let field = app
+            .world_mut()
+            .spawn(bevy::text::EditableText::default())
+            .id();
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(field, bevy::input_focus::FocusCause::Navigated);
+        let modifier = if cfg!(target_os = "macos") {
+            KeyCode::SuperLeft
+        } else {
+            KeyCode::ControlLeft
+        };
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(modifier);
+        keys.press(KeyCode::KeyS);
+        app.update();
+        assert_eq!(app.world().resource::<Saves>().0, 0);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<Saves>().0, 1);
+    }
 
     #[test]
     fn registered_command_edits_a_field_with_undo() {

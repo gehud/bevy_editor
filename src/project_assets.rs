@@ -110,12 +110,99 @@ pub(crate) fn create_scene(world: &World, path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// Copies a source file into the project, with the files a glTF model refers to.
+/// Existing files are never replaced, and a failed import leaves nothing behind.
+pub(crate) fn import(source: &Path, root: &Path, relative: &Path) -> Result<(), Error> {
+    let mut files = Vec::new();
+    if gltf::is_model(source) {
+        let from = source.parent().unwrap_or(Path::new(""));
+        let to = relative.parent().unwrap_or(Path::new(""));
+        let binary = source.extension().is_some_and(|ext| ext == "glb");
+        for path in gltf::dependencies(&fs::read(source)?, binary)? {
+            let file = from.join(&path);
+            if !file.is_file() {
+                return Err(format!("The model needs {path}, which does not exist").into());
+            }
+            let target = normalize(&to.join(&path)).ok_or_else(|| {
+                format!(
+                    "The model needs {path}, which would be outside the assets folder. \
+                     Import it into a deeper folder."
+                )
+            })?;
+            files.push((file, target));
+        }
+    }
+    // The model comes last, so its dependencies exist when it loads.
+    files.push((source.to_owned(), relative.to_owned()));
+
+    let mut staged = Vec::new();
+    for (index, (from, to)) in files.iter().enumerate() {
+        fs::create_dir_all(root.join(to).parent().ok_or("Missing asset folder")?)?;
+        let target = asset_file(root, to)?;
+        if index + 1 < files.len()
+            && let Some(existing) = read_regular(&target)?
+        {
+            if existing == fs::read(from)? {
+                continue;
+            }
+            return Err(format!("A different {} already exists", to.display()).into());
+        }
+        staged.push((stage(&target, Some(&fs::read(from)?))?, target));
+    }
+    let mut created: Vec<PathBuf> = Vec::new();
+    for (file, target) in staged {
+        if let Err((error, _)) = replace(&target, file, false) {
+            for path in created {
+                let _ = fs::remove_file(path);
+            }
+            return Err(format!("Could not create {}: {error}", target.display()).into());
+        }
+        created.push(target);
+    }
+    Ok(())
+}
+
+/// Resolves `.` and `..` without touching the disk. Fails for paths that leave the folder.
+fn normalize(path: &Path) -> Option<PathBuf> {
+    let mut result = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(name) => result.push(name),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !result.pop() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(result)
+}
+
+/// Whether a file that cannot be parsed might refer to `source`. Errs on the side of yes.
+fn may_mention(bytes: &[u8], source: &Path) -> bool {
+    let name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    // Other characters can be written in several escaped forms, so search for a plain part.
+    let part = name
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && !matches!(ch, '.' | '_' | '-'))
+        .max_by_key(|part| part.len())
+        .unwrap_or_default();
+    let contains = |text: &[u8]| bytes.windows(text.len()).any(|window| window == text);
+    part.is_empty() || contains(part.as_bytes()) || contains(br"\u") || contains(br"\x")
+}
+
 pub(crate) struct AssetChange {
     files: Vec<StagedChange>,
     project: PathBuf,
     tabs: Vec<DocumentState>,
     pub(crate) documents: Vec<PathBuf>,
     pub(crate) models: Vec<PathBuf>,
+    /// Files that could not be parsed, but do not mention the asset.
+    pub(crate) unreadable: Vec<PathBuf>,
     pub(crate) open_tabs: Vec<u64>,
     reload: BTreeSet<String>,
 }
@@ -191,6 +278,7 @@ impl AssetChangeContext {
 
         let tabs = &self.tabs;
         let mut documents = Vec::new();
+        let mut unreadable = Vec::new();
         let mut files = Vec::new();
         let mut paths = BTreeSet::new();
         collect_files(&self.project.0.canonicalize()?, &mut paths, is_scene)?;
@@ -211,8 +299,17 @@ impl AssetChangeContext {
             let original = read_regular(&path)?.ok_or("A scene disappeared during indexing")?;
             mapper.matched = false;
             mapper.paths.clear();
-            let rewritten = rewrite_asset_paths(&self.registry, &original, &mut mapper)
-                .map_err(|error| format!("Could not index {}: {error}", path.display()))?;
+            let rewritten = match rewrite_asset_paths(&self.registry, &original, &mut mapper) {
+                Ok(rewritten) => rewritten,
+                Err(error) if may_mention(&original, source) => {
+                    return Err(format!("Could not index {}: {error}", path.display()).into());
+                }
+                Err(_) => {
+                    mapper.matched = false;
+                    unreadable.push(path.clone());
+                    None
+                }
+            };
             if mapper.matched || path == from {
                 documents.push(path.clone());
             }
@@ -255,8 +352,18 @@ impl AssetChangeContext {
             };
             let original = read_regular(&path)?.ok_or("A model disappeared during indexing")?;
             mapper.matched = false;
-            let rewritten = gltf::rewrite(&original, &asset, &new_asset, &mut mapper)
-                .map_err(|error| format!("Could not index {}: {error}", path.display()))?;
+            let rewritten = match gltf::rewrite(&original, &asset, &new_asset, &mut mapper) {
+                Ok(rewritten) => rewritten,
+                // A moved model needs its own relative paths updated.
+                Err(error) if path == from || may_mention(&original, source) => {
+                    return Err(format!("Could not index {}: {error}", path.display()).into());
+                }
+                Err(_) => {
+                    mapper.matched = false;
+                    unreadable.push(path.clone());
+                    None
+                }
+            };
             if mapper.matched {
                 models.push(path.clone());
             }
@@ -318,6 +425,7 @@ impl AssetChangeContext {
             files,
             documents,
             models,
+            unreadable,
             open_tabs,
             reload,
             project: self.project.0,
@@ -590,6 +698,80 @@ mod tests {
         assert_eq!(deletion.models, [destination]);
         assert!(deletion.commit(world).is_err());
         assert!(assets.join("models/mesh.bin").exists());
+    }
+
+    #[test]
+    fn import_copies_gltf_dependencies_and_never_replaces_files() {
+        let files = tempfile::tempdir().unwrap();
+        let external = files.path().join("external");
+        let assets = files.path().join("assets");
+        fs::create_dir_all(external.join("models")).unwrap();
+        fs::create_dir_all(external.join("textures")).unwrap();
+        fs::create_dir_all(&assets).unwrap();
+        let assets = assets.canonicalize().unwrap();
+        let model = external.join("models/ship.gltf");
+        fs::write(
+            &model,
+            br#"{"buffers":[{"uri":"ship%20mesh.bin"}],"images":[{"uri":"../textures/hull.png"},{"uri":"data:image/png;base64,AA"}]}"#,
+        )
+        .unwrap();
+        fs::write(external.join("models/ship mesh.bin"), b"mesh").unwrap();
+
+        assert!(import(&model, &assets, Path::new("ships/ship.gltf")).is_err());
+        assert!(!assets.join("ships/ship.gltf").exists());
+        fs::write(external.join("textures/hull.png"), b"hull").unwrap();
+        assert!(import(&model, &assets, Path::new("ship.gltf")).is_err());
+        assert!(!assets.join("ship.gltf").exists());
+
+        import(&model, &assets, Path::new("ships/ship.gltf")).unwrap();
+        assert_eq!(
+            fs::read(assets.join("ships/ship mesh.bin")).unwrap(),
+            b"mesh"
+        );
+        assert_eq!(fs::read(assets.join("textures/hull.png")).unwrap(), b"hull");
+        assert!(import(&model, &assets, Path::new("ships/ship.gltf")).is_err());
+
+        import(&model, &assets, Path::new("ships/copy.gltf")).unwrap();
+        fs::write(assets.join("textures/hull.png"), b"edited").unwrap();
+        assert!(import(&model, &assets, Path::new("ships/third.gltf")).is_err());
+        assert_eq!(
+            fs::read(assets.join("textures/hull.png")).unwrap(),
+            b"edited"
+        );
+        assert!(!assets.join("ships/third.gltf").exists());
+    }
+
+    #[test]
+    fn unreadable_scene_blocks_only_assets_it_may_mention() {
+        let project = tempfile::tempdir().unwrap();
+        let assets = project.path().join("assets");
+        fs::create_dir_all(&assets).unwrap();
+        fs::write(assets.join("free.png"), b"free").unwrap();
+        fs::write(assets.join("used.png"), b"used").unwrap();
+        let broken = assets.join("broken.scn.ron");
+        fs::write(&broken, br#"(unknown: Path("project://used.png"))"#).unwrap();
+
+        let mut app = App::new();
+        crate::project::register_asset_source(&mut app, project.path());
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+        ))
+        .init_resource::<SceneDocuments>()
+        .insert_resource(ProjectRoot(project.path().into()));
+        let world = app.world();
+        let prepare = |path: &str| {
+            AssetChangeContext::capture(world)
+                .unwrap()
+                .prepare(Path::new(path), None)
+        };
+        assert!(prepare("used.png").is_err());
+        let deletion = prepare("free.png").unwrap();
+        assert_eq!(deletion.unreadable, [broken.canonicalize().unwrap()]);
+        deletion.commit(world).unwrap();
+        assert!(!assets.join("free.png").exists());
+        assert!(assets.join("used.png").exists());
     }
 
     #[test]

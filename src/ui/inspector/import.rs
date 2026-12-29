@@ -100,23 +100,14 @@ fn start_source_import(world: &mut World) -> Result<(), Box<dyn std::error::Erro
         return Ok(());
     };
     let relative = destination.strip_prefix(&assets)?.to_owned();
-    let destination = crate::project_assets::asset_file(&assets, &relative)?;
+    crate::project_assets::asset_file(&assets, &relative)?;
     if source.extension() != relative.extension() {
         return Err("Keep the source file extension when importing".into());
     }
 
     let task = IoTaskPool::get().spawn(async move {
-        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            let parent = destination.parent().ok_or("Missing destination folder")?;
-            let mut temp = tempfile::Builder::new()
-                .prefix(".bevy-editor-asset-")
-                .tempfile_in(parent)?;
-            io::copy(&mut fs::File::open(source)?, &mut temp)?;
-            temp.as_file().sync_all()?;
-            temp.persist_noclobber(destination)?;
-            Ok(())
-        })();
-        result.map_err(|error| error.to_string())?;
+        crate::project_assets::import(&source, &assets, &relative)
+            .map_err(|error| error.to_string())?;
         Ok(AssetPath::from_path_buf(relative).with_source(PROJECT_ASSET_SOURCE))
     });
     world.insert_resource(SourceImport {
@@ -904,6 +895,14 @@ fn confirm_asset_change(
     if !plan.models.is_empty() {
         message.push_str("\n\nAffected glTF models:");
         for path in &plan.models {
+            message.push_str(&format!("\n{}", path.display()));
+        }
+    }
+    if !plan.unreadable.is_empty() {
+        message.push_str(
+            "\n\nThese files could not be read. They do not mention the asset and stay unchanged:",
+        );
+        for path in &plan.unreadable {
             message.push_str(&format!("\n{}", path.display()));
         }
     }
