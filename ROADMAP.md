@@ -50,8 +50,8 @@ listed as tasks in the pending milestones.
 | [M13 Split the runtime from the editor](#m13-split-the-runtime-from-the-editor) | L | M12 | 0.2 |
 | [M14 Large scenes](#m14-large-scenes) | L | M12 | 0.2 |
 | [M15 Rust iteration and scene compatibility](#m15-rust-iteration-and-scene-compatibility) | L | M13 | 0.2 |
-| [M16 Everyday scene editing](#m16-everyday-scene-editing) | L | M12 | 0.3 |
-| [M17 Play, inspect and debug](#m17-play-inspect-and-debug) | L | M13 | 0.3 |
+| [M16 Everyday scene editing](#m16-everyday-scene-editing) | L | M12, D2 | 0.3 |
+| [M17 Play, inspect and debug](#m17-play-inspect-and-debug) | L | M13, D2 | 0.3 |
 | [M18 Assets and materials](#m18-assets-and-materials) | XL | M16 | 0.4 |
 | [M19 Reusable scenes](#m19-reusable-scenes) | L | M15, D1 | 0.5 |
 | [M20 2D and UI](#m20-2d-and-ui) | XL | M16 | 0.6 |
@@ -61,7 +61,7 @@ listed as tasks in the pending milestones.
 | [M24 1.0 readiness](#m24-10-readiness) | L | All | 1.0 |
 | [Bevy alignment](#ongoing-bevy-alignment) | L | | Every version |
 
-D1 is a [decision](#decisions). Sizes compare scope, not calendar time:
+D1 and D2 are [decisions](#decisions). Sizes compare scope, not calendar time:
 
 - **M** touches several modules.
 - **L** adds a new subsystem.
@@ -79,6 +79,8 @@ them on.
   entities.
 - **M15 protects users' work.** Today, renaming a component stops every scene that uses it from
   opening.
+- **D2 before Phase 2.** Bevy is already building an inspector, docking and shared commands, which
+  overlap with M16 and M17.
 - **M18 to M21 are the largest block and can be reordered.** Decision D4 settles which comes
   first.
 
@@ -339,6 +341,9 @@ losing scene data or open tabs.
 **Goal:** common actions take one click or key, and everything in a scene can be selected in the
 viewport.
 
+Bevy is working on context menus, named commands and dockable panels too. Decision D2 settles what
+to build here and what to reuse.
+
 Commands:
 
 - [ ] Standard shortcuts for new, open, close, cut, select all and the gizmo modes.
@@ -382,12 +387,15 @@ shortcuts, and every object in it can be selected in the viewport.
 
 **Goal:** find the cause of a bug in a running game without leaving the editor.
 
+- [ ] Try Bevy's own inspector before building one. The `bevy_inspector` crate shows entities,
+  components, resources and diagnostics, and can connect to a separate running game. It is on
+  Bevy's main branch and planned for 0.21, but is not part of 0.20.
 - [ ] Console with separate entries, levels, filters, search, clear and copy. It is one block of
   text today.
-- [ ] Pause, single step and time scale.
+- [ ] Pause, single step and time scale. Bevy's inspector has controls for all three.
 - [ ] Play the open scene, not only the startup scene.
-- [ ] Live entity tree and Inspector for the running game. Bevy's remote protocol already has
-  methods to query, watch and change components and resources.
+- [ ] Live entity tree and Inspector for the running game. If Bevy's inspector does not fit, the
+  remote protocol has methods to query, watch and change components and resources.
 - [ ] Copy values changed during Play back into the scene as an undoable edit.
 - [ ] Panics shown with their backtrace and a link to the source file.
 - [ ] Ask the game to exit before killing it. Stop kills it at once today.
@@ -526,6 +534,10 @@ Bevy is changing in ways that affect this project directly. As of 2026-12-29:
   files and a new asset model, "assets as entities", have landed. The
   [prototype repository](https://github.com/bevyengine/bevy_editor_prototypes) is archived and points
   to Jackdaw.
+- **Editor building blocks.** Bevy itself is gaining an
+  [inspector](https://github.com/bevyengine/bevy/issues/23013) planned for 0.21,
+  [dockable panels](https://github.com/bevyengine/bevy/issues/25958), and
+  [shared panels, menus and commands](https://github.com/bevyengine/bevy/issues/26783).
 - **Jackdaw.** The [community editor](https://github.com/jbuehler23/jackdaw) closest to this one. Its
   README says that it saves `.bsn` files, has brush geometry and terrain tools, and follows the
   official editor's Figma design. This editor's colors and layout come from a "Bevy Editor" Figma
@@ -558,7 +570,7 @@ Every Bevy release:
 | | Question | Recommendation | Needed before |
 | --- | --- | --- | --- |
 | D1 | Which scene format? | Keep `.scn.ron` for now behind one module, and move to `.bsn` when Bevy can both read and write it. | M19 |
-| D2 | Stay independent, or join Jackdaw or the official effort? | Talk to both before starting Phase 3, which is where the most work would be duplicated. | M18 |
+| D2 | Stay independent, or join Jackdaw or the official effort? | Talk to both before starting Phase 2. Bevy's inspector, time controls, docking and planned command palette already overlap with M16 and M17. | M16, M17 |
 | D3 | How does the editor learn about game types? | Keep compiling the game into the editor for editing, and use the remote protocol for the running game. | M17 |
 | D4 | Which kind of game comes first? | 3D, because every viewport tool so far is 3D. | M18 |
 | D5 | Where does the running game appear? | Keep its separate window until the rest of M17 is done. | M17 |
