@@ -1,0 +1,182 @@
+//! Pieces shared by several panels: search fields, wide buttons, dividers.
+
+use bevy::{
+    feathers::{
+        controls::{
+            FeathersMenuPopup, FeathersTextInput, FeathersTextInputContainer,
+            text_input_placeholder,
+        },
+        theme::InheritableThemeTextColor,
+    },
+    input_focus::{FocusGained, tab_navigation::NavAction},
+    prelude::*,
+    ui::UiGlobalTransform,
+    ui_widgets::{
+        Button, MenuAction, MenuEvent, MenuFocusState, ScrollArea, ScrollIntoView,
+        popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
+    },
+};
+
+use crate::ui::icons;
+
+use super::{
+    style::{HoverBackground, Weight, colors, icon_sq, ink, text},
+    tokens,
+};
+
+/// An editable search / filter field with a placeholder and a trailing icon.
+pub fn search_field(
+    placeholder: &'static str,
+    icon_path: &'static str,
+    icon_size: f32,
+    icon_color: Color,
+) -> impl Scene {
+    bsn! {
+        @FeathersTextInputContainer
+        Node {
+            height: px(24),
+            // The feathers container grows by default; that would stretch it in column layouts.
+            flex_grow: 0.0,
+            padding: UiRect { left: px(8), right: px(8) },
+            border_radius: BorderRadius::all(px(4)),
+            justify_content: JustifyContent::SpaceBetween,
+        }
+        BackgroundColor(colors::ITEM_BG)
+        Children [
+            @FeathersTextInput
+            --
+            @text_input_placeholder(placeholder)
+            Node { left: px(8) }
+            InheritableThemeTextColor(tokens::PLACEHOLDER)
+            --
+            @icon_sq(icon_path, icon_size, icon_color)
+        ]
+    }
+}
+
+/// Filter field with a funnel icon plus a trailing "more" button (Scene Tree, Inspector).
+pub fn filter_bar() -> impl Scene {
+    bsn! {
+        Node {
+            height: px(24),
+            width: percent(100),
+            column_gap: px(3),
+            align_items: AlignItems::Center,
+        }
+        Children [
+            @search_field("Filter...", icons::FUNNEL, 24.0, ink::B1B1)
+            Node { flex_grow: 1.0, padding: UiRect { left: px(8), right: px(2) } }
+            --
+            Node { padding: UiRect::horizontal(px(4)) }
+            Children [ @icon_sq(icons::ELLIPSIS, 15.0, ink::B1B1) ]
+        ]
+    }
+}
+
+/// Full-width button with an icon and a medium-weight caption ("Add Entity", "Add Component").
+pub fn wide_button(icon_path: &'static str, caption: &'static str) -> impl Scene {
+    bsn! {
+        Button
+        Node {
+            height: px(24),
+            width: percent(100),
+            padding: UiRect::axes(px(10), px(5)),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            column_gap: px(5),
+            border_radius: BorderRadius::all(px(5)),
+        }
+        BackgroundColor(colors::ITEM_BG)
+        HoverBackground { normal: colors::ITEM_BG, hover: colors::ITEM_BG_ACTIVE }
+        Children [
+            @icon_sq(icon_path, 15.0, ink::E6)
+            --
+            @text(caption, 12.0, Weight::Medium, ink::E6)
+        ]
+    }
+}
+
+/// A 1px vertical separator spanning its parent's height.
+pub fn vertical_divider() -> impl Scene {
+    bsn! {
+        Node { width: px(1), align_self: AlignSelf::Stretch, flex_shrink: 0.0 }
+        BackgroundColor(colors::DIVIDER)
+    }
+}
+
+#[derive(Component)]
+pub(super) struct PopupMenu;
+
+pub(super) fn show_popup_menu(
+    name: &'static str,
+    anchor: Rect,
+    (root, node, transform): (Entity, &ComputedNode, &UiGlobalTransform),
+    menus: &Query<Entity, With<PopupMenu>>,
+    items: Vec<Box<dyn Scene>>,
+    commands: &mut Commands,
+) -> Entity {
+    for menu in menus {
+        commands.entity(menu).try_despawn();
+    }
+
+    // Keep the popup outside the clipped panel or tab strip.
+    let origin = (transform.translation - node.size() * 0.5) * node.inverse_scale_factor;
+    let position = anchor.min - origin;
+    let placements = [
+        (PopoverSide::Bottom, PopoverAlign::Start),
+        (PopoverSide::Bottom, PopoverAlign::End),
+        (PopoverSide::Top, PopoverAlign::Start),
+        (PopoverSide::Top, PopoverAlign::End),
+    ]
+    .map(|(side, align)| PopoverPlacement {
+        side,
+        align,
+        gap: 2.0,
+    })
+    .to_vec();
+    commands
+        .spawn((
+            Name::new(name),
+            PopupMenu,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(position.x),
+                top: px(position.y),
+                width: px(anchor.width()),
+                height: px(anchor.height()),
+                ..default()
+            },
+            ChildOf(root),
+            Pickable::IGNORE,
+        ))
+        .observe(dismiss)
+        .apply_scene(bsn! {
+            Children [
+                @FeathersMenuPopup
+                Node {
+                    min_width: px(100),
+                    max_height: Val::Vh(42.0),
+                    overflow: Overflow::scroll_y(),
+                }
+                Popover { positions: placements }
+                ScrollArea
+                Visibility::Visible
+                MenuFocusState::Opening(NavAction::First)
+                Children [ {items} ]
+            ]
+        })
+        .id()
+}
+
+fn dismiss(mut event: On<MenuEvent>, mut commands: Commands) {
+    if matches!(event.action, MenuAction::CloseAll) {
+        event.propagate(false);
+        commands.entity(event.source).try_despawn();
+    }
+}
+
+pub(super) fn scroll_to_focused_item(event: On<FocusGained>, mut commands: Commands) {
+    commands.trigger(ScrollIntoView {
+        entity: event.entity,
+    });
+}

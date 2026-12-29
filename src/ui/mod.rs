@@ -1,0 +1,269 @@
+//! The editor window's user interface, built with `bevy_feathers`.
+//!
+//! Panels live in a docking layout ([`dock`]) that starts out as the "Bevy Editor" Figma
+//! design:
+//!
+//! ```text
+//! ┌ title bar ──────────────────────────────────────────────────────────────┐
+//! │ Scene Tree    │ main viewport              │ viewport │ Components      │
+//! │               │                            ├──────────┤ (inspector)     │
+//! │               │                            │ viewport │                 │
+//! │               ├────────────────────────────┴──────────┤                 │
+//! │               │ Assets                                │                 │
+//! └ status bar ─────────────────────────────────────────────────────────────┘
+//! ```
+
+mod animation;
+mod asset_browser;
+mod axis_gizmo;
+pub(crate) mod dock;
+mod game_debug;
+mod hierarchy;
+pub mod icons;
+mod inspector;
+pub(crate) mod panels;
+pub(crate) mod project_menu;
+mod status_bar;
+mod style;
+mod title_bar;
+mod transform_gizmo;
+mod viewport;
+mod widgets;
+mod window_frame;
+
+use bevy::{
+    feathers::{
+        FeathersPlugins,
+        dark_theme::create_dark_theme,
+        theme::{SemanticToken, ThemeProps, UiTheme},
+    },
+    input_focus::tab_navigation::TabGroup,
+    picking::events::PointerDragDrop,
+    prelude::*,
+    ui::{UiGlobalTransform, widget::ViewportNode},
+};
+
+use crate::extensions::EditorAppExt;
+use crate::{scene_edit::RootOrder, scene_file::handle_window_close, scene_instance::SceneAsset};
+use hierarchy::SceneTreeState;
+use style::colors;
+
+pub(crate) use asset_browser::register_asset_inspection_source;
+pub(crate) use style::colors as editor_colors;
+pub use viewport::{ViewportSlot, register_demo_assets, spawn_demo_scene};
+
+/// Theme tokens the editor adds on top of the feathers dark theme.
+pub mod tokens {
+    use bevy::feathers::theme::ThemeToken;
+
+    /// Placeholder text in search and filter fields.
+    pub const PLACEHOLDER: ThemeToken = ThemeToken::new_static("editor.text.placeholder");
+}
+
+/// Picking delivers the same drop event to rows, empty tree space, and viewport slots.
+fn drop_scene_asset(
+    mut drop: On<PointerDragDrop>,
+    sources: Query<&SceneAsset>,
+    rows: Query<&hierarchy::RowEntity>,
+    viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
+    mut commands: Commands,
+) {
+    if drop.button != PointerButton::Primary {
+        return;
+    }
+    let Ok(asset) = sources.get(drop.dropped) else {
+        return;
+    };
+    drop.propagate(false);
+    let parent = rows.get(drop.entity).ok().map(|row| row.0);
+    let mut position = Vec3::ZERO;
+    if let Ok((viewport, node, transform)) = viewports.get(drop.entity) {
+        let Some(ray) = crate::editor_camera::viewport_ray(
+            drop.pointer.position,
+            viewport,
+            node,
+            transform,
+            &cameras,
+        ) else {
+            return;
+        };
+        let distance = ray
+            .intersect_plane(Vec3::ZERO, InfinitePlane3d::new(Vec3::Y))
+            .unwrap_or(10.0);
+        position = ray.get_point(distance);
+    }
+    let asset = asset.clone();
+    commands.queue(move |world: &mut World| {
+        if let Err(err) = asset.instantiate(world, parent, position) {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("Cannot instantiate scene")
+                .set_description(err.to_string())
+                .show();
+        } else if let Some(parent) = parent {
+            world.resource_mut::<SceneTreeState>().expand(parent);
+        }
+    });
+}
+
+pub struct EditorUiPlugin;
+
+impl Plugin for EditorUiPlugin {
+    fn build(&self, app: &mut App) {
+        transform_gizmo::install(app);
+        app.register_viewport_tool("bevy.transform", |_| transform_gizmo::handles())
+            .register_editor_command("bevy.save-scene", Some(KeyCode::KeyS), |world| {
+                crate::scene_file::FileAction::Save.run(world);
+            });
+        inspector::register_extensions(app);
+        animation::register(app);
+        app.add_plugins((FeathersPlugins, bevy_ui_svg::SvgPlugin, dock::DockPlugin))
+            .add_plugins(asset_browser::AssetBrowserPlugin)
+            .insert_resource(UiTheme(editor_theme()))
+            .add_systems(PreStartup, panels::restore_layout)
+            .init_resource::<window_frame::WindowMaximized>()
+            .init_resource::<hierarchy::SceneTreeState>()
+            .init_resource::<inspector::InspectorState>()
+            .init_resource::<inspector::AssetSelection>()
+            .add_systems(
+                Startup,
+                (
+                    setup_ui_camera,
+                    hierarchy::setup_drop_indicator,
+                    editor_root.spawn(),
+                ),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    axis_gizmo::update_axis_gizmos.before(bevy::ui::UiSystems::Layout),
+                    isolate_game_ui
+                        .after(bevy::ui::UiSystems::Propagate)
+                        .before(bevy::ui::UiSystems::Content),
+                ),
+            )
+            .add_systems(
+                Update,
+                (
+                    style::update_hover_backgrounds,
+                    crate::extensions::shortcuts.run_if(not(project_menu::settings_open)),
+                    project_menu::init_settings_fields,
+                    project_menu::refresh_console,
+                    title_bar::update_scene_tabs,
+                    title_bar::update_game_controls,
+                    game_debug::refresh,
+                    status_bar::update_project_label,
+                    handle_window_close,
+                    (
+                        hierarchy::scene_tree_shortcuts.run_if(not(project_menu::settings_open)),
+                        hierarchy::cancel_lost_drag,
+                        hierarchy::read_scene_tree_filter,
+                        RootOrder::sync,
+                        hierarchy::sync_scene_tree,
+                        hierarchy::init_rename_fields,
+                    )
+                        .chain(),
+                    (
+                        inspector::cancel_lost_field_preview,
+                        inspector::read_inspector_filter,
+                        inspector::finish_asset_change,
+                        inspector::finish_source_import,
+                        inspector::sync_import_settings,
+                        inspector::refresh_asset_preview,
+                        inspector::render_preview_models,
+                        inspector::sync_inspector,
+                        inspector::refresh_inspector_fields,
+                        inspector::refresh_mixed_values,
+                        inspector::refresh_asset_picker,
+                    )
+                        .chain(),
+                    (
+                        window_frame::sync_window_maximized,
+                        (
+                            title_bar::update_maximize_icon,
+                            window_frame::toggle_resize_handles,
+                            window_frame::toggle_window_outline,
+                        ),
+                    )
+                        .chain(),
+                ),
+            );
+    }
+}
+
+/// The feathers dark theme plus the editor's own tokens.
+fn editor_theme() -> ThemeProps {
+    let mut theme = create_dark_theme();
+    let semantic = SemanticToken::new_static("editor.text.placeholder");
+    theme
+        .token_assignments
+        .insert(tokens::PLACEHOLDER, semantic.clone());
+    theme.semantic_base.insert(semantic, style::ink::DADA);
+    theme
+}
+
+// Game UI belongs to the document and is edited through the tree. It must never
+// draw on the editor window or participate in the editor's pointer picking.
+fn isolate_game_ui(
+    mut nodes: Query<
+        &mut bevy::ui::ComputedUiTargetCamera,
+        (With<Node>, crate::editing::SceneFilter),
+    >,
+) {
+    for mut camera in &mut nodes {
+        camera.set_if_neq(default());
+    }
+}
+
+fn setup_ui_camera(mut commands: Commands) {
+    commands.spawn((
+        Name::new("UI Camera"),
+        Camera2d,
+        IsDefaultUiCamera,
+        crate::editing::EditorOnly,
+    ));
+}
+
+fn editor_root() -> impl Scene {
+    bsn! {
+        Node {
+            width: percent(100),
+            height: percent(100),
+            // Without these the root grows to fit tall panel contents instead of the window.
+            min_width: px(0),
+            min_height: px(0),
+            flex_direction: FlexDirection::Column,
+            border: UiRect::all(px(1)),
+        }
+        BackgroundColor(colors::WINDOW_BG)
+        BorderColor::all(colors::WINDOW_BORDER)
+        project_menu::EditorRoot
+        window_frame::WindowOutline
+        TabGroup
+        Children [
+            @title_bar::title_bar()
+            --
+            // Editor area: the dock above a status bar.
+            Node {
+                flex_grow: 1.0,
+                min_height: px(0),
+                width: percent(100),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::horizontal(px(4)),
+            }
+            Children [
+                Node {
+                    flex_grow: 1.0,
+                    min_height: px(0),
+                    width: percent(100),
+                }
+                dock::DockRoot
+                --
+                @status_bar::status_bar()
+            ]
+            --
+            @window_frame::resize_handles()
+        ]
+    }
+}

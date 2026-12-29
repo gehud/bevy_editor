@@ -1,0 +1,142 @@
+//! Bevy Editor: a scene editor, asset inspector and plugin host for Bevy.
+//!
+//! Game projects depend on this crate, declare their shared, editor and runtime plugins, and
+//! call [`run`] from their binary. With `--editor` the process starts the editor; without it, the
+//! game. The editor's Play button launches the same binary without that argument.
+
+mod console;
+mod dev;
+pub mod editing;
+mod editor_camera;
+pub mod extensions;
+pub mod game_runtime;
+mod game_session;
+mod grid;
+mod project;
+mod project_assets;
+mod scene_animation;
+mod scene_edit;
+mod scene_file;
+mod scene_instance;
+mod scene_selection;
+mod ui;
+mod workspace;
+
+use std::path::{Path, PathBuf};
+
+use bevy::{prelude::*, window::WindowResolution};
+
+pub use project::ProjectRoot;
+pub use scene_animation::{TransformClip, TransformKeyframe};
+
+/// Everything the editor needs, including Bevy's `DefaultPlugins` and the editor window.
+pub struct EditorPlugin {
+    /// Spawn the built-in demo scene (a light and a stylized dragon).
+    pub demo_scene: bool,
+    /// The project folder to open. The Assets pane browses its `assets/` directory.
+    pub project: Option<PathBuf>,
+}
+
+impl Default for EditorPlugin {
+    fn default() -> Self {
+        Self {
+            demo_scene: true,
+            project: None,
+        }
+    }
+}
+
+impl Plugin for EditorPlugin {
+    fn build(&self, app: &mut App) {
+        if let Some(root) = &self.project {
+            let root = root.canonicalize().unwrap_or_else(|_| root.clone());
+            app.insert_resource(ProjectRoot(root));
+        }
+        app.init_resource::<console::ConsoleLog>()
+            .init_resource::<game_session::GameSession>();
+        ui::panels::register_builtin_panels(app);
+        let root = app.world().get_resource::<ProjectRoot>().cloned();
+        if let Some(ProjectRoot(root)) = &root {
+            match project::ProjectSettings::load(root) {
+                Ok(settings) => {
+                    project::register_asset_sources(app, root, &settings);
+                    app.insert_resource(settings);
+                }
+                Err(err) => console::report(
+                    app.world_mut(),
+                    format!("Could not load project settings: {err}"),
+                ),
+            }
+        }
+        app.insert_resource(workspace::Workspace::load(root.as_ref()));
+        ui::register_asset_inspection_source(app);
+        app.add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "Bevy Editor".into(),
+                        // Sized like the design's window; the editor draws its own title bar.
+                        resolution: WindowResolution::new(1660, 880),
+                        decorations: false,
+                        ..default()
+                    }),
+                    close_when_requested: false,
+                    ..default()
+                }),
+        )
+        .add_plugins((
+            ui::EditorUiPlugin,
+            editing::EditingPlugin,
+            scene_file::SceneFilePlugin,
+            scene_selection::SceneSelectionPlugin,
+            editor_camera::EditorCameraPlugin,
+            grid::InfiniteGridPlugin,
+            dev::DevPlugin,
+        ));
+        app.add_systems(Startup, ui::register_demo_assets)
+            .add_systems(PostStartup, workspace::restore)
+            .add_systems(Last, (workspace::tick, game_session::poll).chain());
+        if self.demo_scene {
+            app.add_systems(Startup, ui::spawn_demo_scene);
+        }
+    }
+}
+
+/// Whether this process was launched in editor mode (`--editor`).
+pub fn editor_mode() -> bool {
+    std::env::args_os().any(|arg| arg.to_str() == Some("--editor"))
+}
+
+/// Runs a game project in editor mode (`--editor`) or in runtime mode.
+///
+/// In editor mode the app gets [`EditorPlugin`], then the project's `shared` and `editor`
+/// plugins. Otherwise [`game_runtime::configure_game`] installs the game runtime, then the
+/// project's `shared` and `runtime` plugins. The editor framework is added first so project
+/// plugins can register into the default schedules.
+pub fn run(
+    root: impl AsRef<Path>,
+    shared: impl Plugin,
+    editor: impl Plugin,
+    runtime: impl Plugin,
+) -> AppExit {
+    let root = root.as_ref();
+    if editor_mode() {
+        let mut app = App::new();
+        app.add_plugins(EditorPlugin {
+            demo_scene: false,
+            project: Some(root.to_owned()),
+        });
+        app.add_plugins((shared, editor)).run()
+    } else {
+        let mut app = App::new();
+        if let Err(error) = game_runtime::configure_game(&mut app, root) {
+            eprintln!("Could not start game project {}: {error}", root.display());
+            return AppExit::error();
+        }
+        app.add_plugins((shared, runtime)).run()
+    }
+}

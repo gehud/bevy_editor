@@ -1,0 +1,706 @@
+//! Reversible edits to the active scene document.
+
+mod clipboard;
+pub(crate) use clipboard::SceneClipboard;
+mod component;
+mod deletion;
+mod field;
+mod hierarchy;
+
+use bevy::{
+    ecs::entity::{EntityHashMap, MapEntities},
+    prelude::*,
+    reflect::TypeRegistry,
+};
+
+pub(crate) use component::ComponentAction;
+use deletion::Deletion;
+pub(crate) use deletion::{DeletedScene, quarantine_deleted_children};
+pub(crate) use field::{
+    CanceledScrub, FieldPreview, ListAction, MapKey, SceneField, cancel_previews, clone_value,
+    entry_defaults, entry_types, field_value, list_item_default, variant_available,
+};
+use hierarchy::HierarchyMove;
+pub(crate) use hierarchy::{HierarchyDrop, RootOrder};
+
+use crate::{
+    editing::{SceneContent, Selection, belongs_to_scene},
+    scene_file::{InactiveScene, SceneDocuments},
+};
+
+pub(crate) enum SceneEdit {
+    Rename(Vec<Entity>, String),
+    ToggleVisibility(Entity),
+    MoveHierarchy(Vec<Entity>, HierarchyDrop),
+    Delete(Vec<Entity>),
+}
+
+#[derive(PartialEq)]
+enum Value {
+    Name(Option<Name>),
+    Visibility(Visibility),
+    Transform(Transform, Option<Entity>),
+}
+
+impl Value {
+    fn matches(&self, world: &World, entity: Entity) -> bool {
+        match self {
+            Self::Name(name) => world.get::<Name>(entity) == name.as_ref(),
+            Self::Visibility(visibility) => world.get::<Visibility>(entity) == Some(visibility),
+            Self::Transform(transform, parent) => {
+                world.get::<Transform>(entity) == Some(transform)
+                    && world.get::<ChildOf>(entity).map(ChildOf::parent) == *parent
+            }
+        }
+    }
+
+    fn write(&self, entity: &mut EntityWorldMut) {
+        match self {
+            Self::Name(Some(name)) => {
+                entity.insert(name.clone());
+            }
+            Self::Name(None) => {
+                entity.remove::<Name>();
+            }
+            Self::Visibility(visibility) => {
+                entity.insert(*visibility);
+            }
+            Self::Transform(transform, _) => {
+                entity
+                    .get_mut::<Transform>()
+                    .unwrap()
+                    .set_if_neq(*transform);
+            }
+        }
+    }
+}
+
+struct Change {
+    entity: Entity,
+    before: Value,
+    after: Value,
+}
+
+enum HistoryEntry {
+    Values(Vec<Change>),
+    Hierarchy(HierarchyMove),
+    Field(field::FieldChange),
+    Overrides {
+        root: Entity,
+        before: crate::scene_instance::InstanceOverrides,
+        after: crate::scene_instance::InstanceOverrides,
+    },
+    Fields(Vec<field::FieldChange>),
+    Component(component::ComponentChange),
+    Deletion(Deletion),
+    Creation {
+        edit: Deletion,
+        previous_selection: Selection,
+    },
+}
+
+pub(crate) struct SceneHistory {
+    entries: Vec<HistoryEntry>,
+    cursor: usize,
+    saved: Option<usize>,
+    generation: u64,
+}
+
+impl Default for SceneHistory {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            cursor: 0,
+            saved: Some(0),
+            generation: 0,
+        }
+    }
+}
+
+impl SceneHistory {
+    pub(crate) fn remap_entities(
+        &mut self,
+        replacements: &EntityHashMap<Entity>,
+        registry: &TypeRegistry,
+    ) {
+        let mut mapper = replacements.clone();
+        for entry in &mut self.entries {
+            match entry {
+                HistoryEntry::Values(changes) => {
+                    for change in changes {
+                        change.entity.map_entities(&mut mapper);
+                        for value in [&mut change.before, &mut change.after] {
+                            if let Value::Transform(_, parent) = value {
+                                parent.map_entities(&mut mapper);
+                            }
+                        }
+                    }
+                }
+                HistoryEntry::Hierarchy(edit) => edit.remap_entities(&mut mapper),
+                HistoryEntry::Overrides { root, .. } => root.map_entities(&mut mapper),
+                HistoryEntry::Field(edit) => edit.remap_entities(&mut mapper, registry),
+                HistoryEntry::Fields(edits) => {
+                    for edit in edits {
+                        edit.remap_entities(&mut mapper, registry);
+                    }
+                }
+                HistoryEntry::Component(edit) => edit.remap_entities(&mut mapper, registry),
+                HistoryEntry::Deletion(edit) => edit.remap_entities(&mut mapper),
+                HistoryEntry::Creation {
+                    edit,
+                    previous_selection,
+                } => {
+                    edit.remap_entities(&mut mapper);
+                    previous_selection.remap(replacements);
+                }
+            }
+        }
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved = Some(self.cursor);
+    }
+
+    pub fn mark_recovered(&mut self) {
+        self.saved = None;
+        self.generation += 1;
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.saved != Some(self.cursor)
+    }
+}
+
+impl SceneEdit {
+    pub fn spawn(
+        world: &mut World,
+        parent: Option<Entity>,
+        bundle: impl Bundle,
+    ) -> Result<Entity, &'static str> {
+        if parent.is_some_and(|parent| !is_authored(world, parent)) {
+            return Err("The parent is no longer in the active scene");
+        }
+        cancel_previews(world);
+        let previous_selection = world.resource::<Selection>().clone();
+        let mut entity = world.spawn((SceneContent, bundle));
+        if let Some(parent) = parent {
+            entity.insert(ChildOf(parent));
+        }
+        let id = entity.id();
+        world.resource_mut::<Selection>().select(id);
+        RootOrder::refresh(world);
+        let documents = world.resource::<SceneDocuments>();
+        let document = documents.tabs[documents.active].id;
+        let Some(edit) = Deletion::prepare(world, &[id], document) else {
+            world.entity_mut(id).despawn();
+            RootOrder::refresh(world);
+            *world.resource_mut::<Selection>() = previous_selection;
+            return Err("The new entity could not be added to scene history");
+        };
+        record(
+            world,
+            HistoryEntry::Creation {
+                edit,
+                previous_selection,
+            },
+        );
+        Ok(id)
+    }
+
+    pub fn commit(self, world: &mut World) -> bool {
+        let authored = match &self {
+            Self::Rename(entities, _)
+            | Self::Delete(entities)
+            | Self::MoveHierarchy(entities, _) => {
+                entities.iter().all(|&entity| is_authored(world, entity))
+            }
+            Self::ToggleVisibility(entity) => is_authored(world, *entity),
+        };
+        if !authored {
+            return false;
+        }
+        let mut changes = match self {
+            Self::Rename(entities, name) => entities
+                .into_iter()
+                .map(|entity| Change {
+                    entity,
+                    before: Value::Name(world.get::<Name>(entity).cloned()),
+                    after: Value::Name(Some(Name::new(name.clone()))),
+                })
+                .collect::<Vec<_>>(),
+            Self::ToggleVisibility(entity) => {
+                let Some(&visibility) = world.get::<Visibility>(entity) else {
+                    return false;
+                };
+                vec![Change {
+                    entity,
+                    before: Value::Visibility(visibility),
+                    after: Value::Visibility(match visibility {
+                        Visibility::Hidden => Visibility::Inherited,
+                        _ => Visibility::Hidden,
+                    }),
+                }]
+            }
+            Self::Delete(entities) => {
+                cancel_previews(world);
+                RootOrder::refresh(world);
+                let documents = world.resource::<SceneDocuments>();
+                let Some(edit) =
+                    Deletion::prepare(world, &entities, documents.tabs[documents.active].id)
+                else {
+                    return false;
+                };
+                if !edit.apply(world, true) {
+                    return false;
+                }
+                record(world, HistoryEntry::Deletion(edit));
+                return true;
+            }
+            Self::MoveHierarchy(entities, target) => {
+                cancel_previews(world);
+                RootOrder::refresh(world);
+                let Some(edit) = HierarchyMove::prepare(world, &entities, target) else {
+                    return false;
+                };
+                if !edit.apply(world, true) {
+                    return false;
+                }
+                record(world, HistoryEntry::Hierarchy(edit));
+                return true;
+            }
+        };
+        if !changes.iter().all(|change| is_active(world, change.entity)) {
+            return false;
+        }
+        changes.retain(|change| change.before != change.after);
+        if changes.is_empty() || !apply_values(world, &changes, true) {
+            return false;
+        }
+        record(world, HistoryEntry::Values(changes));
+        true
+    }
+}
+
+pub(crate) fn change_overrides(
+    world: &mut World,
+    root: Entity,
+    update: impl FnOnce(&mut crate::scene_instance::InstanceOverrides),
+) {
+    use crate::scene_instance::{InstanceOverrides, replace_overrides};
+    let before = world
+        .get::<InstanceOverrides>(root)
+        .cloned()
+        .unwrap_or_default();
+    let mut after = before.clone();
+    update(&mut after);
+    if before != after && replace_overrides(world, root, &after) {
+        record(
+            world,
+            HistoryEntry::Overrides {
+                root,
+                before,
+                after,
+            },
+        );
+    }
+}
+
+fn record(world: &mut World, entry: HistoryEntry) {
+    let discarded = {
+        let mut documents = world.resource_mut::<SceneDocuments>();
+        let history = documents.active_history_mut();
+        if history.saved.is_some_and(|saved| saved > history.cursor) {
+            history.saved = None;
+        }
+        let discarded = history.entries.split_off(history.cursor);
+        history.entries.push(entry);
+        history.cursor += 1;
+        history.generation += 1;
+        discarded
+    };
+    for entry in discarded {
+        if let HistoryEntry::Creation { edit, .. } = entry {
+            edit.discard_parked(world);
+        }
+    }
+}
+
+/// One in-progress transform edit. A group drag is recorded as one history entry.
+#[derive(Resource)]
+pub(crate) struct TransformPreview(Vec<Change>);
+
+impl TransformPreview {
+    #[cfg(test)]
+    pub fn begin(world: &mut World, entity: Entity, initial: Transform, parent: Option<Entity>) {
+        Self::begin_group(world, vec![(entity, initial, parent)]);
+    }
+
+    pub fn begin_group(world: &mut World, initial: Vec<(Entity, Transform, Option<Entity>)>) {
+        cancel_previews(world);
+        let changes: Vec<_> = initial
+            .into_iter()
+            .map(|(entity, transform, parent)| Change {
+                entity,
+                before: Value::Transform(transform, parent),
+                after: Value::Transform(transform, parent),
+            })
+            .collect();
+        let preview = Self(changes);
+        if !preview.0.is_empty() && preview.is_current(world) {
+            world.insert_resource(preview);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn update(world: &mut World, entity: Entity, next: Transform) {
+        Self::update_group(world, vec![(entity, next)]);
+    }
+
+    pub fn update_group(world: &mut World, next: Vec<(Entity, Transform)>) {
+        let Some(mut preview) = world.remove_resource::<Self>() else {
+            return;
+        };
+        if preview.0.len() == next.len()
+            && preview
+                .0
+                .iter()
+                .zip(&next)
+                .all(|(change, (entity, _))| change.entity == *entity)
+            && preview.is_current(world)
+        {
+            for (change, (entity, transform)) in preview.0.iter_mut().zip(next) {
+                if let Value::Transform(current, _) = &mut change.after {
+                    world
+                        .get_mut::<Transform>(entity)
+                        .unwrap()
+                        .set_if_neq(transform);
+                    *current = transform;
+                }
+            }
+        }
+        world.insert_resource(preview);
+    }
+
+    pub fn finish(world: &mut World, commit: bool) {
+        let Some(preview) = world.remove_resource::<Self>() else {
+            return;
+        };
+        if commit && preview.is_current(world) {
+            let changes: Vec<_> = preview
+                .0
+                .into_iter()
+                .filter(|change| change.before != change.after)
+                .collect();
+            if !changes.is_empty() {
+                record(world, HistoryEntry::Values(changes));
+            }
+        } else {
+            for change in preview.0 {
+                if change.before != change.after
+                    && is_active(world, change.entity)
+                    && change.after.matches(world, change.entity)
+                {
+                    change.before.write(&mut world.entity_mut(change.entity));
+                }
+            }
+        }
+    }
+
+    fn is_current(&self, world: &World) -> bool {
+        self.0.iter().all(|change| {
+            is_authored(world, change.entity) && change.after.matches(world, change.entity)
+        })
+    }
+}
+
+pub(crate) fn step_history(world: &mut World, redo: bool) {
+    cancel_previews(world);
+    world.resource_scope(|world, mut documents: Mut<SceneDocuments>| {
+        // Failed and empty steps leave the scene and the history cursor untouched.
+        let history = &documents.tabs[documents.active].history;
+        let index = if redo {
+            history.cursor
+        } else {
+            let Some(index) = history.cursor.checked_sub(1) else {
+                return;
+            };
+            index
+        };
+        let Some(entry) = history.entries.get(index) else {
+            return;
+        };
+        let applied = match entry {
+            HistoryEntry::Hierarchy(edit) => {
+                RootOrder::refresh(world);
+                edit.apply(world, redo)
+            }
+            HistoryEntry::Values(changes) => apply_values(world, changes, redo),
+            HistoryEntry::Overrides {
+                root,
+                before,
+                after,
+            } => crate::scene_instance::replace_overrides(
+                world,
+                *root,
+                if redo { after } else { before },
+            ),
+            HistoryEntry::Field(edit) => edit.apply(world, redo),
+            HistoryEntry::Fields(edits) => field::apply_fields(world, edits, redo),
+            HistoryEntry::Component(edit) => edit.apply(world, redo),
+            HistoryEntry::Deletion(edit) => {
+                RootOrder::refresh(world);
+                edit.apply(world, redo)
+            }
+            HistoryEntry::Creation {
+                edit,
+                previous_selection,
+            } => {
+                RootOrder::refresh(world);
+                let applied = edit.apply(world, !redo);
+                if applied && !redo {
+                    deletion::restore_selection(world, previous_selection);
+                }
+                applied
+            }
+        };
+        if !applied {
+            warn!("Cannot replay a scene edit because its targets have changed");
+            return;
+        }
+        let history = documents.active_history_mut();
+        history.cursor = index + usize::from(redo);
+        history.generation += 1;
+    });
+}
+
+fn apply_values(world: &mut World, changes: &[Change], forward: bool) -> bool {
+    if !changes.iter().all(|change| {
+        let expected = if forward {
+            &change.before
+        } else {
+            &change.after
+        };
+        is_active(world, change.entity) && expected.matches(world, change.entity)
+    }) {
+        return false;
+    }
+    for change in changes {
+        let value = if forward {
+            &change.after
+        } else {
+            &change.before
+        };
+        value.write(&mut world.entity_mut(change.entity));
+    }
+    true
+}
+
+fn is_authored(world: &World, entity: Entity) -> bool {
+    is_active(world, entity)
+        && world
+            .get::<crate::scene_instance::InstanceMember>(entity)
+            .is_none()
+}
+
+fn is_active(world: &World, entity: Entity) -> bool {
+    world.get_entity(entity).is_ok_and(|entity| {
+        belongs_to_scene(entity)
+            && !entity.contains::<InactiveScene>()
+            && !entity.contains::<DeletedScene>()
+            && !entity.contains::<bevy::ecs::entity_disabling::Disabled>()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editing::EditorOnly;
+
+    #[test]
+    fn batch_edits_restore_missing_names_and_track_saved_history() {
+        let mut world = World::new();
+        world.init_resource::<SceneDocuments>();
+        let named = world
+            .spawn((Transform::default(), Name::new("Before")))
+            .id();
+        let unnamed = world.spawn(Transform::default()).id();
+
+        SceneEdit::Rename(vec![named, unnamed], "After".into()).commit(&mut world);
+        world
+            .resource_mut::<SceneDocuments>()
+            .active_history_mut()
+            .mark_saved();
+
+        step_history(&mut world, false);
+        assert_eq!(world.get::<Name>(named).unwrap().as_str(), "Before");
+        assert!(world.get::<Name>(unnamed).is_none());
+        assert!(
+            world.resource::<SceneDocuments>().tabs[0]
+                .history
+                .is_dirty()
+        );
+
+        step_history(&mut world, true);
+        assert_eq!(world.get::<Name>(unnamed).unwrap().as_str(), "After");
+        assert!(
+            !world.resource::<SceneDocuments>().tabs[0]
+                .history
+                .is_dirty()
+        );
+
+        step_history(&mut world, false);
+        SceneEdit::Rename(vec![named], "Different branch".into()).commit(&mut world);
+        step_history(&mut world, true);
+        assert_eq!(
+            world.get::<Name>(named).unwrap().as_str(),
+            "Different branch"
+        );
+        assert!(
+            world.resource::<SceneDocuments>().tabs[0]
+                .history
+                .is_dirty()
+        );
+    }
+
+    #[test]
+    fn creation_replays_and_discards_an_abandoned_parked_entity() {
+        let mut world = World::new();
+        world.register_disabling_component::<DeletedScene>();
+        world.init_resource::<SceneDocuments>();
+        world.init_resource::<RootOrder>();
+        world.init_resource::<Selection>();
+        let parent = world.spawn((Transform::IDENTITY, Name::new("Parent"))).id();
+        world.resource_mut::<Selection>().select(parent);
+
+        let created = SceneEdit::spawn(&mut world, Some(parent), Transform::IDENTITY).unwrap();
+        assert_eq!(world.resource::<Selection>().primary(), Some(created));
+        step_history(&mut world, false);
+        assert!(world.get::<DeletedScene>(created).is_some());
+        assert!(world.get::<Children>(parent).is_none());
+        assert_eq!(world.resource::<Selection>().primary(), Some(parent));
+        assert!(
+            !world.resource::<SceneDocuments>().tabs[0]
+                .history
+                .is_dirty()
+        );
+
+        step_history(&mut world, true);
+        assert_eq!(world.get::<ChildOf>(created).unwrap().parent(), parent);
+        assert_eq!(world.resource::<Selection>().primary(), Some(created));
+        step_history(&mut world, false);
+        assert!(SceneEdit::Rename(vec![parent], "Renamed".into()).commit(&mut world));
+        assert!(world.get_entity(created).is_err());
+        step_history(&mut world, true);
+        assert!(world.get::<Children>(parent).is_none());
+    }
+
+    #[test]
+    fn transform_preview_commits_only_the_final_value_as_one_edit() {
+        let mut world = World::new();
+        world.init_resource::<SceneDocuments>();
+        let parent = world.spawn(Transform::from_xyz(4., 5., 6.)).id();
+        let initial = Transform::from_xyz(1., 2., 3.);
+        let entity = world.spawn((initial, ChildOf(parent))).id();
+        let final_transform = initial.with_translation(Vec3::Y);
+
+        TransformPreview::begin(&mut world, entity, initial, Some(parent));
+        TransformPreview::update(&mut world, entity, initial.with_translation(Vec3::X));
+        TransformPreview::update(&mut world, entity, final_transform);
+        assert_eq!(world.get::<Transform>(entity), Some(&final_transform));
+        assert!(
+            !world.resource::<SceneDocuments>().tabs[0]
+                .history
+                .is_dirty()
+        );
+
+        TransformPreview::finish(&mut world, true);
+        assert!(
+            world.resource::<SceneDocuments>().tabs[0]
+                .history
+                .is_dirty()
+        );
+        step_history(&mut world, false);
+        assert_eq!(world.get::<Transform>(entity), Some(&initial));
+        assert!(
+            !world.resource::<SceneDocuments>().tabs[0]
+                .history
+                .is_dirty()
+        );
+        step_history(&mut world, true);
+        assert_eq!(world.get::<Transform>(entity), Some(&final_transform));
+        assert_eq!(world.get::<ChildOf>(entity).unwrap().parent(), parent);
+    }
+
+    #[test]
+    fn canceled_or_unchanged_transform_preview_leaves_history_untouched() {
+        let mut world = World::new();
+        world.init_resource::<SceneDocuments>();
+        let initial = Transform::IDENTITY;
+        let entity = world.spawn(initial).id();
+        let changed = initial.with_translation(Vec3::X);
+
+        TransformPreview::begin(&mut world, entity, initial, None);
+        TransformPreview::update(&mut world, entity, changed);
+        TransformPreview::finish(&mut world, false);
+        TransformPreview::update(&mut world, entity, changed);
+        TransformPreview::finish(&mut world, true);
+        assert_eq!(world.get::<Transform>(entity), Some(&initial));
+
+        TransformPreview::begin(&mut world, entity, initial, None);
+        TransformPreview::update(&mut world, entity, changed);
+        TransformPreview::update(&mut world, entity, initial);
+        TransformPreview::finish(&mut world, true);
+        assert!(
+            !world.resource::<SceneDocuments>().tabs[0]
+                .history
+                .is_dirty()
+        );
+    }
+
+    #[test]
+    fn undo_restores_explicit_visibility_and_clears_the_dirty_marker() {
+        let mut world = World::new();
+        world.init_resource::<SceneDocuments>();
+        let entity = world
+            .spawn((Transform::default(), Visibility::Visible))
+            .id();
+
+        SceneEdit::ToggleVisibility(entity).commit(&mut world);
+        assert_eq!(world.get::<Visibility>(entity), Some(&Visibility::Hidden));
+        assert!(
+            world.resource::<SceneDocuments>().tabs[0]
+                .history
+                .is_dirty()
+        );
+
+        step_history(&mut world, false);
+        assert_eq!(world.get::<Visibility>(entity), Some(&Visibility::Visible));
+        assert!(
+            !world.resource::<SceneDocuments>().tabs[0]
+                .history
+                .is_dirty()
+        );
+
+        step_history(&mut world, true);
+        assert_eq!(world.get::<Visibility>(entity), Some(&Visibility::Hidden));
+    }
+
+    #[test]
+    fn batch_edit_rejects_an_invalid_target_before_changing_any_names() {
+        let mut world = World::new();
+        world.init_resource::<SceneDocuments>();
+        let authored = world.spawn(Transform::default()).id();
+        let editor = world.spawn((EditorOnly, Transform::default())).id();
+        SceneEdit::Rename(vec![authored, editor], "After".into()).commit(&mut world);
+        assert!(world.get::<Name>(authored).is_none());
+        assert!(
+            !world.resource::<SceneDocuments>().tabs[0]
+                .history
+                .is_dirty()
+        );
+    }
+}

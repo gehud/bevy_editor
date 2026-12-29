@@ -1,0 +1,2380 @@
+//! The Inspector's component cards and selection-aware panel layout.
+//!
+//! The cards are rebuilt only when the shown entity, its set of components, a card's collapsed
+//! state, filter or reflected field layout changes. Each field widget carries a [`FieldBinding`] (component type plus
+//! reflection path); every frame [`refresh_inspector_fields`] copies the world's values into the
+//! widgets (except the one being typed into), and edits are written back through reflection.
+//!
+//! - Numbers, `bool`s, `String`s, `Vec2`/`Vec3`/`Vec4` and `Quat`s (as Euler angles in degrees)
+//!   are editable. Structs and tuple structs nest, and enum variants can be chosen when their
+//!   fields have registered defaults. Supported collections and typed asset handles are editable.
+//! - `Name` is edited as text.
+//! - Click a card header to collapse it (remembered per component type).
+//! - The filter field hides cards whose name doesn't contain its text.
+
+use std::any::TypeId;
+
+use bevy::{
+    asset::{AssetPath, ReflectHandle},
+    ecs::{
+        component::{ComponentId, ComponentInfo, Components},
+        world::EntityRef,
+    },
+    feathers::{
+        controls::{
+            FeathersCheckbox, FeathersMenuItem, FeathersNumberInput, FeathersTextInput,
+            FeathersTextInputContainer, NumberInputValue, text_input_placeholder,
+        },
+        display::caption as menu_caption,
+        palette,
+        theme::ThemeToken,
+        tokens as feathers_tokens,
+    },
+    input::keyboard::{Key, KeyboardInput},
+    input_focus::{FocusLost, FocusedInput, InputFocus},
+    picking::events::PointerClick,
+    platform::collections::HashSet,
+    prelude::*,
+    reflect::{ReflectRef, TypeRegistry},
+    text::EditableText,
+    ui::{Checked, InteractionDisabled, UiGlobalTransform},
+    ui_widgets::{Activate, Button, ScrollArea, ValueChange},
+    window::WindowFocused,
+};
+
+use crate::{
+    editing::{SceneContent, SceneFilter, Selection},
+    extensions::{EditorAppExt, Extensions, FieldEditorContext},
+    scene_edit::{
+        CanceledScrub, ComponentAction, FieldPreview, ListAction, MapKey, SceneEdit, SceneField,
+        clone_value, entry_defaults, entry_types, field_value, list_item_default,
+        variant_available,
+    },
+    scene_instance::{InstanceMember, InstanceOverrides, OverrideProblems, supports_override},
+    ui::icons,
+};
+
+use super::{
+    asset_browser::{Catalog, Inspections, compatible_assets},
+    dock::DockRoot,
+    style::{Weight, colors, icon_sq, ink, text},
+    widgets::{PopupMenu, filter_bar, scroll_to_focused_item, show_popup_menu, wide_button},
+};
+
+/// Nesting depth below which structs are no longer expanded.
+const MAX_DEPTH: usize = 4;
+/// Longest read-only value text, in characters.
+const MAX_TEXT: usize = 80;
+
+mod audio_preview;
+mod import;
+mod instances;
+mod model_preview;
+use instances::InstanceView;
+pub(super) use model_preview::render_preview_models;
+
+pub(super) use import::{
+    AssetSelection, AssetTarget, activate_asset, create_scene_asset, finish_asset_change,
+    finish_source_import, import_source, refresh_asset_preview, select_asset, sync_import_settings,
+};
+
+pub(super) fn register_extensions(app: &mut App) {
+    app.register_asset_preview::<WorldAsset, _>(|server, path| {
+        model_preview::model_node(model_preview::PreviewAsset::Scene(server.load(path)))
+    })
+    .register_asset_preview::<StandardMaterial, _>(|server, path| {
+        model_preview::model_node(model_preview::PreviewAsset::Material(server.load(path)))
+    })
+    .register_asset_preview::<bevy::audio::AudioSource, _>(|server, path| {
+        audio_preview::content(server.load(path))
+    })
+    .add_systems(
+        PostUpdate,
+        audio_preview::cleanup.after(bevy::ui::UiSystems::Layout),
+    )
+    .register_field_editor::<GlobalTransform, _>(|ctx, _| {
+        let rows = ["Translation", "Rotation", "Scale"]
+            .into_iter()
+            .enumerate()
+            .map(|(part, caption)| {
+                let axes = (0..3)
+                    .map(|axis| {
+                        let kind = FieldKind::GlobalPart { part, axis };
+                        FieldBinding::new(ctx.entity, ctx.component, String::new(), kind)
+                    })
+                    .collect();
+                vector_field(Some(caption.to_owned()), axes, false)
+            })
+            .collect::<Vec<_>>();
+        bsn! { Node { flex_direction: FlexDirection::Column } Children [ {rows} ] }
+    });
+}
+
+pub(super) fn inspector_content() -> impl Scene {
+    bsn! {
+        Node {
+            flex_grow: 1.0,
+            min_height: px(0),
+            flex_direction: FlexDirection::Column,
+        }
+        BackgroundColor(colors::PANE_BG)
+        Children [
+            @entity_content()
+            --
+            @import::content()
+        ]
+    }
+}
+
+#[derive(Component, Clone, Default)]
+pub(super) struct EntityInspector;
+
+/// Filter, "Add Component" and the component cards.
+fn entity_content() -> impl Scene {
+    bsn! {
+        EntityInspector
+        Node {
+            flex_grow: 1.0,
+            min_height: px(0),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(8),
+            padding: UiRect::all(px(6)),
+        }
+        Children [
+            Node { flex_direction: FlexDirection::Column, row_gap: px(6), width: percent(100) }
+            Children [
+                @filter_bar()
+                InspectorFilter
+                --
+                @wide_button(icons::PACKAGE_PLUS, "Add Component")
+                AddComponentButton
+                on(open_add_component)
+            ]
+            --
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(6),
+                width: percent(100),
+                flex_grow: 1.0,
+                min_height: px(0),
+                overflow: Overflow::scroll_y(),
+            }
+            ScrollArea
+            InspectorBody
+        ]
+        BackgroundColor(colors::PANE_BG)
+    }
+}
+
+/// The container the cards are rebuilt into.
+#[derive(Component, Clone, Default)]
+pub(super) struct InspectorBody;
+
+/// Marks the Inspector's filter bar (the text input is inside it).
+#[derive(Component, Clone, Default)]
+pub(super) struct InspectorFilter;
+
+/// Component card state.
+#[derive(Resource, Default)]
+pub struct InspectorState {
+    /// Component types whose cards are collapsed.
+    collapsed: HashSet<TypeId>,
+    /// The filter text, trimmed and lowercased.
+    filter: String,
+}
+
+/// What the cards were last built from.
+#[derive(PartialEq, Default)]
+pub(super) struct Shown {
+    entity: Option<Entity>,
+    /// The listed components and whether each card is collapsed.
+    cards: Vec<(ComponentId, bool)>,
+    field_shapes: Vec<FieldShape>,
+    instance: InstanceView,
+    selection: Vec<Entity>,
+}
+
+#[derive(PartialEq)]
+enum FieldShape {
+    Variant(usize),
+    Collection(usize),
+    MapEntry(MapKey),
+}
+
+fn collect_field_shapes(
+    value: &dyn PartialReflect,
+    depth: usize,
+    shapes: &mut Vec<FieldShape>,
+    registry: &TypeRegistry,
+) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let visit = |child| collect_field_shapes(child, depth + 1, shapes, registry);
+    match value.reflect_ref() {
+        ReflectRef::Struct(value) => value.iter_fields().map(|(_, child)| child).for_each(visit),
+        ReflectRef::TupleStruct(value) => value.iter_fields().for_each(visit),
+        ReflectRef::Tuple(value) => value.iter_fields().for_each(visit),
+        ReflectRef::Enum(value) => {
+            shapes.push(FieldShape::Variant(value.variant_index()));
+            for field in value.iter_fields() {
+                collect_field_shapes(field.value(), depth + 1, shapes, registry);
+            }
+        }
+        ReflectRef::List(value) => {
+            shapes.push(FieldShape::Collection(value.len()));
+            for item in value.iter() {
+                collect_field_shapes(item, depth + 1, shapes, registry);
+            }
+        }
+        ReflectRef::Map(map) => {
+            shapes.push(FieldShape::Collection(map.len()));
+            for (key, value) in map.iter() {
+                if let Some(key) = editable_map_key(key, "", registry) {
+                    shapes.push(FieldShape::MapEntry(key));
+                    collect_field_shapes(value, depth + 1, shapes, registry);
+                }
+            }
+        }
+        ReflectRef::Array(value) => value.iter().for_each(visit),
+        _ => {}
+    }
+}
+
+/// Copies the Components filter field's text into [`InspectorState::filter`].
+pub(super) fn read_inspector_filter(
+    inputs: Query<(Entity, &EditableText), Changed<EditableText>>,
+    filter_bars: Query<(), With<InspectorFilter>>,
+    parents: Query<&ChildOf>,
+    mut state: ResMut<InspectorState>,
+) {
+    for (input, text) in &inputs {
+        if parents
+            .iter_ancestors(input)
+            .any(|ancestor| filter_bars.contains(ancestor))
+        {
+            let filter = text.value().to_string().trim().to_lowercase();
+            if state.filter != filter {
+                state.filter = filter;
+            }
+        }
+    }
+}
+
+/// A component's card title: its short type name.
+fn card_title(info: &ComponentInfo, registry: &TypeRegistry) -> String {
+    info.type_id()
+        .and_then(|type_id| registry.get(type_id))
+        .map(|registration| {
+            registration
+                .type_info()
+                .type_path_table()
+                .short_path()
+                .to_owned()
+        })
+        .unwrap_or_else(|| info.name().shortname().to_string())
+}
+
+/// Rebuilds the cards when the shown entity or its components change.
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
+pub(super) fn sync_inspector(
+    mut commands: Commands,
+    body: Single<Entity, With<InspectorBody>>,
+    selection: Res<Selection>,
+    entities: Query<EntityRef, crate::editing::SceneFilter>,
+    components: &Components,
+    registry: Res<AppTypeRegistry>,
+    state: Res<InspectorState>,
+    extensions: Res<Extensions>,
+    mut last: Local<Option<Shown>>,
+) {
+    let registry = registry.read();
+    let entity = selection.primary().and_then(|e| entities.get(e).ok());
+
+    let mut cards: Vec<(ComponentId, &ComponentInfo, String)> = Vec::new();
+    if let Some(entity) = entity {
+        for &id in entity.archetype().components() {
+            if selection.entities().iter().any(|&entity| {
+                !entities
+                    .get(entity)
+                    .is_ok_and(|entity| entity.contains_id(id))
+            }) {
+                continue;
+            }
+            let Some(info) = components.get_info(id) else {
+                continue;
+            };
+            if info.type_id().is_some_and(|id| {
+                [
+                    TypeId::of::<bevy::gltf::GltfSceneEntityKey>(),
+                    TypeId::of::<SceneContent>(),
+                    TypeId::of::<InstanceMember>(),
+                    TypeId::of::<InstanceOverrides>(),
+                    TypeId::of::<OverrideProblems>(),
+                ]
+                .contains(&id)
+            }) {
+                continue;
+            }
+            let title = card_title(info, &registry);
+            if title.to_lowercase().contains(&state.filter) {
+                cards.push((id, info, title));
+            }
+        }
+        // `Name` and `Transform` come first, as in other editors; the rest keep their order.
+        let rank = |info: &ComponentInfo| match info.type_id() {
+            Some(t) if t == TypeId::of::<Name>() => 0,
+            Some(t) if t == TypeId::of::<Transform>() => 1,
+            _ => 2,
+        };
+        cards.sort_by_key(|(_, info, _)| rank(info));
+    }
+    let is_collapsed =
+        |info: &ComponentInfo| info.type_id().is_some_and(|t| state.collapsed.contains(&t));
+    let mut field_shapes = Vec::new();
+    if let Some(entity) = entity {
+        for (_, info, _) in &cards {
+            if !is_collapsed(info)
+                && let Some(type_id) = info.type_id()
+                && let Some(component) = registry.get_type_data::<ReflectComponent>(type_id)
+                && let Some(value) = component.reflect(entity)
+            {
+                collect_field_shapes(value.as_partial_reflect(), 0, &mut field_shapes, &registry);
+            }
+        }
+    }
+    let instance = entity
+        .map(|entity| InstanceView::read(entity, &entities))
+        .unwrap_or_default();
+    let shown = Shown {
+        instance,
+        field_shapes,
+        selection: selection.entities().to_vec(),
+        entity: entity.map(|e| e.id()),
+        cards: cards
+            .iter()
+            .map(|(id, info, _)| (*id, is_collapsed(info)))
+            .collect(),
+    };
+    if last.as_ref() == Some(&shown) {
+        return;
+    }
+
+    let mut scenes = shown.instance.controls();
+    let cards: Vec<Box<dyn Scene>> = match entity {
+        None => vec![Box::new(note("Nothing selected"))],
+        Some(_) if cards.is_empty() => vec![Box::new(note("No matching components"))],
+        Some(entity) => cards
+            .into_iter()
+            .map(|(_, info, title)| {
+                card(
+                    entity,
+                    info,
+                    title,
+                    is_collapsed(info),
+                    &registry,
+                    selection.entities(),
+                    &extensions,
+                )
+            })
+            .collect(),
+    };
+    scenes.extend(cards);
+    commands
+        .entity(*body)
+        .despawn_related::<Children>()
+        .apply_scene(bsn! { Children [ {scenes} ] });
+    *last = Some(shown);
+}
+
+/// A dim one-line message in place of the cards.
+fn note(message: &'static str) -> impl Scene {
+    bsn! {
+        @text(message, 12.0, Weight::Regular, ink::DIM)
+        Node { margin: UiRect::axes(px(6), px(4)) }
+    }
+}
+
+#[derive(Component, Default, Clone)]
+struct AddComponentButton;
+
+#[derive(Component, Clone, Copy)]
+struct ComponentMenuItem {
+    entity: Entity,
+    type_id: TypeId,
+    action: ComponentAction,
+}
+
+#[derive(Component, Clone, Copy)]
+struct CardActions {
+    entity: Entity,
+    type_id: TypeId,
+}
+
+fn component_menu_item(action: ComponentMenuItem, title: String) -> Box<dyn Scene> {
+    Box::new(bsn! {
+        @FeathersMenuItem { @caption: bsn! { @menu_caption(title) Pickable::IGNORE } }
+        Node { flex_shrink: 0.0 }
+        action
+        on(apply_component_action)
+        on(scroll_to_focused_item)
+    })
+}
+
+fn apply_component_action(
+    event: On<Activate>,
+    menu: Query<&ComponentMenuItem>,
+    mut commands: Commands,
+) {
+    if let Ok(&item) = menu.get(event.entity) {
+        commands.queue(move |world: &mut World| {
+            item.action.commit(world, item.entity, item.type_id);
+        });
+    }
+}
+
+type PopupRoot<'w, 's> =
+    Single<'w, 's, (Entity, &'static ComputedNode, &'static UiGlobalTransform), With<DockRoot>>;
+
+#[expect(clippy::too_many_arguments, reason = "a Bevy observer")]
+fn open_add_component(
+    event: On<Activate>,
+    buttons: Query<(&ComputedNode, &UiGlobalTransform), With<AddComponentButton>>,
+    root: PopupRoot,
+    menus: Query<Entity, With<PopupMenu>>,
+    selection: Res<Selection>,
+    entities: Query<EntityRef, SceneFilter>,
+    components: &Components,
+    registry: Res<AppTypeRegistry>,
+    mut commands: Commands,
+) {
+    let Ok((node, transform)) = buttons.get(event.entity) else {
+        return;
+    };
+    let mut items = Vec::new();
+    let selected = selection
+        .primary()
+        .and_then(|id| entities.get(id).ok())
+        .filter(|entity| !entity.contains::<InstanceMember>());
+    if let Some(entity) = selected {
+        let registry = registry.read();
+        let mut choices: Vec<_> = registry
+            .iter()
+            .filter(|registration| {
+                registration.data::<ReflectResource>().is_none()
+                    && !registration
+                        .type_info()
+                        .type_path()
+                        .starts_with("bevy_editor::ui::")
+                    && registration.type_id() != TypeId::of::<InstanceOverrides>()
+                    && ComponentAction::Add.available(entity, components, registration)
+            })
+            .map(|registration| {
+                let path = registration.type_info().type_path_table();
+                (path.short_path(), path.path(), registration.type_id())
+            })
+            .collect();
+        choices.sort_unstable();
+        for (index, &(short, full, type_id)) in choices.iter().enumerate() {
+            let duplicate = index.checked_sub(1).is_some_and(|i| choices[i].0 == short)
+                || choices
+                    .get(index + 1)
+                    .is_some_and(|choice| choice.0 == short);
+            let action = ComponentMenuItem {
+                entity: entity.id(),
+                type_id,
+                action: ComponentAction::Add,
+            };
+            items.push(component_menu_item(
+                action,
+                if duplicate { full } else { short }.to_owned(),
+            ));
+        }
+    }
+    let empty = if selected.is_some() {
+        "No components to add"
+    } else {
+        "Select an entity"
+    };
+    show_component_menu(node, transform, *root, &menus, items, empty, &mut commands);
+}
+
+#[expect(clippy::too_many_arguments, reason = "a Bevy observer")]
+fn open_card_actions(
+    event: On<Activate>,
+    buttons: Query<(&CardActions, &ComputedNode, &UiGlobalTransform)>,
+    root: PopupRoot,
+    menus: Query<Entity, With<PopupMenu>>,
+    entities: Query<EntityRef, SceneFilter>,
+    components: &Components,
+    registry: Res<AppTypeRegistry>,
+    mut commands: Commands,
+) {
+    let Ok((&CardActions { entity, type_id }, node, transform)) = buttons.get(event.entity) else {
+        return;
+    };
+    let registry = registry.read();
+    let mut items = Vec::new();
+    if let Ok(target) = entities.get(entity)
+        && let Some(registration) = registry.get(type_id)
+    {
+        for (action, title) in [
+            (ComponentAction::Reset, "Reset"),
+            (ComponentAction::Remove, "Remove"),
+        ] {
+            if action.available(target, components, registration) {
+                items.push(component_menu_item(
+                    ComponentMenuItem {
+                        entity,
+                        type_id,
+                        action,
+                    },
+                    title.to_owned(),
+                ));
+            }
+        }
+    }
+    show_component_menu(
+        node,
+        transform,
+        *root,
+        &menus,
+        items,
+        "No component actions available",
+        &mut commands,
+    );
+}
+
+fn show_component_menu(
+    node: &ComputedNode,
+    transform: &UiGlobalTransform,
+    root: (Entity, &ComputedNode, &UiGlobalTransform),
+    menus: &Query<Entity, With<PopupMenu>>,
+    mut items: Vec<Box<dyn Scene>>,
+    empty: &'static str,
+    commands: &mut Commands,
+) {
+    if items.is_empty() {
+        items.push(Box::new(bsn! {
+            @FeathersMenuItem { @caption: bsn! { @menu_caption(empty) Pickable::IGNORE } }
+            InteractionDisabled
+        }));
+    }
+    let anchor = Rect::from_center_size(
+        transform.translation * node.inverse_scale_factor,
+        node.size() * node.inverse_scale_factor,
+    );
+    show_popup_menu("Component Menu", anchor, root, menus, items, commands);
+}
+
+// --- Cards ------------------------------------------------------------------------------------
+
+/// Identifies the component type a card header collapses.
+#[derive(Component, Clone, Copy)]
+struct CardToggle(TypeId);
+
+impl Default for CardToggle {
+    fn default() -> Self {
+        Self(TypeId::of::<()>())
+    }
+}
+
+/// One component's card: a header (click to collapse) and its fields.
+fn card(
+    entity: EntityRef,
+    info: &ComponentInfo,
+    title: String,
+    collapsed: bool,
+    registry: &TypeRegistry,
+    selection: &[Entity],
+    extensions: &Extensions,
+) -> Box<dyn Scene> {
+    let type_id = info.type_id();
+    let reflected = type_id.and_then(|t| {
+        let reflect = registry.get_type_data::<ReflectComponent>(t)?;
+        Some((t, reflect.reflect(entity)?))
+    });
+
+    let member = entity.get::<InstanceMember>();
+    let allow_overrides =
+        selection.len() == 1 && member.is_some_and(|member| member.source.is_some());
+    let editable = member.is_none() || allow_overrides;
+
+    let mut fields: Vec<Box<dyn Scene>> = match reflected {
+        None => vec![Box::new(bsn! {
+            @text("Not reflected", 11.0, Weight::Regular, ink::DIM)
+        })],
+        Some((t, value))
+            if (selection.len() == 1 || t == TypeId::of::<GlobalTransform>())
+                && extensions.field(t).is_some() =>
+        {
+            let context = FieldEditorContext {
+                entity: entity.id(),
+                component: t,
+                editable: info.mutable()
+                    && member.is_none()
+                    && t != TypeId::of::<GlobalTransform>(),
+            };
+            vec![extensions.field(t).unwrap()(
+                context,
+                value.as_partial_reflect(),
+            )]
+        }
+        Some((t, _)) if t == TypeId::of::<Name>() => {
+            let mut binding = FieldBinding::new(entity.id(), t, String::new(), FieldKind::Name);
+            binding.peers.extend(
+                selection
+                    .iter()
+                    .copied()
+                    .filter(|&other| other != entity.id()),
+            );
+            vec![text_field(None, binding, editable)]
+        }
+        Some((t, value)) => {
+            let cx = FieldCx {
+                entity: entity.id(),
+                component: t,
+                editable: info.mutable() && editable,
+                override_only: allow_overrides,
+                registry,
+                selection,
+                map_keys: Vec::new(),
+            };
+            struct_fields(value.as_partial_reflect(), "", &cx, 0)
+        }
+    };
+
+    let read_only_reason = match type_id {
+        Some(t) if t == TypeId::of::<GlobalTransform>() => Some("Computed from the hierarchy"),
+        _ if reflected.is_some() && !info.mutable() => Some("Immutable component"),
+        _ => None,
+    };
+    if let Some(reason) = read_only_reason {
+        fields.insert(
+            0,
+            Box::new(bsn! {
+                @text(reason, 11.0, Weight::Regular, ink::DIM)
+            }),
+        );
+    }
+
+    let is_transform = type_id
+        .is_some_and(|t| t == TypeId::of::<Transform>() || t == TypeId::of::<GlobalTransform>());
+    let kind_icon = if is_transform {
+        icons::MOVE_3D_SMALL
+    } else {
+        icons::BOX
+    };
+    let chevron = if collapsed {
+        icons::CHEVRON_RIGHT
+    } else {
+        icons::CHEVRON_DOWN
+    };
+    let toggle = CardToggle(type_id.unwrap_or(TypeId::of::<()>()));
+    let actions: Box<dyn Scene> = if let Some(type_id) = type_id.filter(|_| member.is_none()) {
+        let target = CardActions {
+            entity: entity.id(),
+            type_id,
+        };
+        Box::new(bsn! {
+            Button
+            Node { width: px(18), height: px(18), align_items: AlignItems::Center, justify_content: JustifyContent::Center }
+            target
+            on(open_card_actions)
+            Children [ @icon_sq(icons::ELLIPSIS, 15.0, ink::C4C4) Pickable::IGNORE ]
+        })
+    } else {
+        Box::new(bsn! { @icon_sq(icons::ELLIPSIS, 15.0, ink::DIM) Pickable::IGNORE })
+    };
+
+    let mut children: Vec<Box<dyn Scene>> = vec![Box::new(bsn! {
+        Button
+        Node {
+            height: px(26),
+            width: percent(100),
+            padding: UiRect::horizontal(px(8)),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween,
+            border_radius: BorderRadius::top(px(5)),
+        }
+        BackgroundColor(colors::ITEM_BG)
+        toggle
+        on(toggle_card)
+        Children [
+            @icon_sq(chevron, 15.0, ink::C4C4)
+            Pickable::IGNORE
+            --
+            Node { column_gap: px(5), align_items: AlignItems::Center, min_width: px(0) }
+            Pickable::IGNORE
+            Children [
+                @icon_sq(kind_icon, 13.0, ink::C4C4)
+                Pickable::IGNORE
+                --
+                @text(title, 12.0, Weight::Medium, ink::DCDC)
+                TextShadow { offset: Vec2::new(0.0, 1.0), color: Color::srgba(0.0, 0.0, 0.0, 0.2) }
+                Pickable::IGNORE
+            ]
+            --
+            @{actions}
+        ]
+    })];
+    if !collapsed {
+        children.push(Box::new(bsn! {
+            Node {
+                width: percent(100),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(4),
+                padding: UiRect { left: px(7), right: px(7), top: px(5), bottom: px(7) },
+            }
+            Children [ {fields} ]
+        }));
+    }
+
+    Box::new(bsn! {
+        Node {
+            width: percent(100),
+            flex_shrink: 0.0,
+            flex_direction: FlexDirection::Column,
+            overflow: Overflow::clip(),
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::all(px(5)),
+        }
+        BackgroundColor(colors::PANE_BG)
+        BorderColor { top: colors::ITEM_BORDER, bottom: colors::ITEM_BORDER, left: colors::ITEM_BORDER, right: colors::ITEM_BORDER }
+        BoxShadow(vec![ShadowStyle {
+            color: Color::srgba(0.0, 0.0, 0.0, 0.88),
+            x_offset: px(0),
+            y_offset: px(0),
+            spread_radius: px(0),
+            blur_radius: px(1),
+        }])
+        Children [ {children} ]
+    })
+}
+
+fn toggle_card(
+    mut click: On<PointerClick>,
+    toggles: Query<&CardToggle>,
+    mut state: ResMut<InspectorState>,
+) {
+    let Ok(CardToggle(type_id)) = toggles.get(click.entity) else {
+        return;
+    };
+    click.propagate(false);
+    if click.button == PointerButton::Primary && !state.collapsed.remove(type_id) {
+        state.collapsed.insert(*type_id);
+    }
+}
+
+// --- Fields -----------------------------------------------------------------------------------
+
+/// What fields are built for.
+struct FieldCx<'a> {
+    entity: Entity,
+    component: TypeId,
+    editable: bool,
+    override_only: bool,
+    registry: &'a TypeRegistry,
+    selection: &'a [Entity],
+    map_keys: Vec<MapKey>,
+}
+
+/// Ties a field widget to a value in the world: `path` inside the `component` of `entity`.
+#[derive(Component, Clone)]
+pub(super) struct FieldBinding {
+    entity: Entity,
+    peers: Vec<Entity>,
+    component: TypeId,
+    /// A reflection path such as `.translation.x`; empty for the component itself.
+    path: String,
+    map_keys: Vec<MapKey>,
+    kind: FieldKind,
+}
+
+impl Default for FieldBinding {
+    fn default() -> Self {
+        Self::new(
+            Entity::PLACEHOLDER,
+            TypeId::of::<()>(),
+            String::new(),
+            FieldKind::ReadOnly,
+        )
+    }
+}
+
+impl FieldBinding {
+    fn new(entity: Entity, component: TypeId, path: String, kind: FieldKind) -> Self {
+        Self {
+            entity,
+            peers: Vec::new(),
+            component,
+            path,
+            map_keys: Vec::new(),
+            kind,
+        }
+    }
+}
+
+/// How a field shows and edits its value.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum FieldKind {
+    Number(NumberKind),
+    /// One Euler angle (XYZ order, in degrees) of a `Quat`.
+    EulerAxis(usize),
+    Bool,
+    Text,
+    /// The `Name` component.
+    Name,
+    /// One axis of the translation (`part` 0), Euler rotation in degrees (1) or scale (2) of a
+    /// `GlobalTransform`.
+    GlobalPart {
+        part: usize,
+        axis: usize,
+    },
+    Enum,
+    Asset,
+    CollectionKey,
+    ReadOnly,
+}
+
+/// The Rust number type behind a number field.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum NumberKind {
+    F32,
+    F64,
+    I8,
+    I16,
+    I32,
+    I64,
+    Isize,
+    U8,
+    U16,
+    U32,
+    U64,
+    Usize,
+}
+
+/// Runs `$body` with `$t` bound to the integer type of each integer [`NumberKind`].
+macro_rules! for_int_kind {
+    ($kind:expr, $t:ident => $body:expr, $other:expr) => {
+        match $kind {
+            NumberKind::I8 => {
+                type $t = i8;
+                $body
+            }
+            NumberKind::I16 => {
+                type $t = i16;
+                $body
+            }
+            NumberKind::I32 => {
+                type $t = i32;
+                $body
+            }
+            NumberKind::I64 => {
+                type $t = i64;
+                $body
+            }
+            NumberKind::Isize => {
+                type $t = isize;
+                $body
+            }
+            NumberKind::U8 => {
+                type $t = u8;
+                $body
+            }
+            NumberKind::U16 => {
+                type $t = u16;
+                $body
+            }
+            NumberKind::U32 => {
+                type $t = u32;
+                $body
+            }
+            NumberKind::U64 => {
+                type $t = u64;
+                $body
+            }
+            NumberKind::Usize => {
+                type $t = usize;
+                $body
+            }
+            NumberKind::F32 | NumberKind::F64 => $other,
+        }
+    };
+}
+
+impl NumberKind {
+    const ALL: [NumberKind; 12] = [
+        NumberKind::F32,
+        NumberKind::F64,
+        NumberKind::I8,
+        NumberKind::I16,
+        NumberKind::I32,
+        NumberKind::I64,
+        NumberKind::Isize,
+        NumberKind::U8,
+        NumberKind::U16,
+        NumberKind::U32,
+        NumberKind::U64,
+        NumberKind::Usize,
+    ];
+
+    /// The kind of number `value` is, if it is one.
+    fn of(value: &dyn PartialReflect) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.read(value).is_some())
+    }
+
+    /// The value as a number input value: `f32`/`f64` stay as they are, integers become `i64`.
+    #[allow(
+        clippy::unnecessary_fallible_conversions,
+        clippy::useless_conversion,
+        reason = "one macro body covers every integer type; only u64/usize can overflow i64"
+    )]
+    fn read(self, value: &dyn PartialReflect) -> Option<NumberInputValue> {
+        match self {
+            NumberKind::F32 => value
+                .try_downcast_ref::<f32>()
+                .map(|v| NumberInputValue::F32(*v)),
+            NumberKind::F64 => value
+                .try_downcast_ref::<f64>()
+                .map(|v| NumberInputValue::F64(*v)),
+            kind => for_int_kind!(kind, T => value
+                .try_downcast_ref::<T>()
+                .map(|v| NumberInputValue::I64(i64::try_from(*v).unwrap_or(i64::MAX))), None),
+        }
+    }
+
+    /// Stores `input` into `target`, clamping integers into the target type's range.
+    fn write(self, target: &mut dyn PartialReflect, input: NumberInputValue) {
+        let number = match input {
+            NumberInputValue::F32(v) => f64::from(v),
+            NumberInputValue::F64(v) => v,
+            NumberInputValue::I32(v) => f64::from(v),
+            NumberInputValue::I64(v) => v as f64,
+        };
+        match self {
+            NumberKind::F32 => {
+                if let Some(v) = target.try_downcast_mut::<f32>() {
+                    *v = number as f32;
+                }
+            }
+            NumberKind::F64 => {
+                if let Some(v) = target.try_downcast_mut::<f64>() {
+                    *v = number;
+                }
+            }
+            kind => for_int_kind!(kind, T => {
+                if let Some(v) = target.try_downcast_mut::<T>() {
+                    // `as` from a float saturates at the type's bounds.
+                    *v = number.round() as T;
+                }
+            }, ()),
+        }
+    }
+}
+
+/// Converts `snake_case` field names to "Title Case" captions.
+fn caption(name: &str) -> String {
+    name.split('_')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Fields for the members of a struct, tuple struct or tuple; one read-only field otherwise.
+fn struct_fields(
+    value: &dyn PartialReflect,
+    path: &str,
+    cx: &FieldCx<'_>,
+    depth: usize,
+) -> Vec<Box<dyn Scene>> {
+    let members: Vec<(String, &dyn PartialReflect)> = match value.reflect_ref() {
+        ReflectRef::Struct(s) => (0..s.field_len())
+            .filter_map(|i| Some((s.name_at(i)?.to_owned(), s.field_at(i)?)))
+            .collect(),
+        ReflectRef::TupleStruct(s) => (0..s.field_len())
+            .filter_map(|i| Some((i.to_string(), s.field(i)?)))
+            .collect(),
+        ReflectRef::Tuple(t) => (0..t.field_len())
+            .filter_map(|i| Some((i.to_string(), t.field(i)?)))
+            .collect(),
+        _ => return vec![field(None, value, path.to_owned(), cx, depth)],
+    };
+    if members.is_empty() {
+        return vec![Box::new(bsn! {
+            @text("No fields", 11.0, Weight::Regular, ink::DIM)
+        })];
+    }
+    // A lone tuple field ("0") needs no caption.
+    let lone_index = members.len() == 1 && members[0].0 == "0";
+    members
+        .into_iter()
+        .map(|(name, member)| {
+            field(
+                (!lone_index).then(|| caption(&name)),
+                member,
+                format!("{path}.{name}"),
+                cx,
+                depth,
+            )
+        })
+        .collect()
+}
+
+/// The widget for one value.
+fn field(
+    caption: Option<String>,
+    value: &dyn PartialReflect,
+    path: String,
+    cx: &FieldCx<'_>,
+    depth: usize,
+) -> Box<dyn Scene> {
+    let bind = |path: String, kind| {
+        let mut binding = FieldBinding::new(cx.entity, cx.component, path, kind);
+        binding.map_keys.clone_from(&cx.map_keys);
+        if matches!(
+            kind,
+            FieldKind::Text | FieldKind::Bool | FieldKind::Number(_) | FieldKind::EulerAxis(_)
+        ) {
+            binding.peers.extend(
+                cx.selection
+                    .iter()
+                    .copied()
+                    .filter(|&entity| entity != cx.entity),
+            );
+        }
+        binding
+    };
+
+    let editable = cx.editable
+        && (!cx.override_only || (cx.map_keys.is_empty() && supports_override(value, &path)));
+    let structural = cx.editable && !cx.override_only;
+    if structural && let Some(handle) = reflected_handle(value, cx.registry) {
+        return choice_field(caption, bind(path, FieldKind::Asset), asset_label(&handle));
+    }
+
+    let vector_axes = if value.try_downcast_ref::<Vec2>().is_some() {
+        2
+    } else if value.try_downcast_ref::<Vec3>().is_some()
+        || value.try_downcast_ref::<Vec3A>().is_some()
+    {
+        3
+    } else if value.try_downcast_ref::<Vec4>().is_some() {
+        4
+    } else {
+        0
+    };
+    if vector_axes > 0 {
+        let axes = ["x", "y", "z", "w"][..vector_axes]
+            .iter()
+            .map(|axis| bind(format!("{path}.{axis}"), FieldKind::Number(NumberKind::F32)))
+            .collect();
+        return vector_field(
+            caption,
+            axes,
+            structural
+                || (cx.override_only
+                    && cx.editable
+                    && cx.map_keys.is_empty()
+                    && !path.contains('[')),
+        );
+    }
+    if value.try_downcast_ref::<Quat>().is_some() {
+        let axes = (0..3)
+            .map(|axis| bind(path.clone(), FieldKind::EulerAxis(axis)))
+            .collect();
+        return vector_field(caption, axes, editable);
+    }
+    if let Some(kind) = NumberKind::of(value) {
+        return number_field(caption, bind(path, FieldKind::Number(kind)), editable);
+    }
+    if value.try_downcast_ref::<bool>().is_some() {
+        return bool_field(caption, bind(path, FieldKind::Bool), editable);
+    }
+    if value.try_downcast_ref::<String>().is_some() {
+        return text_field(caption, bind(path, FieldKind::Text), editable);
+    }
+
+    match value.reflect_ref() {
+        ReflectRef::Enum(variant) => {
+            let picker = if structural && cx.selection.len() == 1 {
+                choice_field(
+                    None,
+                    bind(path.clone(), FieldKind::Enum),
+                    variant.variant_name().to_owned(),
+                )
+            } else {
+                read_only_field(None, bind(path.clone(), FieldKind::ReadOnly))
+            };
+            let mut fields = vec![picker];
+            if depth < MAX_DEPTH {
+                fields.extend(variant.iter_fields().enumerate().map(|(index, member)| {
+                    let name = member
+                        .name()
+                        .map_or_else(|| index.to_string(), str::to_owned);
+                    field(
+                        Some(self::caption(&name)),
+                        member.value(),
+                        format!("{path}.{name}"),
+                        cx,
+                        depth + 1,
+                    )
+                }));
+            }
+            return field_group(caption, fields);
+        }
+        ReflectRef::List(list) if depth < MAX_DEPTH => {
+            let binding = bind(path.clone(), FieldKind::ReadOnly);
+            let mut fields = vec![read_only_field(None, binding.clone())];
+            let can_edit = structural
+                && cx.selection.len() == 1
+                && value.reflect_partial_eq(value) == Some(true);
+            if can_edit {
+                let action = ListAction::Append;
+                let control = list_control(&binding, action, list.len());
+                let has_default = list_item_default(list, cx.registry).is_some();
+                let disabled = (!has_default).then_some(bsn! { InteractionDisabled });
+                fields.push(Box::new(bsn! {
+                    @wide_button(icons::PLUS, "Add Item")
+                    control
+                    @{disabled}
+                    on(edit_list)
+                }));
+                if !has_default {
+                    fields.push(Box::new(bsn! {
+                        @text("No default for item type", 11.0, Weight::Regular, ink::DIM)
+                    }));
+                }
+            }
+            for (index, item) in list.iter().enumerate() {
+                fields.push(collection_item(index, item, &path, cx, depth));
+                if can_edit {
+                    let control = list_control(&binding, ListAction::Remove(index), list.len());
+                    fields.push(Box::new(bsn! {
+                        @wide_button(icons::MINUS, "Remove Item")
+                        control
+                        on(edit_list)
+                    }));
+                }
+            }
+            return field_group(caption, fields);
+        }
+        ReflectRef::Map(_) | ReflectRef::Set(_) if structural && cx.selection.len() == 1 => {
+            let binding = bind(path.clone(), FieldKind::ReadOnly);
+            let mut fields = vec![read_only_field(None, binding.clone())];
+            if let Some((key, member)) = entry_types(value)
+                && cx.registry.get(key).is_some()
+                && member.is_none_or(|ty| {
+                    cx.registry
+                        .get_type_data::<bevy::reflect::std_traits::ReflectDefault>(ty)
+                        .is_some()
+                })
+            {
+                let title = match (member.is_some(), key == TypeId::of::<String>()) {
+                    (true, true) => "Type key and press Enter",
+                    (true, false) => "Type key as RON and press Enter",
+                    (false, true) => "Type member and press Enter",
+                    (false, false) => "Type member as RON and press Enter",
+                };
+                let key = bind(path.clone(), FieldKind::CollectionKey);
+                fields.push(Box::new(bsn! {
+                    @FeathersTextInputContainer
+                    Node { height: px(22), width: percent(100), flex_grow: 0.0 }
+                    Children [
+                        @FeathersTextInput
+                        @text_input_placeholder(title)
+                        key
+                        on(text_keys)
+                    ]
+                }));
+            }
+            let picker = EntryPicker(binding);
+            let add_picker = picker.clone();
+            let has_defaults = entry_defaults(value, cx.registry).is_some();
+            let disabled = (!has_defaults).then_some(bsn! { InteractionDisabled });
+            fields.push(Box::new(bsn! {
+                @wide_button(icons::PLUS, "Add Default Entry")
+                add_picker
+                @{disabled}
+                on(insert_default_entry)
+            }));
+            if !has_defaults {
+                fields.push(Box::new(bsn! {
+                    @text("Entry type lacks a default", 11.0, Weight::Regular, ink::DIM)
+                }));
+            }
+            fields.push(Box::new(bsn! {
+                @wide_button(icons::MINUS, "Remove Entry")
+                picker
+                on(open_entry_choices)
+            }));
+            if depth < MAX_DEPTH
+                && let ReflectRef::Map(map) = value.reflect_ref()
+            {
+                let mut entries = Vec::new();
+                for (key, value) in map.iter() {
+                    let title = format!("{key:?}");
+                    if let Some(key) = editable_map_key(key, &path, cx.registry) {
+                        let mut entry = FieldCx {
+                            map_keys: cx.map_keys.clone(),
+                            ..*cx
+                        };
+                        entry.map_keys.push(key);
+                        entries.push((
+                            title.clone(),
+                            field(Some(title), value, String::new(), &entry, depth + 1),
+                        ));
+                    }
+                }
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                fields.extend(entries.into_iter().map(|(_, scene)| scene));
+            }
+            return field_group(caption, fields);
+        }
+
+        ReflectRef::Array(array) if depth < MAX_DEPTH => {
+            let mut fields = vec![read_only_field(
+                None,
+                bind(path.clone(), FieldKind::ReadOnly),
+            )];
+            fields.extend(
+                array
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| collection_item(i, item, &path, cx, depth)),
+            );
+            return field_group(caption, fields);
+        }
+        _ => {}
+    }
+
+    let nested = matches!(
+        value.reflect_ref(),
+        ReflectRef::Struct(_) | ReflectRef::TupleStruct(_) | ReflectRef::Tuple(_)
+    );
+    if nested && depth < MAX_DEPTH {
+        // A newtype shows its single field in place.
+        if let ReflectRef::TupleStruct(s) = value.reflect_ref()
+            && s.field_len() == 1
+            && let Some(inner) = s.field(0)
+        {
+            return field(caption, inner, format!("{path}.0"), cx, depth + 1);
+        }
+        let members = struct_fields(value, &path, cx, depth + 1);
+        return field_group(caption, members);
+    }
+    let reason = match value.reflect_ref() {
+        ReflectRef::Map(_) | ReflectRef::Set(_) => "Collection editing unavailable",
+        _ if nested
+            || matches!(
+                value.reflect_ref(),
+                ReflectRef::List(_) | ReflectRef::Array(_)
+            ) =>
+        {
+            "Inspector nesting limit reached"
+        }
+        _ => "No editor for this type",
+    };
+    captioned(
+        caption,
+        Box::new(bsn! {
+            Node { flex_direction: FlexDirection::Column, row_gap: px(2) }
+            Children [
+                @{read_only_field(None, bind(path, FieldKind::ReadOnly))}
+                --
+                @text(reason, 11.0, Weight::Regular, ink::DIM)
+            ]
+        }),
+    )
+}
+
+fn editable_map_key(
+    key: &dyn PartialReflect,
+    path: &str,
+    registry: &TypeRegistry,
+) -> Option<MapKey> {
+    let key = clone_value(key, registry)?;
+    (key.reflect_partial_eq(key.as_ref().as_partial_reflect()) == Some(true)).then(|| MapKey {
+        path: path.to_owned(),
+        key: key.into(),
+    })
+}
+
+#[derive(Component, Clone)]
+struct ListControl {
+    binding: FieldBinding,
+    action: ListAction,
+    expected_len: usize,
+}
+
+fn list_control(binding: &FieldBinding, action: ListAction, expected_len: usize) -> ListControl {
+    ListControl {
+        binding: binding.clone(),
+        action,
+        expected_len,
+    }
+}
+
+fn edit_list(event: On<Activate>, controls: Query<&ListControl>, mut commands: Commands) {
+    let Ok(control) = controls.get(event.entity) else {
+        return;
+    };
+    let field = SceneField {
+        entity: control.binding.entity,
+        component: control.binding.component,
+        path: control.binding.path.clone(),
+        map_keys: control.binding.map_keys.clone(),
+    };
+    let source = event.entity;
+    let (action, expected_len) = (control.action, control.expected_len);
+    commands.queue(move |world: &mut World| action.apply(field, world, source, expected_len));
+}
+
+fn collection_item(
+    index: usize,
+    item: &dyn PartialReflect,
+    path: &str,
+    cx: &FieldCx<'_>,
+    depth: usize,
+) -> Box<dyn Scene> {
+    field(
+        Some(format!("[{index}]")),
+        item,
+        format!("{path}[{index}]"),
+        cx,
+        depth + 1,
+    )
+}
+
+fn field_group(caption: Option<String>, members: Vec<Box<dyn Scene>>) -> Box<dyn Scene> {
+    captioned(
+        caption,
+        Box::new(bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(4),
+                width: percent(100),
+                padding: UiRect::left(px(8)),
+                border: UiRect::left(px(1)),
+            }
+            BorderColor::all(colors::TREE_GUIDE)
+            Children [ {members} ]
+        }),
+    )
+}
+
+/// Small caption above a field.
+fn field_caption(caption: String) -> impl Scene {
+    bsn! {
+        Node { padding: UiRect::vertical(px(3)) }
+        Children [
+            @text(caption, 10.0, Weight::Regular, ink::D1D1.with_alpha(0.8))
+            TextShadow { offset: Vec2::new(0.0, 1.0), color: ink::SHADOW }
+        ]
+    }
+}
+
+/// `content` under an optional caption.
+fn captioned(caption: Option<String>, content: Box<dyn Scene>) -> Box<dyn Scene> {
+    match caption {
+        None => content,
+        Some(caption) => Box::new(bsn! {
+            Node { flex_direction: FlexDirection::Column, row_gap: px(2), width: percent(100) }
+            Children [
+                @field_caption(caption)
+                --
+                @{content}
+            ]
+        }),
+    }
+}
+
+/// Adds [`InteractionDisabled`] to `scene` unless `editable`.
+fn disabled_unless(editable: bool, scene: impl Scene) -> Box<dyn Scene> {
+    if editable {
+        Box::new(scene)
+    } else {
+        Box::new(bsn! { @{scene} InteractionDisabled })
+    }
+}
+
+#[derive(Component, Clone)]
+pub(super) struct MixedValues(Vec<FieldBinding>);
+
+fn with_mixed_values(content: Box<dyn Scene>, fields: Vec<FieldBinding>) -> Box<dyn Scene> {
+    if fields.iter().all(|field| field.peers.is_empty()) {
+        return content;
+    }
+    let mixed = MixedValues(fields);
+    Box::new(bsn! {
+        Node { flex_direction: FlexDirection::Column, width: percent(100) }
+        Children [
+            @{content}
+            --
+            @text("Mixed values", 10.0, Weight::Regular, ink::DIM)
+            Node { display: Display::None }
+            mixed
+        ]
+    })
+}
+
+#[expect(
+    clippy::type_complexity,
+    reason = "disjoint inspector and scene access"
+)]
+pub(super) fn refresh_mixed_values(
+    indicators: Query<(Entity, &MixedValues)>,
+    mut widgets: ParamSet<(Query<EntityRef, SceneFilter>, Query<(&mut Node, &mut Text)>)>,
+    registry: Res<AppTypeRegistry>,
+) {
+    let registry = registry.read();
+    for (indicator, bindings) in &indicators {
+        let scene = widgets.p0();
+        let mut mixed = false;
+        let mut unavailable = false;
+        for binding in &bindings.0 {
+            let primary = read_value(&scene, &registry, binding);
+            let mut peer = binding.clone();
+            for &entity in &binding.peers {
+                peer.entity = entity;
+                let value = read_value(&scene, &registry, &peer);
+                unavailable |= value.is_none();
+                mixed |= value != primary;
+            }
+        }
+        let display = if mixed || unavailable {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        let mut indicators = widgets.p1();
+        let Ok((mut node, mut label)) = indicators.get_mut(indicator) else {
+            continue;
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        let status = if unavailable {
+            "Field unavailable on part of selection"
+        } else {
+            "Mixed values"
+        };
+        if label.0 != status {
+            status.clone_into(&mut label.0);
+        }
+    }
+}
+
+fn number_field(caption: Option<String>, binding: FieldBinding, editable: bool) -> Box<dyn Scene> {
+    let mixed = vec![binding.clone()];
+    let input = bsn! {
+        @FeathersNumberInput
+        Node { width: percent(100), height: px(22) }
+        binding
+        on(number_changed_f32)
+        on(number_changed_f64)
+        on(number_changed_i64)
+    };
+    captioned(
+        caption,
+        with_mixed_values(disabled_unless(editable, input), mixed),
+    )
+}
+
+/// A row of number inputs with colored X/Y/Z/W sigils.
+fn vector_field(
+    caption: Option<String>,
+    axes: Vec<FieldBinding>,
+    editable: bool,
+) -> Box<dyn Scene> {
+    let sigils: [(&'static str, ThemeToken, Color); 4] = [
+        ("X", feathers_tokens::TEXT_INPUT_X_AXIS, palette::X_AXIS),
+        ("Y", feathers_tokens::TEXT_INPUT_Y_AXIS, palette::Y_AXIS),
+        ("Z", feathers_tokens::TEXT_INPUT_Z_AXIS, palette::Z_AXIS),
+        ("W", feathers_tokens::TEXT_INPUT_LABEL_BG, ink::DIM),
+    ];
+    let mixed = axes.clone();
+    let inputs: Vec<Box<dyn Scene>> = axes
+        .into_iter()
+        .zip(sigils)
+        .map(|(binding, (label, sigil, color))| {
+            let input = bsn! {
+                @FeathersNumberInput {
+                    @sigil_color: sigil,
+                    @label_text: label,
+                }
+                Node {
+                    flex_grow: 1.0,
+                    flex_basis: px(0),
+                    min_width: px(0),
+                    height: px(22),
+                    border: UiRect::left(px(2)),
+                }
+                BorderColor::all(color)
+                binding
+                on(number_changed_f32)
+                on(number_changed_f64)
+                on(number_changed_i64)
+            };
+            disabled_unless(editable, input)
+        })
+        .collect();
+    captioned(
+        caption,
+        with_mixed_values(
+            Box::new(bsn! {
+                Node { width: percent(100), column_gap: px(8), padding: UiRect::left(px(1)) }
+                Children [ {inputs} ]
+            }),
+            mixed,
+        ),
+    )
+}
+
+fn bool_field(caption: Option<String>, binding: FieldBinding, editable: bool) -> Box<dyn Scene> {
+    let mixed = vec![binding.clone()];
+    let caption = caption.unwrap_or_default();
+    let checkbox = disabled_unless(
+        editable,
+        bsn! {
+            @FeathersCheckbox
+            binding
+            on(bool_changed)
+        },
+    );
+    with_mixed_values(
+        Box::new(bsn! {
+            Node { column_gap: px(6), align_items: AlignItems::Center, padding: UiRect::vertical(px(2)) }
+            Children [
+                @{checkbox}
+                --
+                @text(caption, 11.0, Weight::Regular, ink::D1D1)
+            ]
+        }),
+        mixed,
+    )
+}
+
+fn text_field(caption: Option<String>, binding: FieldBinding, editable: bool) -> Box<dyn Scene> {
+    let mixed = vec![binding.clone()];
+    let input = disabled_unless(
+        editable,
+        bsn! {
+            @FeathersTextInput
+            binding
+            on(text_keys)
+            on(text_focus_lost)
+        },
+    );
+    captioned(
+        caption,
+        with_mixed_values(
+            Box::new(bsn! {
+                @FeathersTextInputContainer
+                Node {
+                    height: px(22),
+                    width: percent(100),
+                    flex_grow: 0.0,
+                    padding: UiRect::horizontal(px(6)),
+                }
+                Children [ @{input} ]
+            }),
+            mixed,
+        ),
+    )
+}
+
+#[derive(Component, Clone)]
+struct EnumChoice {
+    binding: FieldBinding,
+    index: usize,
+}
+
+fn choice_field(caption: Option<String>, binding: FieldBinding, current: String) -> Box<dyn Scene> {
+    captioned(
+        caption,
+        Box::new(bsn! {
+            Button
+            Node {
+                width: percent(100),
+                height: px(22),
+                padding: UiRect::horizontal(px(5)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                border_radius: BorderRadius::all(px(3)),
+            }
+            BackgroundColor(colors::ITEM_BG)
+            binding
+            on(open_enum_choices)
+            on(open_asset_choices)
+            Children [
+                @text(current, 11.0, Weight::Regular, ink::DCDC)
+                Pickable::IGNORE
+                --
+                @icon_sq(icons::CHEVRON_DOWN, 12.0, ink::C4C4)
+                Pickable::IGNORE
+            ]
+        }),
+    )
+}
+
+fn open_enum_choices(
+    event: On<Activate>,
+    buttons: Query<(&FieldBinding, &ComputedNode, &UiGlobalTransform)>,
+    root: PopupRoot,
+    menus: Query<Entity, With<PopupMenu>>,
+    entities: Query<EntityRef, SceneFilter>,
+    registry: Res<AppTypeRegistry>,
+    mut commands: Commands,
+) {
+    let Ok((binding, node, transform)) = buttons.get(event.entity) else {
+        return;
+    };
+    if binding.kind != FieldKind::Enum {
+        return;
+    }
+    let registry = registry.read();
+    let Some(value) = entities
+        .get(binding.entity)
+        .ok()
+        .and_then(|entity| {
+            registry
+                .get_type_data::<ReflectComponent>(binding.component)?
+                .reflect(entity)
+        })
+        .and_then(|root| field_value(root.as_partial_reflect(), &binding.map_keys, &binding.path))
+    else {
+        return;
+    };
+    let Some(info) = value
+        .get_represented_type_info()
+        .and_then(|info| info.as_enum().ok())
+    else {
+        return;
+    };
+    let items = info
+        .iter()
+        .enumerate()
+        .map(|(index, variant)| {
+            let choice = EnumChoice {
+                binding: binding.clone(),
+                index,
+            };
+            let available = variant_available(variant, &registry);
+            let title = if available {
+                variant.name().to_owned()
+            } else {
+                format!("{} (no defaults)", variant.name())
+            };
+            let disabled = (!available).then_some(bsn! { InteractionDisabled });
+            Box::new(bsn! {
+                @FeathersMenuItem { @caption: bsn! { @menu_caption(title) Pickable::IGNORE } }
+                Node { flex_shrink: 0.0 }
+                choice
+                @{disabled}
+                on(select_enum_choice)
+                on(scroll_to_focused_item)
+            }) as Box<dyn Scene>
+        })
+        .collect();
+    show_component_menu(
+        node,
+        transform,
+        *root,
+        &menus,
+        items,
+        "No variants available",
+        &mut commands,
+    );
+}
+
+fn reflected_handle(
+    value: &dyn PartialReflect,
+    registry: &TypeRegistry,
+) -> Option<bevy::asset::UntypedHandle> {
+    let value = value.try_as_reflect()?;
+    registry
+        .get_type_data::<ReflectHandle>(value.as_any().type_id())?
+        .downcast_handle_untyped(value.as_any())
+}
+
+fn asset_label(handle: &bevy::asset::UntypedHandle) -> String {
+    handle
+        .path()
+        .map_or_else(|| "Choose asset…".to_owned(), ToString::to_string)
+}
+
+#[derive(Component, Clone)]
+struct AssetChoice {
+    binding: FieldBinding,
+    path: AssetPath<'static>,
+}
+
+#[derive(Component)]
+pub(super) struct LoadingAssetChoices {
+    button: Entity,
+    asset_type: TypeId,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct AssetPicker<'w, 's> {
+    catalog: Res<'w, Catalog>,
+    inspections: Inspections<'w, 's>,
+    menus: Query<'w, 's, Entity, With<PopupMenu>>,
+    root: PopupRoot<'w, 's>,
+    buttons: Query<
+        'w,
+        's,
+        (
+            &'static FieldBinding,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
+    >,
+}
+
+impl AssetPicker<'_, '_> {
+    fn show(&mut self, button: Entity, asset_type: TypeId, wait: bool, commands: &mut Commands) {
+        let Ok((binding, node, transform)) = self.buttons.get(button) else {
+            return;
+        };
+        let (paths, pending) = compatible_assets(&self.catalog, &mut self.inspections, asset_type);
+        if wait && pending {
+            return;
+        }
+        let mut items = Vec::new();
+        // Rebuild once when all inspections settle, so a loading result cannot steal an active choice.
+        if pending || paths.is_empty() {
+            let title = if pending {
+                "Finding compatible assets…"
+            } else {
+                "No compatible assets"
+            };
+            items.push(Box::new(bsn! {
+                @FeathersMenuItem { @caption: bsn! { @menu_caption(title) Pickable::IGNORE } }
+                InteractionDisabled
+            }) as Box<dyn Scene>);
+        } else {
+            for path in paths {
+                let title = path.to_string();
+                let choice = AssetChoice {
+                    binding: binding.clone(),
+                    path,
+                };
+                items.push(Box::new(bsn! {
+                    @FeathersMenuItem { @caption: bsn! { @menu_caption(title) Pickable::IGNORE } }
+                    Node { flex_shrink: 0.0 }
+                    choice
+                    on(select_asset_choice)
+                    on(scroll_to_focused_item)
+                }));
+            }
+        }
+        let anchor = Rect::from_center_size(
+            transform.translation * node.inverse_scale_factor,
+            node.size() * node.inverse_scale_factor,
+        );
+        let menu = show_popup_menu(
+            "Asset Picker",
+            anchor,
+            *self.root,
+            &self.menus,
+            items,
+            commands,
+        );
+        if pending {
+            commands
+                .entity(menu)
+                .insert(LoadingAssetChoices { button, asset_type });
+        }
+    }
+}
+
+fn open_asset_choices(
+    event: On<Activate>,
+    mut picker: AssetPicker,
+    scene: Query<EntityRef, crate::editing::SceneFilter>,
+    registry: Res<AppTypeRegistry>,
+    mut commands: Commands,
+) {
+    let Ok((binding, _, _)) = picker.buttons.get(event.entity) else {
+        return;
+    };
+    if binding.kind != FieldKind::Asset {
+        return;
+    }
+    let registry = registry.read();
+    let handle = scene.get(binding.entity).ok().and_then(|entity| {
+        let root = registry
+            .get_type_data::<ReflectComponent>(binding.component)?
+            .reflect(entity)?;
+        let value = field_value(root.as_partial_reflect(), &binding.map_keys, &binding.path)?;
+        reflected_handle(value, &registry)
+    });
+    if let Some(handle) = handle {
+        picker.show(event.entity, handle.type_id(), false, &mut commands);
+    }
+}
+
+pub(super) fn refresh_asset_picker(
+    pending: Query<(Entity, &LoadingAssetChoices)>,
+    mut picker: AssetPicker,
+    mut commands: Commands,
+) {
+    for (menu, pending) in &pending {
+        if !picker.buttons.contains(pending.button) {
+            commands.entity(menu).try_despawn();
+        } else {
+            picker.show(pending.button, pending.asset_type, true, &mut commands);
+        }
+    }
+}
+
+fn select_asset_choice(event: On<Activate>, choices: Query<&AssetChoice>, mut commands: Commands) {
+    let Ok(choice) = choices.get(event.entity) else {
+        return;
+    };
+    let field = SceneField {
+        entity: choice.binding.entity,
+        component: choice.binding.component,
+        path: choice.binding.path.clone(),
+        map_keys: choice.binding.map_keys.clone(),
+    };
+    let source = event.entity;
+    let path = choice.path.clone();
+    commands.queue(move |world: &mut World| field.assign_asset(world, source, path));
+}
+
+#[derive(Component, Clone, Default)]
+struct EntryPicker(FieldBinding);
+
+#[derive(Component, Clone)]
+struct EntryChoice {
+    binding: FieldBinding,
+    key: std::sync::Arc<dyn Reflect>,
+}
+
+fn insert_default_entry(event: On<Activate>, pickers: Query<&EntryPicker>, mut commands: Commands) {
+    let Ok(EntryPicker(binding)) = pickers.get(event.entity) else {
+        return;
+    };
+    let field = SceneField {
+        entity: binding.entity,
+        component: binding.component,
+        path: binding.path.clone(),
+        map_keys: binding.map_keys.clone(),
+    };
+    let source = event.entity;
+    commands.queue(move |world: &mut World| field.insert_default_entry(world, source));
+}
+
+fn open_entry_choices(
+    event: On<Activate>,
+    buttons: Query<(&EntryPicker, &ComputedNode, &UiGlobalTransform)>,
+    root: PopupRoot,
+    menus: Query<Entity, With<PopupMenu>>,
+    entities: Query<EntityRef, SceneFilter>,
+    registry: Res<AppTypeRegistry>,
+    mut commands: Commands,
+) {
+    let Ok((EntryPicker(binding), node, transform)) = buttons.get(event.entity) else {
+        return;
+    };
+    let registry = registry.read();
+    let Some(value) = entities.get(binding.entity).ok().and_then(|entity| {
+        let component = registry.get_type_data::<ReflectComponent>(binding.component)?;
+        field_value(
+            component.reflect(entity)?.as_partial_reflect(),
+            &binding.map_keys,
+            &binding.path,
+        )
+    }) else {
+        return;
+    };
+    let mut choices: Vec<_> = if value.reflect_partial_eq(value) != Some(true) {
+        Vec::new()
+    } else {
+        let keys: Box<dyn Iterator<Item = &dyn PartialReflect>> = match value.reflect_ref() {
+            ReflectRef::Map(map) => Box::new(map.iter().map(|(key, _)| key)),
+            ReflectRef::Set(set) => set.iter(),
+            _ => return,
+        };
+        keys.filter_map(|key| Some((format!("{key:?}"), clone_value(key, &registry)?)))
+            .collect()
+    };
+    choices.sort_by(|a, b| a.0.cmp(&b.0));
+    let items = choices
+        .into_iter()
+        .map(|(title, key)| {
+            let choice = EntryChoice {
+                binding: binding.clone(),
+                key: key.into(),
+            };
+            Box::new(bsn! {
+                @FeathersMenuItem { @caption: bsn! { @menu_caption(title) Pickable::IGNORE } }
+                Node { flex_shrink: 0.0 }
+                choice
+                on(remove_entry_choice)
+                on(scroll_to_focused_item)
+            }) as Box<dyn Scene>
+        })
+        .collect();
+    show_component_menu(
+        node,
+        transform,
+        *root,
+        &menus,
+        items,
+        "No removable entries",
+        &mut commands,
+    );
+}
+
+fn remove_entry_choice(event: On<Activate>, choices: Query<&EntryChoice>, mut commands: Commands) {
+    let Ok(choice) = choices.get(event.entity) else {
+        return;
+    };
+    let field = SceneField {
+        entity: choice.binding.entity,
+        component: choice.binding.component,
+        path: choice.binding.path.clone(),
+        map_keys: choice.binding.map_keys.clone(),
+    };
+    let source = event.entity;
+    let key = choice.key.clone();
+    commands.queue(move |world: &mut World| {
+        field.remove_entry(world, source, key.as_ref().as_partial_reflect())
+    });
+}
+
+fn select_enum_choice(event: On<Activate>, choices: Query<&EnumChoice>, mut commands: Commands) {
+    let Ok(choice) = choices.get(event.entity) else {
+        return;
+    };
+    let field = SceneField {
+        entity: choice.binding.entity,
+        component: choice.binding.component,
+        path: choice.binding.path.clone(),
+        map_keys: choice.binding.map_keys.clone(),
+    };
+    let index = choice.index;
+    let source = event.entity;
+    commands.queue(move |world: &mut World| field.select_variant(world, source, index));
+}
+
+fn read_only_field(caption: Option<String>, binding: FieldBinding) -> Box<dyn Scene> {
+    captioned(
+        caption,
+        Box::new(bsn! {
+            @text("", 11.0, Weight::Regular, ink::C2C2)
+            Node { padding: UiRect::left(px(2)) }
+            binding
+        }),
+    )
+}
+
+// --- Reading and writing values ---------------------------------------------------------------
+
+/// A field's current value in the world.
+#[derive(PartialEq, Debug)]
+enum FieldValue {
+    Number(NumberInputValue),
+    Bool(bool),
+    Text(String),
+}
+
+/// Short text for a value that can't be edited.
+fn describe(value: &dyn PartialReflect) -> String {
+    let mut text = match value.reflect_ref() {
+        ReflectRef::Enum(e) if e.field_len() == 0 => e.variant_name().to_owned(),
+        ReflectRef::List(list) => format!("{} items", list.len()),
+        ReflectRef::Array(array) => format!("{} items", array.len()),
+        ReflectRef::Map(map) => format!("{} entries", map.len()),
+        ReflectRef::Set(set) => format!("{} items", set.len()),
+        _ => format!("{value:?}"),
+    };
+    if text.chars().count() > MAX_TEXT {
+        text = text.chars().take(MAX_TEXT - 1).collect::<String>() + "…";
+    }
+    text
+}
+
+/// Rounds degrees so that converting through a `Quat` doesn't show float noise.
+fn round_degrees(radians: f32) -> f32 {
+    (radians.to_degrees() * 1000.0).round() / 1000.0
+}
+
+fn read_value(
+    scene: &Query<EntityRef, crate::editing::SceneFilter>,
+    registry: &TypeRegistry,
+    binding: &FieldBinding,
+) -> Option<FieldValue> {
+    let entity = scene.get(binding.entity).ok()?;
+    match binding.kind {
+        FieldKind::Name => {
+            return Some(FieldValue::Text(entity.get::<Name>()?.as_str().to_owned()));
+        }
+        FieldKind::GlobalPart { part, axis } => {
+            let transform = entity.get::<GlobalTransform>()?.compute_transform();
+            let value = match part {
+                0 => transform.translation[axis],
+                1 => {
+                    let (x, y, z) = transform.rotation.to_euler(EulerRot::XYZ);
+                    round_degrees([x, y, z][axis])
+                }
+                _ => transform.scale[axis],
+            };
+            return Some(FieldValue::Number(NumberInputValue::F32(value)));
+        }
+        _ => {}
+    }
+    let component = registry
+        .get_type_data::<ReflectComponent>(binding.component)?
+        .reflect(entity)?;
+    let value = field_value(
+        component.as_partial_reflect(),
+        &binding.map_keys,
+        &binding.path,
+    )?;
+    Some(match binding.kind {
+        FieldKind::Number(kind) => FieldValue::Number(kind.read(value)?),
+        FieldKind::EulerAxis(axis) => {
+            let (x, y, z) = value.try_downcast_ref::<Quat>()?.to_euler(EulerRot::XYZ);
+            FieldValue::Number(NumberInputValue::F32(round_degrees([x, y, z][axis])))
+        }
+        FieldKind::Bool => FieldValue::Bool(*value.try_downcast_ref::<bool>()?),
+        FieldKind::Text => FieldValue::Text(value.try_downcast_ref::<String>()?.clone()),
+        FieldKind::Enum => FieldValue::Text(
+            value
+                .reflect_ref()
+                .as_enum()
+                .ok()?
+                .variant_name()
+                .to_owned(),
+        ),
+        FieldKind::CollectionKey => return None,
+        FieldKind::Asset => FieldValue::Text(asset_label(&reflected_handle(value, registry)?)),
+        FieldKind::ReadOnly => FieldValue::Text(describe(value)),
+        FieldKind::Name | FieldKind::GlobalPart { .. } => unreachable!(),
+    })
+}
+
+type FieldWidgets<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static FieldBinding,
+        Option<&'static NumberInputValue>,
+        Has<Checked>,
+        Option<&'static Children>,
+    ),
+>;
+
+/// Copies the world's values into the field widgets, except the one being edited.
+#[expect(
+    clippy::type_complexity,
+    reason = "disjoint inspector and scene access"
+)]
+pub(super) fn refresh_inspector_fields(
+    mut commands: Commands,
+    fields: FieldWidgets,
+    mut widgets: ParamSet<(
+        Query<EntityRef, SceneFilter>,
+        Query<&mut EditableText, With<Node>>,
+        Query<&mut Text, With<Node>>,
+    )>,
+    parents: Query<&ChildOf>,
+    registry: Res<AppTypeRegistry>,
+    focus: Res<InputFocus>,
+) {
+    let registry = registry.read();
+    let editing = |field: Entity| {
+        focus
+            .get()
+            .is_some_and(|f| f == field || parents.iter_ancestors(f).any(|a| a == field))
+    };
+    for (field, binding, number, checked, children) in &fields {
+        if !matches!(binding.kind, FieldKind::Enum | FieldKind::Asset) && editing(field) {
+            continue;
+        }
+        let Some(value) = read_value(&widgets.p0(), &registry, binding) else {
+            continue;
+        };
+        match value {
+            FieldValue::Number(value) => {
+                if number != Some(&value) {
+                    commands.entity(field).insert(value);
+                }
+            }
+            FieldValue::Bool(value) => {
+                if value != checked {
+                    if value {
+                        commands.entity(field).insert(Checked);
+                    } else {
+                        commands.entity(field).remove::<Checked>();
+                    }
+                }
+            }
+            FieldValue::Text(value) => {
+                if let Ok(mut input) = widgets.p1().get_mut(field) {
+                    if input.value() != value.as_str() {
+                        input.editor_mut().set_text(&value);
+                    }
+                } else {
+                    let label = if matches!(binding.kind, FieldKind::Enum | FieldKind::Asset) {
+                        children
+                            .and_then(|children| children.iter().next())
+                            .unwrap_or(field)
+                    } else {
+                        field
+                    };
+                    if let Ok(mut label) = widgets.p2().get_mut(label)
+                        && label.0 != value
+                    {
+                        label.0 = value;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Changes the value a binding points at, through reflection.
+fn write_field(
+    commands: &mut Commands,
+    binding: &FieldBinding,
+    source: Entity,
+    final_value: bool,
+    write: impl FnMut(&mut dyn PartialReflect) + Send + 'static,
+) {
+    let field = SceneField {
+        entity: binding.entity,
+        component: binding.component,
+        path: binding.path.clone(),
+        map_keys: binding.map_keys.clone(),
+    };
+    if binding.peers.is_empty() {
+        commands.queue(move |world: &mut World| field.edit(world, source, final_value, write));
+    } else if final_value {
+        let fields = std::iter::once(binding.entity)
+            .chain(binding.peers.iter().copied())
+            .map(|entity| SceneField {
+                entity,
+                component: field.component,
+                path: field.path.clone(),
+                map_keys: field.map_keys.clone(),
+            })
+            .collect();
+        commands.queue(move |world: &mut World| SceneField::edit_batch(fields, world, write));
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
+pub(super) fn cancel_lost_field_preview(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut window_focus: MessageReader<WindowFocused>,
+    preview: Option<Res<FieldPreview>>,
+    canceled: Option<Res<CanceledScrub>>,
+    fields: Query<&FieldBinding>,
+    selection: Res<Selection>,
+    mut commands: Commands,
+) {
+    let lost_focus = window_focus.read().any(|event| !event.focused);
+    let released = !mouse.pressed(MouseButton::Left);
+    let cancel = preview.is_some_and(|preview| {
+        released
+            || lost_focus
+            || keys.just_pressed(KeyCode::Escape)
+            || !fields
+                .get(preview.source)
+                .is_ok_and(|field| Some(field.entity) == selection.primary())
+    });
+    if cancel {
+        commands.queue(FieldPreview::cancel);
+    }
+    if released && (cancel || canceled.is_some()) {
+        commands.queue(FieldPreview::clear_canceled);
+    }
+}
+
+fn apply_number(
+    source: Entity,
+    value: NumberInputValue,
+    final_value: bool,
+    fields: &Query<&FieldBinding>,
+    commands: &mut Commands,
+) {
+    let Ok(binding) = fields.get(source) else {
+        return;
+    };
+    match binding.kind {
+        FieldKind::Number(kind) => write_field(commands, binding, source, final_value, move |t| {
+            kind.write(t, value)
+        }),
+        FieldKind::EulerAxis(axis) => {
+            let NumberInputValue::F32(degrees) = value else {
+                return;
+            };
+            write_field(commands, binding, source, final_value, move |target| {
+                if let Some(rotation) = target.try_downcast_mut::<Quat>() {
+                    let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
+                    let mut angles = [x, y, z];
+                    angles[axis] = degrees.to_radians();
+                    *rotation = Quat::from_euler(EulerRot::XYZ, angles[0], angles[1], angles[2]);
+                }
+            });
+        }
+        _ => return,
+    }
+    // Show the new value right away (it also arrives while dragging, before the world changes).
+    commands.entity(source).insert(value);
+}
+
+fn number_changed_f32(
+    change: On<ValueChange<f32>>,
+    fields: Query<&FieldBinding>,
+    mut commands: Commands,
+) {
+    apply_number(
+        change.source,
+        NumberInputValue::F32(change.value),
+        change.is_final,
+        &fields,
+        &mut commands,
+    );
+}
+
+fn number_changed_f64(
+    change: On<ValueChange<f64>>,
+    fields: Query<&FieldBinding>,
+    mut commands: Commands,
+) {
+    apply_number(
+        change.source,
+        NumberInputValue::F64(change.value),
+        change.is_final,
+        &fields,
+        &mut commands,
+    );
+}
+
+fn number_changed_i64(
+    change: On<ValueChange<i64>>,
+    fields: Query<&FieldBinding>,
+    mut commands: Commands,
+) {
+    apply_number(
+        change.source,
+        NumberInputValue::I64(change.value),
+        change.is_final,
+        &fields,
+        &mut commands,
+    );
+}
+
+fn bool_changed(
+    change: On<ValueChange<bool>>,
+    fields: Query<&FieldBinding>,
+    mut commands: Commands,
+) {
+    let Ok(binding) = fields.get(change.source) else {
+        return;
+    };
+    let value = change.value;
+    write_field(&mut commands, binding, change.source, true, move |target| {
+        if let Some(v) = target.try_downcast_mut::<bool>() {
+            *v = value;
+        }
+    });
+    if value {
+        commands.entity(change.source).insert(Checked);
+    } else {
+        commands.entity(change.source).remove::<Checked>();
+    }
+}
+
+/// Applies a text field's contents.
+fn commit_text(
+    field: Entity,
+    fields: &Query<(&FieldBinding, &EditableText)>,
+    commands: &mut Commands,
+) {
+    let Ok((binding, input)) = fields.get(field) else {
+        return;
+    };
+    let text = input.value().to_string();
+    match binding.kind {
+        FieldKind::Name => {
+            let targets = std::iter::once(binding.entity)
+                .chain(binding.peers.iter().copied())
+                .collect();
+            let entity = binding.entity;
+            commands.queue(move |world: &mut World| {
+                if world.get::<InstanceMember>(entity).is_some() {
+                    SceneField {
+                        entity,
+                        component: TypeId::of::<Name>(),
+                        path: String::new(),
+                        map_keys: Vec::new(),
+                    }
+                    .edit(world, field, true, |target| {
+                        if let Some(name) = target.try_downcast_mut::<Name>() {
+                            *name = Name::new(text);
+                        }
+                    });
+                } else {
+                    SceneEdit::Rename(targets, text).commit(world);
+                }
+            });
+        }
+        FieldKind::CollectionKey => {
+            let target = SceneField {
+                entity: binding.entity,
+                component: binding.component,
+                path: binding.path.clone(),
+                map_keys: binding.map_keys.clone(),
+            };
+            commands.queue(move |world: &mut World| target.insert_entry(world, field, Some(&text)));
+        }
+        FieldKind::Text => write_field(commands, binding, field, true, move |target| {
+            if let Some(v) = target.try_downcast_mut::<String>() {
+                v.clone_from(&text);
+            }
+        }),
+        _ => {}
+    }
+}
+
+/// Enter applies the text.
+fn text_keys(
+    mut key: On<FocusedInput<KeyboardInput>>,
+    fields: Query<(&FieldBinding, &EditableText)>,
+    mut focus: ResMut<InputFocus>,
+    mut commands: Commands,
+) {
+    if key.input.state.is_pressed() && key.input.logical_key == Key::Enter {
+        key.propagate(false);
+        commit_text(key.focused_entity, &fields, &mut commands);
+        // Leaving the field lets the refresh show the value as stored.
+        focus.clear();
+    }
+}
+
+/// Clicking elsewhere applies the text.
+fn text_focus_lost(
+    lost: On<FocusLost>,
+    fields: Query<(&FieldBinding, &EditableText)>,
+    mut commands: Commands,
+) {
+    commit_text(lost.entity, &fields, &mut commands);
+}

@@ -1,0 +1,159 @@
+//! Viewport panels: a tool bar above a live view of the edited scene.
+//!
+//! Each view is a UI node showing the output of its own editor camera
+//! (see [`crate::editor_camera`]).
+
+use bevy::prelude::*;
+
+use super::axis_gizmo::axis_gizmo;
+use super::transform_gizmo::{self, GizmoOption, Tool, tool_button};
+use crate::ui::icons;
+
+use super::{
+    style::{colors, hex, icon, icon_sq, ink},
+    widgets::vertical_divider,
+};
+
+/// Marks the node that displays viewport `index` (0 = main view).
+#[derive(Component, Clone, Copy, Default)]
+pub struct ViewportSlot(pub u8);
+
+/// A viewport panel with a tool bar above a live 3D view.
+pub fn viewport_content(index: u8, overlays: Vec<Box<dyn Scene>>) -> impl Scene {
+    bsn! {
+        Node {
+            flex_grow: 1.0,
+            min_height: px(0),
+            width: percent(100),
+            flex_direction: FlexDirection::Column,
+        }
+        Children [
+            @viewport_toolbar()
+            --
+            // The 3D view; the axis gizmo sits in its top-right corner.
+            Node {
+                flex_grow: 1.0,
+                min_height: px(0),
+                width: percent(100),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::End,
+                padding: UiRect::axes(px(12), px(11)),
+                overflow: Overflow::clip(),
+            }
+            ViewportSlot(index)
+            on(super::drop_scene_asset)
+            on(crate::scene_selection::pick_scene)
+            Children [ @axis_gizmo() -- {overlays} ]
+        ]
+    }
+}
+
+fn viewport_toolbar() -> impl Scene {
+    bsn! {
+        Node {
+            height: px(30),
+            width: percent(100),
+            flex_shrink: 0.0,
+            padding: UiRect { left: px(6), right: px(8) },
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween,
+            border: UiRect::all(px(1)),
+
+        }
+        BackgroundColor(colors::WINDOW_BG)
+        BorderColor { top: colors::PANEL_BORDER, bottom: colors::PANEL_BORDER, left: colors::PANEL_BORDER, right: colors::PANEL_BORDER }
+        Children [
+            Node { height: percent(100), column_gap: px(7), align_items: AlignItems::Center }
+            Children [
+                @tool_button(Tool::Select, icon_sq(icons::SELECT_TOOL, 18.0, ink::E6))
+                --
+                @vertical_divider()
+                --
+                @tool_button(Tool::Move, icon_sq(icons::MOVE_3D, 18.0, ink::AFAF))
+                --
+                @tool_button(Tool::Rotate, icon_sq(icons::ROTATE_3D, 18.0, ink::AFAF))
+                --
+                @tool_button(Tool::Scale, icon(icons::SCALE_3D, 15.0, 14.5, ink::AFAF))
+                --
+                @vertical_divider()
+                --
+                @transform_gizmo::snap_button()
+                --
+                @transform_gizmo::snap_step()
+                --
+                @transform_gizmo::gizmo_option(GizmoOption::Axes, "World")
+                --
+                @transform_gizmo::gizmo_option(GizmoOption::Pivot, "Primary")
+            ]
+        ]
+    }
+}
+
+// Stable handles let a saved demo scene reference these assets across editor sessions.
+const HEAD: Handle<Mesh> = bevy::asset::uuid_handle!("15560cf8-41df-45dd-878f-e144aca76c01");
+const BODY: Handle<Mesh> = bevy::asset::uuid_handle!("15560cf8-41df-45dd-878f-e144aca76c02");
+const TAIL: Handle<Mesh> = bevy::asset::uuid_handle!("15560cf8-41df-45dd-878f-e144aca76c03");
+const MATERIAL: Handle<StandardMaterial> =
+    bevy::asset::uuid_handle!("15560cf8-41df-45dd-878f-e144aca76c04");
+
+pub fn register_demo_assets(
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    meshes.insert(HEAD.id(), Sphere::new(0.55).into()).unwrap();
+    meshes
+        .insert(BODY.id(), Capsule3d::new(0.75, 1.6).into())
+        .unwrap();
+    meshes
+        .insert(TAIL.id(), Cone::new(0.45, 1.6).into())
+        .unwrap();
+    materials
+        .insert(
+            MATERIAL.id(),
+            StandardMaterial {
+                base_color: hex(0x8FB3DE),
+                perceptual_roughness: 0.6,
+                ..default()
+            },
+        )
+        .unwrap();
+}
+
+pub fn spawn_demo_scene(mut commands: Commands) {
+    commands.spawn((
+        Name::new("Directional Light"),
+        DirectionalLight {
+            illuminance: 8_000.0,
+            ..default()
+        },
+        Transform::from_xyz(4.0, 8.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+
+    commands.spawn((
+        Name::new("Stanford Dragon"),
+        Transform::default(),
+        Visibility::default(),
+        children![
+            (
+                Name::new("Head"),
+                Mesh3d(HEAD),
+                MeshMaterial3d(MATERIAL),
+                Transform::from_xyz(-1.4, 1.9, 0.2),
+            ),
+            (
+                Name::new("Body"),
+                Mesh3d(BODY),
+                MeshMaterial3d(MATERIAL),
+                Transform::from_xyz(0.0, 1.0, 0.0)
+                    .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2 * 0.6)),
+            ),
+            (
+                Name::new("Tail"),
+                Mesh3d(TAIL),
+                MeshMaterial3d(MATERIAL),
+                Transform::from_xyz(1.5, 0.45, -0.3)
+                    .with_rotation(Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)),
+            ),
+        ],
+    ));
+}

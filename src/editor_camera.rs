@@ -1,0 +1,804 @@
+//! Editor cameras: one per viewport panel, separate from any camera in the edited scene.
+//!
+//! Controls, while the pointer is over a viewport:
+//!
+//! | Input                       | Action                                         |
+//! |-----------------------------|------------------------------------------------|
+//! | Hold right mouse button     | Fly: mouse looks around, W/A/S/D move, Q/E down/up |
+//! | Shift (while flying)        | Move faster                                    |
+//! | Scroll (while flying)       | Change flying speed                            |
+//! | Hold middle mouse button    | Pan                                            |
+//! | Scroll                      | Dolly in perspective, zoom in orthographic    |
+//! | F                           | Frame the selected entities                    |
+//!
+//! While flying or panning the cursor is hidden and locked, and keyboard focus is taken from
+//! any text field so W/A/S/D don't type into it.
+
+use bevy::{
+    camera::{
+        RenderTarget, RenderTargetInfo, ScalingMode,
+        primitives::Aabb,
+        visibility::{RenderLayers, update_frusta},
+    },
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
+    input_focus::InputFocus,
+    platform::collections::HashSet,
+    prelude::*,
+    render::render_resource::TextureFormat,
+    ui::{
+        UiGlobalTransform, UiSystems,
+        widget::{ViewportNode, update_viewport_render_target_size},
+    },
+    ui_widgets::TextInput,
+    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+};
+
+use crate::{
+    editing::{EditorOnly, SceneFilter, Selection},
+    scene_selection::OUTLINE_LAYER,
+    ui::ViewportSlot,
+};
+
+/// Background of the 3D views.
+const CLEAR_COLOR: Color = Color::srgb_u8(0x3B, 0x3B, 0x3B);
+/// Starting positions of viewports 0, 1, 2…; all look at [`LOOK_AT`].
+const START_POSITIONS: [Vec3; 3] = [
+    Vec3::new(-5.5, 3.2, 6.5),
+    Vec3::new(-6.5, 3.0, 5.0),
+    Vec3::new(-6.5, 1.5, 5.0),
+];
+const LOOK_AT: Vec3 = Vec3::new(0.0, 0.8, 0.0);
+
+/// Radians of rotation per pixel of mouse motion.
+const LOOK_SENSITIVITY: f32 = 0.003;
+/// Default flying speed, in units per second.
+const DEFAULT_SPEED: f32 = 5.0;
+const SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.05..=500.0;
+/// Speed multiplier while Shift is held.
+const BOOST: f32 = 3.0;
+/// Flying speed changes by this factor per scroll line.
+const SPEED_STEP: f32 = 1.1;
+/// Distance moved per scroll line when not flying, as a fraction of the flying speed.
+const DOLLY_PER_LINE: f32 = 0.1;
+/// Pan distance per pixel of mouse motion, as a fraction of the flying speed.
+const PAN_PER_PIXEL: f32 = 0.002;
+/// Pixels per "line" for touchpads and other pixel-precise scroll devices.
+const PIXELS_PER_LINE: f32 = 100.0;
+const ORTHOGRAPHIC_ZOOM_STEP: f32 = 1.15;
+const ORTHOGRAPHIC_HEIGHT: std::ops::RangeInclusive<f32> = 0.001..=100_000.0;
+const FRAME_MARGIN: f32 = 1.2;
+
+pub struct EditorCameraPlugin;
+
+impl Plugin for EditorCameraPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Navigation>()
+            .add_systems(
+                Update,
+                (
+                    attach_viewport_cameras,
+                    (begin_end_navigation, fly, pan, dolly, frame_selection).chain(),
+                ),
+            )
+            // After layout, so a viewport that just became visible renders in the same frame
+            // instead of showing an empty image for one frame. Must run before cascades are
+            // built, which skip inactive cameras: a camera activated after them would be
+            // extracted this frame without cascades, and `prepare_lights` panics on the miss.
+            .add_systems(
+                PostUpdate,
+                pause_hidden_cameras
+                    .after(UiSystems::Layout)
+                    .before(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades),
+            )
+            .add_systems(
+                PostUpdate,
+                sync_viewport_camera_targets
+                    .after(update_viewport_render_target_size)
+                    .before(update_frusta),
+            );
+    }
+}
+
+/// A camera owned by the editor (one per viewport), as opposed to a camera in the edited scene.
+#[derive(Component)]
+pub struct EditorCamera;
+
+/// Orientation and speed of an editor camera. Yaw and pitch are kept here, rather than
+/// derived from the transform each frame, so looking around never accumulates roll.
+#[derive(Component)]
+pub struct FlyCamera {
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Flying speed in units per second.
+    pub speed: f32,
+    orbit_distance: f32,
+    perspective: PerspectiveProjection,
+}
+
+impl FlyCamera {
+    fn from_transform(transform: &Transform) -> Self {
+        let (yaw, pitch, _roll) = transform.rotation.to_euler(EulerRot::YXZ);
+        Self {
+            yaw,
+            pitch,
+            speed: DEFAULT_SPEED,
+            orbit_distance: DEFAULT_ORBIT_DISTANCE,
+            perspective: PerspectiveProjection::default(),
+        }
+    }
+
+    fn rotation(&self) -> Quat {
+        Quat::from_euler(EulerRot::YXZ, self.yaw, self.pitch, 0.0)
+    }
+}
+
+/// Largest pitch magnitude: just short of straight up/down, so yaw stays well defined.
+const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.001;
+/// Orbit distance used by [`look_along`] when the view doesn't hit the ground.
+const DEFAULT_ORBIT_DISTANCE: f32 = 10.0;
+
+/// Snap to an orthographic axis while keeping the view centered on its previous pivot.
+pub(crate) fn look_along(
+    transform: &mut Transform,
+    fly: &mut FlyCamera,
+    projection: &mut Projection,
+    direction: Vec3,
+) {
+    let forward = *transform.forward();
+    match projection {
+        Projection::Perspective(perspective) => {
+            let ground_distance = (forward.y < -0.01)
+                .then(|| -transform.translation.y / forward.y)
+                .filter(|distance| (0.1..1000.0).contains(distance));
+            fly.orbit_distance = ground_distance.unwrap_or(DEFAULT_ORBIT_DISTANCE);
+            fly.perspective = perspective.clone();
+            let scale =
+                orthographic_height(2.0 * fly.orbit_distance * (perspective.fov * 0.5).tan());
+            *projection = Projection::Orthographic(OrthographicProjection {
+                scale,
+                far: perspective.far.max(fly.orbit_distance * 2.0),
+                scaling_mode: ScalingMode::FixedVertical {
+                    viewport_height: 1.0,
+                },
+                ..OrthographicProjection::default_3d()
+            });
+        }
+        Projection::Orthographic(_) => {}
+        Projection::Custom(_) => return,
+    }
+    let pivot = transform.translation + forward * fly.orbit_distance;
+    let direction = direction.normalize();
+    let pitch = direction.y.asin();
+    // Top/bottom views keep +X to the right. Keep the exact axis rotation until fly starts.
+    fly.yaw = if direction.x.abs() > 1e-4 || direction.z.abs() > 1e-4 {
+        (-direction.x).atan2(-direction.z)
+    } else {
+        0.0
+    };
+    fly.pitch = pitch.clamp(-MAX_PITCH, MAX_PITCH);
+    transform.rotation = Quat::from_euler(EulerRot::YXZ, fly.yaw, pitch, 0.0);
+    transform.translation = pivot - *transform.forward() * fly.orbit_distance;
+}
+
+fn orthographic_height(height: f32) -> f32 {
+    height.clamp(*ORTHOGRAPHIC_HEIGHT.start(), *ORTHOGRAPHIC_HEIGHT.end())
+}
+
+fn resume_perspective(transform: &mut Transform, fly: &FlyCamera, projection: &mut Projection) {
+    let Projection::Orthographic(ortho) = projection else {
+        return;
+    };
+    let distance =
+        (ortho.scale / (2.0 * (fly.perspective.fov * 0.5).tan())).max(fly.perspective.near * 2.0);
+    transform.translation += *transform.forward() * (fly.orbit_distance - distance);
+    *projection = Projection::Perspective(fly.perspective.clone());
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum NavigationMode {
+    Fly,
+    Pan,
+}
+
+impl NavigationMode {
+    fn button(self) -> MouseButton {
+        match self {
+            NavigationMode::Fly => MouseButton::Right,
+            NavigationMode::Pan => MouseButton::Middle,
+        }
+    }
+}
+
+/// The camera currently being flown or panned, if any.
+#[derive(Resource, Default)]
+struct Navigation {
+    active: Option<(NavigationMode, Entity)>,
+    /// Where the cursor was when navigation started; it is put back there afterwards.
+    cursor_start: Option<Vec2>,
+}
+
+/// Spawns an editor camera for each new viewport node and connects the two.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SavedCamera {
+    position: [f32; 3],
+    rotation: [f32; 4],
+    yaw: f32,
+    pitch: f32,
+    speed: f32,
+    orbit_distance: f32,
+    orthographic_height: Option<f32>,
+}
+
+#[derive(Component)]
+struct CameraSlot(u8);
+
+impl SavedCamera {
+    fn restore(&self) -> Option<(Transform, FlyCamera, Projection)> {
+        let position = Vec3::from_array(self.position);
+        let rotation = Quat::from_array(self.rotation);
+        if !position.is_finite()
+            || !rotation.is_finite()
+            || rotation.length_squared() < 0.01
+            || ![self.yaw, self.pitch, self.speed, self.orbit_distance]
+                .iter()
+                .all(|v| v.is_finite())
+            || self.speed <= 0.0
+            || self.orbit_distance <= 0.0
+            || self
+                .orthographic_height
+                .is_some_and(|height| !height.is_finite() || height <= 0.0)
+        {
+            return None;
+        }
+        let transform = Transform::from_translation(position).with_rotation(rotation.normalize());
+        let fly = FlyCamera {
+            yaw: self.yaw,
+            pitch: self.pitch,
+            speed: self.speed,
+            orbit_distance: self.orbit_distance,
+            ..FlyCamera::from_transform(&transform)
+        };
+        let projection = self
+            .orthographic_height
+            .map_or_else(Projection::default, |scale| {
+                Projection::Orthographic(OrthographicProjection {
+                    scale: orthographic_height(scale),
+                    far: fly.perspective.far.max(fly.orbit_distance * 2.0),
+                    scaling_mode: ScalingMode::FixedVertical {
+                        viewport_height: 1.0,
+                    },
+                    ..OrthographicProjection::default_3d()
+                })
+            });
+        Some((transform, fly, projection))
+    }
+}
+
+pub(crate) fn capture_cameras(world: &mut World) -> Vec<(u8, SavedCamera)> {
+    world
+        .query::<(&CameraSlot, &Transform, &FlyCamera, &Projection)>()
+        .iter(world)
+        .map(|(slot, transform, fly, projection)| {
+            (
+                slot.0,
+                SavedCamera {
+                    position: transform.translation.to_array(),
+                    rotation: transform.rotation.to_array(),
+                    yaw: fly.yaw,
+                    pitch: fly.pitch,
+                    speed: fly.speed,
+                    orbit_distance: fly.orbit_distance,
+                    orthographic_height: match projection {
+                        Projection::Orthographic(projection) => Some(projection.scale),
+                        _ => None,
+                    },
+                },
+            )
+        })
+        .collect()
+}
+
+fn attach_viewport_cameras(
+    mut commands: Commands,
+    slots: Query<(Entity, &ViewportSlot), Without<ViewportNode>>,
+    mut images: ResMut<Assets<Image>>,
+    workspace: Res<crate::workspace::Workspace>,
+) {
+    for (node, slot) in &slots {
+        // `ViewportNode` resizes the render target to the node's size.
+        let image = Image::new_target_texture(1, 1, TextureFormat::Bgra8UnormSrgb, None);
+        let position = START_POSITIONS[slot.0 as usize % START_POSITIONS.len()];
+        let transform = Transform::from_translation(position).looking_at(LOOK_AT, Vec3::Y);
+        let (transform, fly, projection) = workspace
+            .camera(slot.0)
+            .and_then(SavedCamera::restore)
+            .unwrap_or_else(|| {
+                (
+                    transform,
+                    FlyCamera::from_transform(&transform),
+                    Projection::default(),
+                )
+            });
+        let camera = commands
+            .spawn((
+                Name::new(format!("Editor Camera {}", slot.0 + 1)),
+                EditorCamera,
+                EditorOnly,
+                CameraSlot(slot.0),
+                fly,
+                projection,
+                Camera3d::default(),
+                Camera {
+                    // Render before the UI camera that displays the result.
+                    order: -1 - slot.0 as isize,
+                    clear_color: ClearColorConfig::Custom(CLEAR_COLOR),
+                    ..default()
+                },
+                RenderTarget::Image(images.add(image).into()),
+                RenderLayers::default().with(OUTLINE_LAYER),
+                transform,
+            ))
+            .id();
+        commands.entity(node).insert(ViewportNode::new(camera));
+    }
+}
+
+/// Stops rendering viewports that are not on screen (e.g. in a background tab).
+fn pause_hidden_cameras(
+    viewports: Query<(&ViewportNode, &ComputedNode)>,
+    mut cameras: Query<&mut Camera, With<EditorCamera>>,
+) {
+    for (viewport, node) in &viewports {
+        if let Some(camera) = viewport.camera
+            && let Ok(mut camera) = cameras.get_mut(camera)
+        {
+            let visible = node.size.x > 0.0 && node.size.y > 0.0;
+            if camera.is_active != visible {
+                camera.is_active = visible;
+            }
+        }
+    }
+}
+
+/// The normal camera update runs before UI layout and sees image resize events next frame.
+fn sync_viewport_camera_targets(
+    images: Res<Assets<Image>>,
+    mut cameras: Query<(&RenderTarget, &mut Camera, &mut Projection), With<EditorCamera>>,
+) {
+    for (target, mut camera, mut projection) in &mut cameras {
+        let Some(image) = target.as_image().and_then(|handle| images.get(handle)) else {
+            continue;
+        };
+        let size = image.size();
+        if camera.physical_target_size() == Some(size) {
+            continue;
+        }
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: size,
+            scale_factor: 1.0,
+        });
+        let Some(logical) = camera.logical_viewport_size() else {
+            continue;
+        };
+        projection.update(logical.x, logical.y);
+        camera.computed.clip_from_view = projection.get_clip_from_view();
+    }
+}
+
+/// The editor camera of the viewport under the cursor.
+fn camera_under_cursor(
+    window: &Window,
+    viewports: &Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
+) -> Option<Entity> {
+    let cursor = window.physical_cursor_position()?;
+    viewports
+        .iter()
+        .find(|(_, node, transform)| node.contains_point(**transform, cursor))
+        .and_then(|(viewport, _, _)| viewport.camera)
+}
+
+/// Maps a window-space pointer into the image target of a viewport camera.
+/// Convert a logical editor-window pointer position into a ray through a viewport.
+pub fn viewport_ray(
+    pointer: Vec2,
+    viewport: &ViewportNode,
+    node: &ComputedNode,
+    transform: &UiGlobalTransform,
+    cameras: &Query<(&Camera, &GlobalTransform)>,
+) -> Option<Ray3d> {
+    let (camera, camera_transform) = cameras.get(viewport.camera?).ok()?;
+    let size = node.size();
+    if !camera.is_active || size.min_element() <= 0.0 {
+        return None;
+    }
+    let physical = pointer / node.inverse_scale_factor();
+    let fraction = transform.try_inverse()?.transform_point2(physical) / size + Vec2::splat(0.5);
+    let local = fraction * camera.logical_viewport_size()?;
+    camera.viewport_to_world(camera_transform, local).ok()
+}
+
+/// Starts flying / panning when a mouse button is pressed over a viewport, and stops when it
+/// is released.
+fn begin_end_navigation(
+    mouse: Res<ButtonInput<MouseButton>>,
+    window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
+    viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
+    mut navigation: ResMut<Navigation>,
+    mut focus: ResMut<InputFocus>,
+) {
+    let (mut window, mut cursor) = window.into_inner();
+    match navigation.active {
+        None => {
+            let mode = if mouse.just_pressed(MouseButton::Right) {
+                NavigationMode::Fly
+            } else if mouse.just_pressed(MouseButton::Middle) {
+                NavigationMode::Pan
+            } else {
+                return;
+            };
+            let Some(camera) = camera_under_cursor(&window, &viewports) else {
+                return;
+            };
+            navigation.active = Some((mode, camera));
+            navigation.cursor_start = window.cursor_position();
+            cursor.grab_mode = CursorGrabMode::Locked;
+            cursor.visible = false;
+            focus.clear();
+        }
+        Some((mode, _)) => {
+            if mouse.pressed(mode.button()) {
+                return;
+            }
+            navigation.active = None;
+            cursor.grab_mode = CursorGrabMode::None;
+            cursor.visible = true;
+            if let Some(position) = navigation.cursor_start.take() {
+                window.set_cursor_position(Some(position));
+            }
+        }
+    }
+}
+
+fn scroll_lines(scroll: &AccumulatedMouseScroll) -> f32 {
+    match scroll.unit {
+        MouseScrollUnit::Line => scroll.delta.y,
+        MouseScrollUnit::Pixel => scroll.delta.y / PIXELS_PER_LINE,
+    }
+}
+
+fn fly(
+    time: Res<Time<Real>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    motion: Res<AccumulatedMouseMotion>,
+    scroll: Res<AccumulatedMouseScroll>,
+    navigation: Res<Navigation>,
+    mut cameras: Query<(&mut Transform, &mut FlyCamera, &mut Projection)>,
+) {
+    let Some((NavigationMode::Fly, camera)) = navigation.active else {
+        return;
+    };
+    let Ok((mut transform, mut fly, mut projection)) = cameras.get_mut(camera) else {
+        return;
+    };
+
+    if matches!(&*projection, Projection::Orthographic(_)) {
+        resume_perspective(&mut transform, &fly, &mut projection);
+    }
+
+    // Look around.
+    fly.yaw -= motion.delta.x * LOOK_SENSITIVITY;
+    fly.pitch = (fly.pitch - motion.delta.y * LOOK_SENSITIVITY).clamp(-MAX_PITCH, MAX_PITCH);
+    transform.rotation = fly.rotation();
+
+    // Scrolling while flying changes speed, exponentially so it feels the same at any speed.
+    let lines = scroll_lines(&scroll);
+    if lines != 0.0 {
+        fly.speed =
+            (fly.speed * SPEED_STEP.powf(lines)).clamp(*SPEED_RANGE.start(), *SPEED_RANGE.end());
+    }
+
+    // Move: W/S forward/back and A/D sideways relative to the view; Q/E down/up in the world.
+    let axis = |positive: KeyCode, negative: KeyCode| {
+        keys.pressed(positive) as i32 as f32 - keys.pressed(negative) as i32 as f32
+    };
+    let forward = axis(KeyCode::KeyW, KeyCode::KeyS);
+    let right = axis(KeyCode::KeyD, KeyCode::KeyA);
+    let up = axis(KeyCode::KeyE, KeyCode::KeyQ);
+    let direction = (transform.forward() * forward + transform.right() * right + Vec3::Y * up)
+        .normalize_or_zero();
+    let boost = if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
+        BOOST
+    } else {
+        1.0
+    };
+    transform.translation += direction * fly.speed * boost * time.delta_secs();
+}
+
+fn pan(
+    motion: Res<AccumulatedMouseMotion>,
+    navigation: Res<Navigation>,
+    mut cameras: Query<(&Camera, &Projection, &mut Transform, &FlyCamera)>,
+) {
+    let Some((NavigationMode::Pan, camera)) = navigation.active else {
+        return;
+    };
+    let Ok((camera, projection, mut transform, fly)) = cameras.get_mut(camera) else {
+        return;
+    };
+    // Drag the scene with the mouse: moving the mouse right moves the camera left.
+    let step = match (projection, camera.physical_viewport_size()) {
+        (Projection::Orthographic(ortho), Some(size)) if size.y > 0 => ortho.scale / size.y as f32,
+        _ => fly.speed * PAN_PER_PIXEL,
+    };
+    let offset = transform.left() * motion.delta.x * step + transform.up() * motion.delta.y * step;
+    transform.translation += offset;
+}
+
+/// Scroll dollies a perspective camera or adjusts the scale of an orthographic view.
+fn dolly(
+    scroll: Res<AccumulatedMouseScroll>,
+    navigation: Res<Navigation>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
+    mut cameras: Query<(&mut Transform, &FlyCamera, &mut Projection)>,
+) {
+    if navigation.active.is_some() {
+        return;
+    }
+    let lines = scroll_lines(&scroll);
+    if lines == 0.0 {
+        return;
+    }
+    let Some(camera) = camera_under_cursor(&window, &viewports) else {
+        return;
+    };
+    if let Ok((mut transform, fly, mut projection)) = cameras.get_mut(camera) {
+        if let Projection::Orthographic(ortho) = &mut *projection {
+            ortho.scale = orthographic_height(ortho.scale / ORTHOGRAPHIC_ZOOM_STEP.powf(lines));
+        } else {
+            let forward = transform.forward();
+            transform.translation += forward * lines * fly.speed * DOLLY_PER_LINE;
+        }
+    }
+}
+
+type FrameTargets<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static GlobalTransform,
+        Option<&'static Aabb>,
+        Option<&'static Children>,
+    ),
+    SceneFilter,
+>;
+
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
+fn frame_selection(
+    keys: Res<ButtonInput<KeyCode>>,
+    focus: Res<InputFocus>,
+    text_inputs: Query<(), With<TextInput>>,
+    selection: Res<Selection>,
+    navigation: Res<Navigation>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
+    targets: FrameTargets,
+    workspace: Res<crate::workspace::Workspace>,
+    mut cameras: Query<
+        (&Camera, &mut Transform, &mut FlyCamera, &mut Projection),
+        With<EditorCamera>,
+    >,
+) {
+    if keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
+        || !crate::workspace::pressed(&keys, &workspace.shortcuts.frame)
+        || selection.entities().is_empty()
+        || navigation.active.is_some()
+        || focus
+            .get()
+            .is_some_and(|entity| text_inputs.contains(entity))
+    {
+        return;
+    }
+    let Some(entity) = camera_under_cursor(&window, &viewports) else {
+        return;
+    };
+    let Ok((camera, mut transform, mut fly, mut projection)) = cameras.get_mut(entity) else {
+        return;
+    };
+    let Some(size) = camera
+        .logical_viewport_size()
+        .filter(|size| size.min_element() > 0.0)
+    else {
+        return;
+    };
+
+    // Measure the selected subtrees in the camera's orientation so wide or deep selections fit.
+    let mut stack = selection.entities().to_vec();
+    let mut visited = HashSet::new();
+    let mut bounds = None;
+    let view_rotation = transform.rotation.inverse();
+    while let Some(entity) = stack.pop() {
+        if !visited.insert(entity) {
+            continue;
+        }
+        let Ok((global, aabb, children)) = targets.get(entity) else {
+            continue;
+        };
+        if let Some(children) = children {
+            stack.extend(children.iter());
+        }
+        let (min, max) = view_bounds(view_rotation, global, aabb);
+        if min.is_finite() && max.is_finite() {
+            bounds = Some(match bounds {
+                Some((old_min, old_max)) => (min.min(old_min), max.max(old_max)),
+                None => (min, max),
+            });
+        }
+    }
+
+    if let Some((min, max)) = bounds {
+        frame_bounds(
+            &mut transform,
+            &mut fly,
+            &mut projection,
+            size.x / size.y,
+            min,
+            max,
+        );
+    }
+}
+
+fn view_bounds(rotation: Quat, global: &GlobalTransform, aabb: Option<&Aabb>) -> (Vec3, Vec3) {
+    let Some(aabb) = aabb else {
+        let point = rotation * global.translation();
+        return (point, point);
+    };
+    let affine = global.affine();
+    let center = rotation * affine.transform_point3(aabb.center.into());
+    let half = (rotation * Vec3::from(affine.matrix3.x_axis)).abs() * aabb.half_extents.x
+        + (rotation * Vec3::from(affine.matrix3.y_axis)).abs() * aabb.half_extents.y
+        + (rotation * Vec3::from(affine.matrix3.z_axis)).abs() * aabb.half_extents.z;
+    (center - half, center + half)
+}
+
+fn frame_bounds(
+    transform: &mut Transform,
+    fly: &mut FlyCamera,
+    projection: &mut Projection,
+    aspect: f32,
+    min: Vec3,
+    max: Vec3,
+) {
+    let center = (min + max) * 0.5;
+    let half = (max - min) * 0.5;
+    let vertical = half.y.max(half.x / aspect).max(0.25) * FRAME_MARGIN;
+    let distance = match projection {
+        Projection::Perspective(perspective) => {
+            let distance =
+                half.z + (vertical / (perspective.fov * 0.5).tan()).max(perspective.near * 2.0);
+            perspective.far = perspective.far.max(distance + half.z + 1.0);
+            distance
+        }
+        Projection::Orthographic(ortho) => {
+            ortho.scale = orthographic_height(vertical * 2.0);
+            let distance = fly.orbit_distance.max(half.z + 1.0);
+            ortho.far = ortho.far.max(distance + half.z + 1.0);
+            distance
+        }
+        Projection::Custom(_) => return,
+    };
+    fly.orbit_distance = distance;
+    transform.translation = transform.rotation * (center + Vec3::Z * distance);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn camera_at(position: Vec3) -> (Transform, FlyCamera) {
+        let transform = Transform::from_translation(position).looking_at(Vec3::ZERO, Vec3::Y);
+        let fly = FlyCamera::from_transform(&transform);
+        (transform, fly)
+    }
+
+    #[test]
+    fn viewport_camera_round_trip_keeps_axis_view_and_navigation_state() {
+        let mut world = World::new();
+        let (mut transform, mut fly) = camera_at(Vec3::new(-5.0, 5.0, 5.0));
+        let mut projection = Projection::default();
+        look_along(&mut transform, &mut fly, &mut projection, Vec3::NEG_Y);
+        fly.speed = 27.0;
+        let expected_distance = fly.orbit_distance;
+        let Projection::Orthographic(ortho) = &mut projection else {
+            panic!("axis view should be orthographic");
+        };
+        ortho.scale = 7.5;
+        world.spawn((CameraSlot(2), transform, fly, projection));
+
+        let cameras = capture_cameras(&mut world);
+        let [(2, saved)] = cameras.as_slice() else {
+            panic!("camera should be stored under its viewport slot");
+        };
+        let saved = ron::to_string(saved).unwrap();
+        let saved: SavedCamera = ron::from_str(&saved).unwrap();
+        let (restored, fly, projection) = saved.restore().unwrap();
+        assert_eq!(restored.translation, transform.translation);
+        assert!(restored.rotation.dot(transform.rotation).abs() > 0.9999);
+        assert_eq!(fly.speed, 27.0);
+        assert_eq!(fly.orbit_distance, expected_distance);
+        assert!(matches!(projection, Projection::Orthographic(ortho) if ortho.scale == 7.5));
+    }
+
+    #[test]
+    fn look_along_faces_the_direction_and_keeps_the_ground_pivot_in_view() {
+        let (mut transform, mut fly) = camera_at(Vec3::new(-5.0, 5.0, 5.0));
+        let mut projection = Projection::default();
+        look_along(&mut transform, &mut fly, &mut projection, Vec3::NEG_X);
+        assert!(transform.forward().dot(Vec3::NEG_X) > 0.999);
+        // The camera was looking at the origin; it still is, from the +X side.
+        let pivot_distance = Vec3::new(5.0, 5.0, 5.0).length();
+        assert!((transform.translation - Vec3::new(pivot_distance, 0.0, 0.0)).length() < 1e-3);
+    }
+
+    #[test]
+    fn axis_changes_and_fly_preserve_the_view_center_and_scale() {
+        let (mut transform, mut fly) = camera_at(Vec3::new(-5.0, 5.0, 5.0));
+        let original = PerspectiveProjection {
+            fov: 0.9,
+            ..default()
+        };
+        let mut projection = Projection::Perspective(original.clone());
+        look_along(&mut transform, &mut fly, &mut projection, Vec3::NEG_X);
+        let Projection::Orthographic(ortho) = &mut projection else {
+            panic!("axis view should be orthographic");
+        };
+        let zoomed = ortho.scale * 0.5;
+        ortho.scale = zoomed;
+        transform.translation += Vec3::Y * 2.0;
+        let center = transform.translation + *transform.forward() * fly.orbit_distance;
+
+        look_along(&mut transform, &mut fly, &mut projection, Vec3::NEG_Y);
+        assert!(matches!(&projection, Projection::Orthographic(ortho) if ortho.scale == zoomed));
+        assert!(
+            (transform.translation + *transform.forward() * fly.orbit_distance - center).length()
+                < 1e-4
+        );
+        resume_perspective(&mut transform, &fly, &mut projection);
+        assert!(matches!(&projection, Projection::Perspective(p) if p.fov == original.fov));
+        let distance = zoomed / (2.0 * (original.fov * 0.5).tan());
+        assert!((transform.translation + *transform.forward() * distance - center).length() < 1e-4);
+    }
+
+    #[test]
+    fn frame_bounds_fits_the_width_on_a_narrow_viewport() {
+        let mut transform = Transform::IDENTITY;
+        let mut fly = FlyCamera::from_transform(&transform);
+        let mut projection = Projection::Orthographic(OrthographicProjection::default_3d());
+        let min = Vec3::new(-3.0, 2.0, -2.0);
+        let max = Vec3::new(5.0, 4.0, 8.0);
+        frame_bounds(&mut transform, &mut fly, &mut projection, 0.5, min, max);
+        let Projection::Orthographic(ortho) = &projection else {
+            unreachable!()
+        };
+        assert!((ortho.scale - 16.0 * FRAME_MARGIN).abs() < 1e-4);
+        assert_eq!(transform.translation.truncate(), Vec2::new(1.0, 3.0));
+        assert!(transform.translation.z > max.z);
+
+        let perspective = PerspectiveProjection::default();
+        let tan = (perspective.fov * 0.5).tan();
+        let mut projection = Projection::Perspective(perspective);
+        frame_bounds(&mut transform, &mut fly, &mut projection, 0.5, min, max);
+        assert!((transform.translation.z - (max.z + 8.0 * FRAME_MARGIN / tan)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn look_along_straight_down_is_a_top_view_with_x_to_the_right() {
+        let (mut transform, mut fly) = camera_at(Vec3::new(0.0, 4.0, 4.0));
+        let mut projection = Projection::default();
+        look_along(&mut transform, &mut fly, &mut projection, Vec3::NEG_Y);
+        assert!(transform.forward().dot(Vec3::NEG_Y) > 0.999);
+        assert!(transform.right().dot(Vec3::X) > 0.999);
+        assert!(transform.translation.x.abs() < 1e-3 && transform.translation.z.abs() < 1e-2);
+        assert!(transform.translation.y > 0.0);
+    }
+}
