@@ -216,16 +216,104 @@ pub(super) fn read_scene_tree_filter(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
+/// The parts of the world the tree shows.
+#[derive(SystemParam)]
+pub(super) struct SceneTree<'w, 's> {
+    root_order: Res<'w, RootOrder>,
+    scene: Query<'w, 's, RowData, SceneFilter>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    selection: Res<'w, Selection>,
+}
+
+impl SceneTree<'_, '_> {
+    /// The visible rows, top to bottom.
+    fn rows(&self, state: &SceneTreeState) -> Vec<Row> {
+        // With a filter, only matches and their ancestors are shown, all expanded.
+        let filtering = !state.filter.is_empty();
+        let mut matched = HashSet::new();
+        let mut shown = HashSet::new();
+        if filtering {
+            for (entity, name, ..) in &self.scene {
+                if display_name(entity, name)
+                    .to_lowercase()
+                    .contains(&state.filter)
+                {
+                    matched.insert(entity);
+                    shown.insert(entity);
+                    shown.extend(self.parents.iter_ancestors(entity));
+                }
+            }
+        }
+        let is_shown = |entity: &Entity| !filtering || shown.contains(entity);
+
+        let mut rows = Vec::new();
+        let mut stack: Vec<(Entity, usize)> = (self.root_order.entities.iter().rev())
+            .filter(|e| is_shown(e))
+            .map(|e| (*e, 0))
+            .collect();
+        while let Some((entity, depth)) = stack.pop() {
+            let Ok((
+                _,
+                name,
+                children,
+                visibility,
+                inherited,
+                (world_asset, dynamic_world),
+                camera,
+                dir_light,
+                point,
+                spot,
+                mesh,
+            )) = self.scene.get(entity)
+            else {
+                continue;
+            };
+            let scene_children: Vec<Entity> = children
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|child| self.scene.contains(*child) && is_shown(child))
+                .collect();
+            let expanded = filtering || !state.collapsed.contains(&entity);
+            let visible = visibility != Some(&Visibility::Hidden);
+            rows.push(Row {
+                entity,
+                depth,
+                name: display_name(entity, name),
+                kind: if world_asset || dynamic_world {
+                    RowKind::SceneInstance
+                } else if camera {
+                    RowKind::Camera
+                } else if dir_light || point || spot {
+                    RowKind::Light
+                } else if mesh {
+                    RowKind::Mesh
+                } else {
+                    RowKind::Empty
+                },
+                has_children: !scene_children.is_empty(),
+                expanded,
+                visible,
+                faded: !visible || inherited.is_some_and(|v| !v.get()),
+                selected: self.selection.contains(entity),
+                active: self.selection.primary() == Some(entity),
+                renaming: state.renaming == Some(entity),
+                unmatched: filtering && !matched.contains(&entity),
+            });
+            if expanded {
+                stack.extend(scene_children.into_iter().rev().map(|c| (c, depth + 1)));
+            }
+        }
+        rows
+    }
+}
+
 pub(super) fn sync_scene_tree(
     mut commands: Commands,
     container: Single<Entity, With<SceneTreeRows>>,
-    root_order: Res<RootOrder>,
-    scene: Query<RowData, SceneFilter>,
+    tree: SceneTree,
     tree_rows: Query<(), With<TreeRow>>,
-    parents: Query<&ChildOf>,
     mut state: ResMut<SceneTreeState>,
-    selection: Res<Selection>,
 ) {
     let state = &mut *state;
 
@@ -237,82 +325,8 @@ pub(super) fn sync_scene_tree(
         state.drag = None;
     }
 
-    // With a filter, only matches and their ancestors are shown, all expanded.
     let filtering = !state.filter.is_empty();
-    let mut matched = HashSet::new();
-    let mut shown = HashSet::new();
-    if filtering {
-        for (entity, name, ..) in &scene {
-            if display_name(entity, name)
-                .to_lowercase()
-                .contains(&state.filter)
-            {
-                matched.insert(entity);
-                shown.insert(entity);
-                shown.extend(parents.iter_ancestors(entity));
-            }
-        }
-    }
-    let is_shown = |entity: &Entity| !filtering || shown.contains(entity);
-
-    let mut rows = Vec::new();
-    let mut stack: Vec<(Entity, usize)> = (root_order.entities.iter().rev())
-        .filter(|e| is_shown(e))
-        .map(|e| (*e, 0))
-        .collect();
-    while let Some((entity, depth)) = stack.pop() {
-        let Ok((
-            _,
-            name,
-            children,
-            visibility,
-            inherited,
-            (world_asset, dynamic_world),
-            camera,
-            dir_light,
-            point,
-            spot,
-            mesh,
-        )) = scene.get(entity)
-        else {
-            continue;
-        };
-        let scene_children: Vec<Entity> = children
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|child| scene.contains(*child) && is_shown(child))
-            .collect();
-        let expanded = filtering || !state.collapsed.contains(&entity);
-        let visible = visibility != Some(&Visibility::Hidden);
-        rows.push(Row {
-            entity,
-            depth,
-            name: display_name(entity, name),
-            kind: if world_asset || dynamic_world {
-                RowKind::SceneInstance
-            } else if camera {
-                RowKind::Camera
-            } else if dir_light || point || spot {
-                RowKind::Light
-            } else if mesh {
-                RowKind::Mesh
-            } else {
-                RowKind::Empty
-            },
-            has_children: !scene_children.is_empty(),
-            expanded,
-            visible,
-            faded: !visible || inherited.is_some_and(|v| !v.get()),
-            selected: selection.contains(entity),
-            active: selection.primary() == Some(entity),
-            renaming: state.renaming == Some(entity),
-            unmatched: filtering && !matched.contains(&entity),
-        });
-        if expanded {
-            stack.extend(scene_children.into_iter().rev().map(|c| (c, depth + 1)));
-        }
-    }
+    let rows = tree.rows(state);
 
     if let Some(renaming) = state.renaming {
         // A rename whose row is gone (despawned, or inside a collapsed parent) is dropped.
@@ -1046,5 +1060,70 @@ fn end_row_drag(
                 world.resource_mut::<SceneTreeState>().expand(parent);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    /// Row names, indented by depth, with `*` for a selected and `~` for an unmatched row.
+    fn rows(world: &mut World) -> Vec<String> {
+        world
+            .run_system_once(|tree: SceneTree, state: Res<SceneTreeState>| {
+                tree.rows(&state)
+                    .iter()
+                    .map(|row| {
+                        let mark = |on, mark| if on { mark } else { "" };
+                        format!(
+                            "{}{}{}{}",
+                            "-".repeat(row.depth),
+                            mark(row.selected, "*"),
+                            mark(row.unmatched, "~"),
+                            row.name
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn rows_follow_order_collapse_filter_and_selection() {
+        let mut world = World::new();
+        world.init_resource::<SceneTreeState>();
+        world.init_resource::<Selection>();
+        let spawn = |world: &mut World, name: &str| {
+            world
+                .spawn((Name::new(name.to_owned()), Transform::IDENTITY))
+                .id()
+        };
+        let tank = spawn(&mut world, "Tank");
+        let turret = spawn(&mut world, "Turret");
+        let barrel = spawn(&mut world, "Barrel");
+        let light = spawn(&mut world, "Light");
+        world.entity_mut(tank).add_child(turret);
+        world.entity_mut(turret).add_child(barrel);
+        world.spawn((
+            Transform::IDENTITY,
+            crate::editing::EditorOnly,
+            ChildOf(tank),
+        ));
+        world.init_resource::<RootOrder>();
+        world.resource_mut::<RootOrder>().entities = vec![light, tank];
+        world.resource_mut::<Selection>().select(turret);
+        assert_eq!(rows(&mut world), ["Light", "Tank", "-*Turret", "--Barrel"]);
+
+        let mut state = world.resource_mut::<SceneTreeState>();
+        state.collapsed.insert(tank);
+        assert_eq!(rows(&mut world), ["Light", "Tank"]);
+
+        // A filter also searches collapsed parents.
+        world.resource_mut::<SceneTreeState>().filter = "barr".into();
+        assert_eq!(rows(&mut world), ["~Tank", "-*~Turret", "--Barrel"]);
+        world.resource_mut::<SceneTreeState>().filter = "nothing".into();
+        assert!(rows(&mut world).is_empty());
     }
 }

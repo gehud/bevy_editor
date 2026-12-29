@@ -1,7 +1,10 @@
 //! File operations and state for open scene tabs.
 
+mod disk;
 mod loader;
 mod recovery;
+pub(crate) use disk::watch_open_scenes;
+pub(crate) use recovery::offer as offer_recovery;
 
 use std::{
     collections::HashMap,
@@ -313,9 +316,17 @@ pub(crate) fn close_tab(world: &mut World, id: u64) {
     let Some(index) = documents.tabs.iter().position(|tab| tab.id == id) else {
         return;
     };
-    if !confirm_close(world, index) {
-        return;
+    if confirm_close(world, index) {
+        discard_tab(world, id);
     }
+}
+
+/// Closes a tab without asking to save it.
+fn discard_tab(world: &mut World, id: u64) {
+    let documents = world.resource::<SceneDocuments>();
+    let Some(index) = documents.tabs.iter().position(|tab| tab.id == id) else {
+        return;
+    };
     let active = index == world.resource::<SceneDocuments>().active;
     if active {
         let entities = scene_entities(world);

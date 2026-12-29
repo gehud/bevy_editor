@@ -2400,3 +2400,96 @@ fn text_focus_lost(
 ) {
     commit_text(lost.entity, &fields, &mut commands);
 }
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+    use crate::{scene_edit::step_history, scene_file::SceneDocuments};
+
+    #[derive(Component, Reflect, Default)]
+    #[reflect(Component, Default)]
+    struct Stats {
+        speed: f32,
+        active: bool,
+    }
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.register_type::<Stats>()
+            .init_resource::<SceneDocuments>()
+            .init_resource::<Selection>();
+        app
+    }
+
+    fn read(world: &mut World, binding: &FieldBinding) -> Option<FieldValue> {
+        let binding = binding.clone();
+        world
+            .run_system_once(
+                move |scene: Query<EntityRef, SceneFilter>, registry: Res<AppTypeRegistry>| {
+                    read_value(&scene, &registry.read(), &binding)
+                },
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_number_field_edits_every_selected_entity_in_one_undo_step() {
+        let mut app = app();
+        let world = app.world_mut();
+        let spawn = |world: &mut World, speed| {
+            let stats = Stats {
+                speed,
+                active: true,
+            };
+            world.spawn((Transform::IDENTITY, stats)).id()
+        };
+        let first = spawn(world, 1.0);
+        let second = spawn(world, 2.0);
+        let mut binding = FieldBinding::new(
+            first,
+            TypeId::of::<Stats>(),
+            ".speed".into(),
+            FieldKind::Number(NumberKind::F32),
+        );
+        binding.peers.push(second);
+        assert!(read(world, &binding) == Some(FieldValue::Number(NumberInputValue::F32(1.0))));
+        let widget = world.spawn(binding).observe(number_changed_f32).id();
+        world.trigger(ValueChange {
+            source: widget,
+            value: 7.5f32,
+            is_final: true,
+        });
+        world.flush();
+        let speeds =
+            |world: &World| [first, second].map(|entity| world.get::<Stats>(entity).unwrap().speed);
+        assert_eq!(speeds(world), [7.5, 7.5]);
+        assert!(world.get::<Stats>(second).unwrap().active);
+        step_history(world, false);
+        assert_eq!(speeds(world), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn component_menu_acts_on_the_entities_it_was_opened_for() {
+        let mut app = app();
+        let world = app.world_mut();
+        let targets = [0; 2].map(|_| world.spawn(Transform::IDENTITY).id());
+        let other = world.spawn(Transform::IDENTITY).id();
+        world.resource_mut::<Selection>().select(other);
+        let item = world
+            .spawn(ComponentMenuItem {
+                entities: targets.into(),
+                type_id: TypeId::of::<Stats>(),
+                action: ComponentAction::Add,
+            })
+            .observe(apply_component_action)
+            .id();
+        world.trigger(Activate { entity: item });
+        world.flush();
+        assert!(targets.iter().all(|&e| world.get::<Stats>(e).is_some()));
+        assert!(world.get::<Stats>(other).is_none());
+        step_history(world, false);
+        assert!(targets.iter().all(|&e| world.get::<Stats>(e).is_none()));
+    }
+}

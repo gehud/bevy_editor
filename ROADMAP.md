@@ -28,14 +28,14 @@ they can be used in issues and commits.
 | Milestone | Automated tests |
 | --- | ---: |
 | [M1 Editor shell and docking](#m1-editor-shell-and-docking) | 12 |
-| [M2 Scene documents](#m2-scene-documents) | 13 |
+| [M2 Scene documents](#m2-scene-documents) | 15 |
 | [M3 Editing and undo](#m3-editing-and-undo) | 22 |
-| [M4 Scene Tree](#m4-scene-tree) | 0 |
+| [M4 Scene Tree](#m4-scene-tree) | 1 |
 | [M5 3D viewport](#m5-3d-viewport) | 8 |
-| [M6 Inspector](#m6-inspector) | 0 |
+| [M6 Inspector](#m6-inspector) | 2 |
 | [M7 Assets](#m7-assets) | 7 |
 | [M8 Linked scenes and overrides](#m8-linked-scenes-and-overrides) | 3 |
-| [M9 Project setup and Play](#m9-project-setup-and-play) | 1 |
+| [M9 Project setup and Play](#m9-project-setup-and-play) | 5 |
 | [M10 Extension API](#m10-extension-api) | 2 |
 | [M11 Transform clips](#m11-transform-clips) | 1 |
 
@@ -72,8 +72,7 @@ them on.
 
 ### Why this order
 
-- **M12 first.** Known defects make everything else hard to judge, and there is no license or CI
-  yet.
+- **M12 first.** Known defects make everything else hard to judge.
 - **M13 early.** Every feature added to the game side makes the split harder.
 - **M14 is a measured problem.** The editor drops to 13 frames per second at about 10,000
   entities.
@@ -91,7 +90,7 @@ Measured on 2026-12-29 on Linux (Wayland, RTX 3050 laptop GPU, 144 Hz display).
 | Check | Result |
 | --- | --- |
 | Code size | 22,828 lines of Rust in `src`, `crates` and `examples` |
-| `cargo test --workspace` | 69 passed, 0 failed |
+| `cargo test --workspace` | 78 passed, 0 failed |
 | `cargo clippy --workspace --all-targets` | No warnings |
 | `cargo fmt --check` on the three workspace crates | Clean |
 | Editor on the sample project | Starts and renders |
@@ -135,7 +134,8 @@ Code: [title_bar.rs](src/ui/title_bar.rs), [window_frame.rs](src/ui/window_frame
 - [x] Hierarchy and component data are validated before a scene opens.
 - [x] Entities keep stable IDs from one save to the next.
 - [x] Prompts for unsaved changes on close and before Play.
-- [x] Crash recovery: a snapshot every 15 seconds, restored with **File → Recover Scene…**.
+- [x] Crash recovery: a snapshot every 15 seconds, offered at the next start and under
+  **File → Recover Scene…**.
 
 Code: [scene_file.rs](src/scene_file.rs), [scene_file](src/scene_file)
 
@@ -264,18 +264,21 @@ Defects:
 
 Protecting work:
 
-- [ ] Offer recovered scenes at the next start after a crash.
-- [ ] Say so when an open scene changes on disk, instead of only when saving.
+- [x] After a crash, the next start offers to recover unsaved scenes.
+- [x] A notice when another program changes an open scene, with the choice to reload it.
 
 Project hygiene:
 
-- [ ] Choose a license and credit the bundled icons. Without a license, nobody else has permission
-  to use or change the code.
-- [ ] README with a screenshot, setup steps and supported platforms.
-- [ ] CI for formatting, clippy, tests and builds on Linux, Windows and macOS.
-- [ ] Commit `Cargo.lock`, which Git ignores today, so that builds are repeatable.
-- [ ] Tests for the areas that have none: Scene Tree, Inspector, Play and project settings.
-- [ ] Screenshot tests. `BEVY_EDITOR_SCREENSHOT` already saves an image and exits.
+- [x] MIT or Apache-2.0 license, and a list of credits.
+- [ ] Confirm where the interface icons come from and under which license. They come from the Figma
+  design, and their names match the Lucide set.
+- [x] README with a screenshot, setup steps and supported platforms.
+- [ ] CI for formatting, clippy, tests and builds on Linux, Windows and macOS. The
+  [workflow](.github/workflows/ci.yml) is written but has not run yet.
+- [x] `Cargo.lock` is committed, so that builds are repeatable.
+- [x] Tests for the Scene Tree, Inspector, Play and project settings.
+- [x] A [screenshot test](examples/sample_project/tests/editor_screenshot.rs) of the whole window.
+  It needs a display, so CI does not run it.
 
 **Done when** this list is empty and CI passes on all three platforms.
 
@@ -571,7 +574,7 @@ Every Bevy release:
 | D3 | How does the editor learn about game types? | Keep compiling the game into the editor for editing, and use the remote protocol for the running game. | M17 |
 | D4 | Which kind of game comes first? | 3D, because every viewport tool so far is 3D. | M18 |
 | D5 | Where does the running game appear? | Keep its separate window until the rest of M17 is done. | M17 |
-| D6 | Which license? | MIT or Apache-2.0, the terms Bevy uses. | M12 |
+| D6 | Which license? | Decided: MIT or Apache-2.0, the terms Bevy uses. | M12 |
 | D7 | Which name and logo? | Choose a distinct name before the first public release. The app is called Bevy Editor and shows Bevy's logo, while the Bevy team plans its own editor. | First release |
 
 ## Not planned for 1.0

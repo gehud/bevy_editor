@@ -39,7 +39,35 @@ struct RecoveryFile {
 pub(super) struct Recovery {
     snapshots: HashMap<u64, Snapshot>,
     worker: Option<Worker>,
+    /// Crashed sessions whose snapshots now belong to tabs of this one.
+    adopted: Vec<SessionLock>,
     quitting: bool,
+}
+
+/// Held while a session runs, so that another editor does not take its snapshots for a crash.
+struct SessionLock {
+    path: PathBuf,
+    _file: fs::File,
+}
+
+impl SessionLock {
+    fn acquire(directory: &Path, session: &str) -> io::Result<Self> {
+        fs::create_dir_all(directory)?;
+        let path = directory.join(format!("{session}.lock"));
+        let file = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)?;
+        file.try_lock()?;
+        Ok(Self { path, _file: file })
+    }
+}
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 struct Snapshot {
@@ -77,6 +105,7 @@ impl Recovery {
             || world.contains_resource::<FieldPreview>();
         let project = project_path(world);
         world.resource_scope(|world, mut recovery: Mut<Self>| {
+            let recovery = &mut *recovery;
             if recovery.quitting {
                 return;
             }
@@ -153,7 +182,9 @@ impl Recovery {
                     original,
                     scene,
                 };
-                let worker = recovery.worker.get_or_insert_with(Worker::start);
+                let worker = recovery
+                    .worker
+                    .get_or_insert_with(|| Worker::start(directory));
                 let name = payload
                     .original
                     .as_deref()
@@ -171,8 +202,10 @@ impl Recovery {
                         }
                     })
                     .collect();
-                let filename =
-                    directory.join(format!("{name}-{}-{id}.recovery.ron", worker.session));
+                let filename = recovery.snapshots.get(&id).map_or_else(
+                    || directory.join(format!("{name}-{}-{id}.recovery.ron", worker.session)),
+                    |snapshot| snapshot.path.clone(),
+                );
                 if worker.send(Job::Write {
                     id,
                     revision,
@@ -209,13 +242,154 @@ pub(super) fn recover_from_dialog(world: &mut World) -> Result<(), Box<dyn std::
     }
     if let Some(path) = FileDialog::new()
         .set_title("Recover Scene")
-        .set_directory(directory)
+        .set_directory(&directory)
         .add_filter("Scene recovery", &["recovery.ron", "ron"])
         .pick_file()
     {
         recover(world, &path)?;
+        if path.parent() == Some(&directory)
+            && let Some(session) = session_of(&path)
+            && let Ok(lock) = SessionLock::acquire(&directory, session)
+        {
+            adopt(world, path, &directory);
+            world.resource_mut::<Recovery>().adopted.push(lock);
+        }
     }
     Ok(())
+}
+
+/// The `<time>-<process>` part of `<scene>-<time>-<process>-<tab>.recovery.ron`.
+fn session_of(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?.strip_suffix(".recovery.ron")?;
+    let (rest, _tab) = name.rsplit_once('-')?;
+    let (start, _process) = rest.rmatch_indices('-').nth(1)?;
+    Some(&rest[start + 1..])
+}
+
+/// Snapshots left behind by sessions that are no longer running, oldest first.
+fn crashed_snapshots(
+    world: &World,
+    directory: &Path,
+) -> (Vec<(PathBuf, String)>, Vec<SessionLock>) {
+    let project = project_path(world);
+    let mut sessions: HashMap<String, Option<SessionLock>> = HashMap::new();
+    let mut found = Vec::new();
+    for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Some(session) = session_of(&path) else {
+            continue;
+        };
+        if sessions
+            .entry(session.to_owned())
+            .or_insert_with(|| SessionLock::acquire(directory, session).ok())
+            .is_none()
+        {
+            continue;
+        }
+        let Some(payload) = fs::read(&path)
+            .ok()
+            .and_then(|bytes| ron::de::from_bytes::<RecoveryFile>(&bytes).ok())
+            .filter(|payload| payload.version == VERSION && payload.project == project)
+        else {
+            continue;
+        };
+        let name = payload
+            .original
+            .as_deref()
+            .and_then(Path::file_name)
+            .map_or_else(
+                || "Untitled scene".to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+        let modified = entry.metadata().and_then(|data| data.modified()).ok();
+        found.push((modified, path, name));
+    }
+    found.sort();
+    (
+        found
+            .into_iter()
+            .map(|(_, path, name)| (path, name))
+            .collect(),
+        sessions.into_values().flatten().collect(),
+    )
+}
+
+/// After a crash, asks what to do with the unsaved scenes of the previous session.
+pub(crate) fn offer(world: &mut World) {
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
+
+    if std::env::var_os(crate::dev::SCREENSHOT_ENV).is_some() {
+        return;
+    }
+    let directory = directory(world);
+    let (snapshots, locks) = crashed_snapshots(world, &directory);
+    if snapshots.is_empty() {
+        return;
+    }
+    let names: Vec<_> = snapshots.iter().map(|(_, name)| name.as_str()).collect();
+    let choice = MessageDialog::new()
+        .set_title("Recover unsaved scenes?")
+        .set_description(format!(
+            "The editor did not close normally. These scenes had unsaved changes:\n\n{}\n\n\
+             Recovered scenes open in new tabs. The original files stay unchanged until you save.",
+            names.join("\n")
+        ))
+        .set_buttons(MessageButtons::YesNoCancelCustom(
+            "Recover".into(),
+            "Discard".into(),
+            "Later".into(),
+        ))
+        .show();
+    match choice {
+        MessageDialogResult::Custom(choice) if choice == "Recover" => {
+            recover_all(world, snapshots, locks, &directory);
+        }
+        MessageDialogResult::Custom(choice) if choice == "Discard" => {
+            for (path, _) in snapshots {
+                if let Err(error) = fs::remove_file(&path) {
+                    warn!("Could not remove {}: {error}", path.display());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn recover_all(
+    world: &mut World,
+    snapshots: Vec<(PathBuf, String)>,
+    locks: Vec<SessionLock>,
+    directory: &Path,
+) {
+    for (path, name) in snapshots {
+        match recover(world, &path) {
+            Ok(()) => adopt(world, path, directory),
+            Err(error) => crate::console::report(
+                world,
+                format!("Could not recover {name} from {}: {error}", path.display()),
+            ),
+        }
+    }
+    world.resource_mut::<Recovery>().adopted.extend(locks);
+}
+
+/// Makes the active tab the owner of the snapshot it was recovered from. The file is updated
+/// with further edits, and removed once the tab is saved or closed.
+fn adopt(world: &mut World, path: PathBuf, directory: &Path) {
+    let documents = world.resource::<SceneDocuments>();
+    let tab = &documents.tabs[documents.active];
+    let (id, revision) = (tab.id, tab.history.generation());
+    let mut recovery = world.resource_mut::<Recovery>();
+    recovery
+        .worker
+        .get_or_insert_with(|| Worker::start(directory));
+    recovery.snapshots.insert(
+        id,
+        Snapshot {
+            revision: Some(revision),
+            path,
+        },
+    );
 }
 
 fn recover(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -269,16 +443,20 @@ struct Worker {
     sender: Option<Sender<Job>>,
     failures: Mutex<Receiver<(u64, u64)>>,
     handle: Option<JoinHandle<()>>,
+    _lock: Option<SessionLock>,
 }
 
 impl Worker {
-    fn start() -> Self {
+    fn start(directory: &Path) -> Self {
         let (sender, jobs) = mpsc::channel::<Job>();
         let (failure_sender, failures) = mpsc::channel();
         let timestamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default();
         let session = format!("{}-{}", timestamp.as_nanos(), std::process::id());
+        let lock = SessionLock::acquire(directory, &session)
+            .inspect_err(|error| warn!("Could not lock scene recovery: {error}"))
+            .ok();
         let handle = thread::spawn(move || {
             for job in jobs {
                 let result = match job {
@@ -318,6 +496,7 @@ impl Worker {
             sender: Some(sender),
             failures: Mutex::new(failures),
             handle: Some(handle),
+            _lock: lock,
         }
     }
 
@@ -389,6 +568,7 @@ mod tests {
         assert_eq!(fs::read(&original).unwrap(), before);
         let mut snapshots = fs::read_dir(&directory).unwrap();
         let snapshot = snapshots.next().unwrap().unwrap().path();
+        assert!(session_of(&snapshot).is_some());
         assert!(
             snapshots.next().is_none(),
             "the active preview must not be saved"
@@ -406,6 +586,41 @@ mod tests {
         assert_eq!(world.get::<Name>(roots[0]).unwrap().as_str(), "Edited");
         let children = world.get::<Children>(roots[0]).unwrap();
         assert_eq!(world.get::<Name>(children[0]).unwrap().as_str(), "Nested");
+    }
+
+    #[test]
+    fn crashed_sessions_are_offered_once_and_their_files_follow_the_tab() {
+        let files = tempfile::tempdir().unwrap();
+        let directory = files.path().join("recovery");
+        let mut crashed = app();
+        let world = crashed.world_mut();
+        SceneEdit::spawn(world, None, (Name::new("Lost"), Transform::IDENTITY)).unwrap();
+        Recovery::capture(world, &directory);
+
+        // Another editor leaves the snapshots of a running session alone.
+        let mut editor = app();
+        editor.init_resource::<crate::console::ConsoleLog>();
+        let world = editor.world_mut();
+        assert!(crashed_snapshots(world, &directory).0.is_empty());
+        drop(crashed);
+        let (snapshots, locks) = crashed_snapshots(world, &directory);
+        assert_eq!(snapshots.len(), 1);
+        let file = snapshots[0].0.clone();
+        recover_all(world, snapshots, locks, &directory);
+        assert!(crashed_snapshots(app().world(), &directory).0.is_empty());
+
+        let entity = world.resource::<RootOrder>().entities[0];
+        let before = fs::read(&file).unwrap();
+        assert!(SceneEdit::Rename(vec![entity], "Found".into()).commit(world));
+        Recovery::capture(world, &directory);
+        save_tab(world, &files.path().join("saved.scn.ron")).unwrap();
+        SceneEdit::Rename(vec![entity], "Again".into()).commit(world);
+        Recovery::capture(world, &directory);
+        assert!(!before.is_empty());
+        Recovery::clean_on_exit(world);
+        drop(editor);
+        assert!(!file.exists());
+        assert!(fs::read_dir(&directory).unwrap().next().is_none());
     }
 
     #[test]

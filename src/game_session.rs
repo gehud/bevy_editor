@@ -118,10 +118,16 @@ pub(crate) fn stop(world: &mut World) {
 }
 
 fn launch(root: &Path) -> ProjectResult<Running> {
-    let mut child = Command::new(std::env::current_exe()?)
+    let mut command = Command::new(std::env::current_exe()?);
+    command
         .current_dir(root)
         .env(PROJECT_ENV, root)
-        .env(SESSION_ENV, "1")
+        .env(SESSION_ENV, "1");
+    start(command)
+}
+
+fn start(mut command: Command) -> ProjectResult<Running> {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -212,4 +218,73 @@ pub(crate) fn poll(world: &mut World) {
             }
         }
     });
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::{
+        console::ConsoleLog,
+        ui::panels::{Panels, default_layout},
+    };
+
+    fn world(script: &str) -> World {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        let mut world = World::new();
+        let panels = Panels::default();
+        world.insert_resource(default_layout(&panels));
+        world.insert_resource(panels);
+        world.init_resource::<ConsoleLog>();
+        world.insert_resource(GameSession {
+            running: Some(start(command).unwrap()),
+            inspection: None,
+        });
+        world
+    }
+
+    fn poll_until(world: &mut World, done: impl Fn(&World) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(world) {
+            assert!(Instant::now() < deadline, "the game did not respond");
+            poll(world);
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn game_output_reports_and_exit_status_reach_the_editor() {
+        let mut world = world(&format!(
+            "echo hello; echo oops >&2; \
+             echo '{REPORT_PREFIX}{{\"resources\":\"Score\",\"systems\":\"walk\"}}'; \
+             sleep 0.2; exit 3"
+        ));
+        poll_until(&mut world, |world| {
+            world.resource::<GameSession>().inspection.is_some()
+        });
+        let session = world.resource::<GameSession>();
+        assert_eq!(session.label(), "Game running");
+        assert_eq!(session.inspection.as_ref().unwrap().resources, "Score");
+
+        poll_until(&mut world, |world| {
+            world.resource::<GameSession>().running.is_none()
+        });
+        let text = &world.resource::<ConsoleLog>().text;
+        assert!(text.contains("hello\n") && text.contains("oops\n"));
+        assert!(!text.contains(REPORT_PREFIX));
+        assert!(text.contains("Game exited (exit status: 3)."));
+        assert!(world.resource::<GameSession>().inspection.is_none());
+    }
+
+    #[test]
+    fn stop_ends_a_running_game() {
+        let mut world = world("exec sleep 60");
+        let started = Instant::now();
+        stop(&mut world);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(world.resource::<GameSession>().label(), "Editor");
+        assert_eq!(world.resource::<ConsoleLog>().text, "Game stopped.\n");
+        stop(&mut world);
+        assert_eq!(world.resource::<ConsoleLog>().text, "Game stopped.\n");
+    }
 }

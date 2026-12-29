@@ -1,0 +1,67 @@
+# Bevy Editor
+
+A scene editor for games made with [Bevy](https://bevy.org), built with Bevy's own UI.
+
+![The editor with the sample project open](examples/sample_project/tests/editor.png)
+
+It is an independent project, not the official editor planned by the Bevy team, and it is at an
+early stage. Keep your scenes under version control.
+
+## What it does
+
+- Edits 3D scenes in Bevy's `.scn.ron` format, with undo, crash recovery and several scenes open.
+- Shows and edits any reflected component, including the ones from your game.
+- Imports images and glTF models, and updates references when you move or rename an asset.
+- Reuses scenes inside other scenes, with overrides for each instance.
+- Runs the game in its own process with **Play**.
+- Can be extended with your own panels, commands, component editors and viewport tools.
+
+[ROADMAP.md](ROADMAP.md) lists what is finished and what is missing.
+
+## Run it
+
+You need the current stable Rust toolchain. On Linux you also need
+[Bevy's system packages](https://github.com/bevyengine/bevy/blob/main/docs/linux_dependencies.md).
+On Windows, run `rustup component add llvm-tools` first.
+
+```sh
+git clone --recurse-submodules https://github.com/gehud/bevy_editor.git
+cd bevy_editor
+cargo run -p sample_project -- --editor
+```
+
+The first build compiles Bevy and takes a while. If you cloned without submodules, run
+`git submodule update --init`.
+
+To use the editor with your own game, read
+[Integrate a game project](docs/project-integration.md). Press **Help → Keyboard Shortcuts** in the
+editor for the controls.
+
+## Platforms
+
+| Platform | State |
+| --- | --- |
+| Linux | Developed and tested here, on Wayland |
+| Windows, macOS | Supported by the code, not yet tested by hand |
+
+## Develop
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo fmt -p bevy_editor -p bevy_ui_svg -p sample_project
+```
+
+A further test compares the editor window with the picture above. It needs a display:
+
+```sh
+cargo test -p sample_project --test editor_screenshot -- --ignored
+```
+
+## License
+
+Licensed under either the [Apache License 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT),
+at your option. [CREDITS.md](CREDITS.md) lists work by others.
+
+Unless you state otherwise, any contribution you submit for inclusion is licensed under both, without
+additional terms.

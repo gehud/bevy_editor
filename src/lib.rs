@@ -99,8 +99,19 @@ impl Plugin for EditorPlugin {
             dev::DevPlugin,
         ));
         app.add_systems(Startup, ui::register_demo_assets)
-            .add_systems(PostStartup, workspace::restore)
-            .add_systems(Last, (workspace::tick, game_session::poll).chain());
+            .add_systems(
+                PostStartup,
+                (workspace::restore, scene_file::offer_recovery).chain(),
+            )
+            .add_systems(
+                Last,
+                (
+                    scene_file::watch_open_scenes,
+                    workspace::tick,
+                    game_session::poll,
+                )
+                    .chain(),
+            );
         if self.demo_scene {
             app.add_systems(Startup, ui::spawn_demo_scene);
         }

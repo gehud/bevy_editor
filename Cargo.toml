@@ -2,6 +2,7 @@
 name = "bevy_editor"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 
 [features]
 default = ["dev"]
@@ -20,7 +21,7 @@ serde = "1"
 tempfile = "3"
 
 [dev-dependencies]
-sample_project = { path = "examples/sample_project" }
+sample_project = { path = "examples/sample_project", default-features = false }
 
 [workspace]
 # The Bevy fork is a git submodule with its own workspace; keep it out of ours.

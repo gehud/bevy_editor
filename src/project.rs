@@ -131,3 +131,48 @@ impl ProjectRoot {
 pub(crate) fn register_asset_source(app: &mut App, root: &Path) {
     register_asset_sources(app, root, &ProjectSettings::default());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip_and_default_without_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        assert_eq!(
+            ProjectSettings::load(folder.path()).unwrap(),
+            ProjectSettings::default()
+        );
+        let mut settings = ProjectSettings {
+            startup_scene: Some("assets/main.scn.ron".into()),
+            ..default()
+        };
+        settings.asset_roots.insert("shared".into(), "art".into());
+        save_settings(&folder.path().join(PROJECT_FILE), &settings).unwrap();
+        assert_eq!(ProjectSettings::load(folder.path()).unwrap(), settings);
+        fs::write(folder.path().join(PROJECT_FILE), "(version: 2)").unwrap();
+        assert!(ProjectSettings::load(folder.path()).is_err());
+    }
+
+    #[test]
+    fn settings_reject_paths_outside_the_project_and_reserved_sources() {
+        let with_root = |name: &str, path: &str| {
+            let mut settings = ProjectSettings::default();
+            settings.asset_roots.insert(name.into(), path.into());
+            settings.validate()
+        };
+        assert!(with_root("shared-art_2", "art/shared").is_ok());
+        assert!(with_root("embedded", "art").is_err());
+        assert!(with_root("bad name", "art").is_err());
+        assert!(with_root("shared", "../art").is_err());
+        assert!(with_root("shared", "").is_err());
+        let mut settings = ProjectSettings::default();
+        settings.asset_roots.clear();
+        assert!(settings.validate().is_err());
+        let settings = ProjectSettings {
+            startup_scene: Some("/tmp/main.scn.ron".into()),
+            ..default()
+        };
+        assert!(settings.validate().is_err());
+    }
+}
