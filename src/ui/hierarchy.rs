@@ -96,6 +96,7 @@ pub fn scene_tree_content() -> impl Scene {
             ScrollArea
             SceneTreeRows
             on(super::drop_scene_asset)
+            on(super::context_menu::tree_menu)
             Children [
                 Node { flex_shrink: 0.0 }
                 Spacer::Above
@@ -625,6 +626,7 @@ fn row_scene(row: &Row) -> impl Scene + use<> {
         target
         TreeRow
         on(super::drop_scene_asset)
+        on(super::context_menu::tree_menu)
         on(select_row)
         on(start_row_drag)
         on(drag_row)

@@ -176,7 +176,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 42] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 45] = [
         (
             "File",
             "bevy.new-scene",
@@ -440,6 +440,27 @@ pub(crate) fn register(extensions: &mut Extensions) {
             "Show Inspector",
             None,
             |world| ui::show_panel(world, "inspector"),
+        ),
+        (
+            "View",
+            "bevy.show-history",
+            "Show Undo History",
+            None,
+            |world| ui::show_panel(world, "bevy.history"),
+        ),
+        (
+            "Project",
+            "bevy.move-asset",
+            "Move or Rename Selected Asset…",
+            None,
+            ui::move_selected_asset,
+        ),
+        (
+            "Project",
+            "bevy.delete-asset",
+            "Delete Selected Asset…",
+            None,
+            ui::delete_selected_asset,
         ),
         (
             "Help",

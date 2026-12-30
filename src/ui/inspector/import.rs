@@ -648,23 +648,53 @@ enum FileOperation {
     Delete,
 }
 
-fn asset_operation(
-    event: On<Activate>,
-    actions: Query<&FileOperation>,
-    selection: Res<AssetSelection>,
+fn asset_operation(event: On<Activate>, actions: Query<&FileOperation>, mut commands: Commands) {
+    if let Ok(&action) = actions.get(event.entity) {
+        commands.queue(move |world: &mut World| change_selected_asset(world, action));
+    }
+}
+
+pub(crate) fn move_selected_asset(world: &mut World) {
+    change_selected_asset(world, FileOperation::Move);
+}
+
+pub(crate) fn delete_selected_asset(world: &mut World) {
+    change_selected_asset(world, FileOperation::Delete);
+}
+
+fn change_selected_asset(world: &mut World, action: FileOperation) {
+    let path = world
+        .resource::<AssetSelection>()
+        .0
+        .as_ref()
+        .filter(|(path, _)| path.source().as_str() == Some(PROJECT_ASSET_SOURCE))
+        .map(|(path, _)| path.path().to_owned());
+    let Some(path) = path else {
+        return asset_change_error(world, "Select a file of the project first.".into());
+    };
+    if let Err(error) = change_asset(world, &path, action) {
+        asset_change_error(world, error.to_string());
+    }
+}
+
+/// Selects the asset under the pointer and opens its menu.
+pub(in crate::ui) fn asset_menu(
+    mut click: On<PointerClick>,
+    assets: Query<&AssetTarget>,
     mut commands: Commands,
 ) {
-    let (Ok(&action), Some((path, _))) = (actions.get(event.entity), &selection.0) else {
-        return;
-    };
-    if path.source().as_str() != Some(PROJECT_ASSET_SOURCE) {
+    if click.button != PointerButton::Secondary {
         return;
     }
-    let path = path.path().to_owned();
+    let Ok(target) = assets.get(click.entity).cloned() else {
+        return;
+    };
+    click.propagate(false);
+    let position = click.pointer.position;
     commands.queue(move |world: &mut World| {
-        if let Err(error) = change_asset(world, &path, action) {
-            asset_change_error(world, error.to_string());
-        }
+        let tick = world.resource_ref::<Selection>().last_changed();
+        world.resource_mut::<AssetSelection>().0 = Some((target.0, tick));
+        crate::ui::context_menu::open(world, position, crate::ui::context_menu::ASSET);
     });
 }
 

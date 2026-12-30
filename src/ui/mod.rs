@@ -16,10 +16,12 @@
 mod animation;
 mod asset_browser;
 mod axis_gizmo;
+mod context_menu;
 pub(crate) mod dock;
 mod game_debug;
 mod help;
 mod hierarchy;
+mod history;
 pub mod icons;
 mod inspector;
 mod new_entity;
@@ -54,12 +56,13 @@ use hierarchy::SceneTreeState;
 use style::colors;
 
 pub(crate) use asset_browser::{register_asset_inspection_source, show_project_assets};
+pub(crate) use context_menu::open_for_selection as open_context_menu;
 pub(crate) use help::show_about;
 pub(crate) use hierarchy::SceneTreeRows;
 pub(crate) use hierarchy::{
     delete_selection, rename_selection, select_all, toggle_selected_visibility,
 };
-pub(crate) use inspector::pick_component;
+pub(crate) use inspector::{delete_selected_asset, move_selected_asset, pick_component};
 pub(crate) use new_entity::pick_new_entity;
 pub(crate) use project_menu::{
     EditorRoot, check_scenes, open_project_settings, reset_dock, show_console, show_panel,
@@ -136,6 +139,7 @@ impl Plugin for EditorUiPlugin {
                 .resource_mut::<crate::extensions::Extensions>(),
         );
         inspector::register_extensions(app);
+        app.register_editor_panel("bevy.history", "History", history::content);
         animation::register(app);
         app.add_plugins((FeathersPlugins, bevy_ui_svg::SvgPlugin, dock::DockPlugin))
             .add_plugins(asset_browser::AssetBrowserPlugin)
@@ -167,7 +171,7 @@ impl Plugin for EditorUiPlugin {
                 (
                     style::update_hover_backgrounds,
                     title_bar::sync_menus,
-                    (shortcuts::capture, picker::update),
+                    (shortcuts::capture, picker::update, history::update),
                     project_menu::init_settings_fields,
                     project_menu::refresh_console,
                     title_bar::update_scene_tabs,

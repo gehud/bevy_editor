@@ -145,6 +145,11 @@ impl Deletion {
         true
     }
 
+    /// The number of objects, not counting their children.
+    pub fn count(&self) -> usize {
+        self.roots.len()
+    }
+
     pub fn discard_parked(&self, world: &mut World) {
         let mut entities = self.subtree(world);
         entities.retain(|&entity| world.get::<DeletedScene>(entity) == Some(&self.marker));

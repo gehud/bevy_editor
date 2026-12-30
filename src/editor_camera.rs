@@ -225,6 +225,8 @@ struct Navigation {
     active: Option<(NavigationMode, Entity)>,
     /// Where the cursor was when navigation started; it is put back there afterwards.
     cursor_start: Option<Vec2>,
+    /// How long the button has been held, and how far the mouse moved.
+    held: (f32, f32),
     /// Frame the selection in the next update.
     frame: bool,
 }
@@ -436,12 +438,13 @@ pub fn viewport_ray(
 /// Starts flying / panning when a mouse button is pressed over a viewport, and stops when it
 /// is released.
 fn begin_end_navigation(
-    mouse: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
+    (mouse, keys): (Res<ButtonInput<MouseButton>>, Res<ButtonInput<KeyCode>>),
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
+    (time, motion): (Res<Time<Real>>, Res<AccumulatedMouseMotion>),
     mut navigation: ResMut<Navigation>,
     mut focus: ResMut<InputFocus>,
+    mut commands: Commands,
 ) {
     let (mut window, mut cursor) = window.into_inner();
     match navigation.active {
@@ -461,12 +464,15 @@ fn begin_end_navigation(
                 return;
             };
             navigation.active = Some((mode, camera));
+            navigation.held = (0.0, 0.0);
             navigation.cursor_start = window.cursor_position();
             cursor.grab_mode = CursorGrabMode::Locked;
             cursor.visible = false;
             focus.clear();
         }
         Some((mode, _)) => {
+            navigation.held.0 += time.delta_secs();
+            navigation.held.1 += motion.delta.length();
             if mouse.pressed(mode.button()) {
                 return;
             }
@@ -475,6 +481,13 @@ fn begin_end_navigation(
             cursor.visible = true;
             if let Some(position) = navigation.cursor_start.take() {
                 window.set_cursor_position(Some(position));
+                // A short click without moving is not navigation.
+                let (seconds, pixels) = navigation.held;
+                if mode == NavigationMode::Fly && seconds < 0.3 && pixels < 4.0 {
+                    commands.queue(move |world: &mut World| {
+                        crate::ui::open_context_menu(world, position);
+                    });
+                }
             }
         }
     }

@@ -25,7 +25,9 @@ use self::inspection::{DetailsLoader, TILE_THUMBNAIL};
 pub(super) use self::inspection::{Inspections, inspection_request, reload_asset_inspection};
 use super::{
     icons,
-    inspector::{AssetTarget, activate_asset, create_scene_asset, import_source, select_asset},
+    inspector::{
+        AssetTarget, activate_asset, asset_menu, create_scene_asset, import_source, select_asset,
+    },
     style::{HoverBackground, colors, icon_sq, ink, label},
     widgets::{search_field, wide_button},
 };
@@ -668,10 +670,10 @@ fn label_target(path: AssetPath<'static>, kind: &str) -> Box<dyn Scene> {
     if kind == "WorldAsset" {
         let asset = SceneAsset::World(path.clone());
         let target = AssetTarget(path);
-        Box::new(bsn! { asset target on(select_asset) })
+        Box::new(bsn! { asset target on(select_asset) on(asset_menu) })
     } else {
         let target = AssetTarget(path);
-        Box::new(bsn! { Button TabIndex(0) target on(activate_asset) })
+        Box::new(bsn! { Button TabIndex(0) target on(activate_asset) on(asset_menu) })
     }
 }
 
@@ -795,7 +797,7 @@ fn entry_button(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
             let asset = SceneAsset::Dynamic(path.clone());
             let path = AssetTarget(path.clone());
             Some(Box::new(
-                bsn! { asset path on(open_scene_asset) on(select_asset) },
+                bsn! { asset path on(open_scene_asset) on(select_asset) on(asset_menu) },
             ))
         }
         EntryKind::File(path) if expandable => {
@@ -806,14 +808,14 @@ fn entry_button(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
                 TabIndex(0)
                 action
                 path
-                on(activate_asset)
+                on(activate_asset) on(asset_menu)
                 on(toggle_file)
             }))
         }
         EntryKind::File(path) => {
             let path = AssetTarget(path.clone());
             Some(Box::new(
-                bsn! { Button TabIndex(0) path on(activate_asset) },
+                bsn! { Button TabIndex(0) path on(activate_asset) on(asset_menu) },
             ))
         }
     }

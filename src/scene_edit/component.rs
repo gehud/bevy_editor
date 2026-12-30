@@ -62,18 +62,9 @@ impl ComponentAction {
         cancel_previews(world);
         let edits: Vec<_> = entities
             .iter()
-            .filter_map(|&entity| self.prepare(world, entity, type_id))
+            .filter_map(|&entity| self.prepare(world, entity, type_id, None))
             .collect();
-        if edits.is_empty() || !apply_components(world, &edits, true) {
-            return false;
-        }
-        for edit in &edits {
-            if world.get::<Node>(edit.entity).is_some() {
-                world.entity_mut(edit.entity).insert(SceneContent);
-            }
-        }
-        record(world, HistoryEntry::Components(edits));
-        true
+        finish(world, edits)
     }
 
     fn prepare(
@@ -81,6 +72,7 @@ impl ComponentAction {
         world: &mut World,
         entity: Entity,
         type_id: TypeId,
+        value: Option<&dyn Reflect>,
     ) -> Option<ComponentChange> {
         if !super::is_authored(world, entity) {
             return None;
@@ -89,14 +81,17 @@ impl ComponentAction {
         let registry = registry.read();
         let registration = registry.get(type_id)?;
         let target = world.entity(entity);
-        if !self.available(target, world.components(), registration) {
+        if value.is_none() && !self.available(target, world.components(), registration) {
             return None;
         }
         let component = registration.data::<ReflectComponent>()?;
         let before = clone_component(registration, component, target);
         let after = match self {
             Self::Remove => None,
-            Self::Add | Self::Reset => Some(registration.data::<ReflectDefault>()?.default()),
+            Self::Add | Self::Reset => Some(match value {
+                Some(value) => value.reflect_clone().ok()?,
+                None => registration.data::<ReflectDefault>()?.default(),
+            }),
         };
         if let (Some(before), Some(after)) = (&before, &after)
             && before.reflect_partial_eq(after.as_partial_reflect()) == Some(true)
@@ -127,6 +122,38 @@ impl ComponentAction {
     }
 }
 
+fn finish(world: &mut World, edits: Vec<ComponentChange>) -> bool {
+    if edits.is_empty() || !apply_components(world, &edits, true) {
+        return false;
+    }
+    for edit in &edits {
+        if world.get::<Node>(edit.entity).is_some() {
+            world.entity_mut(edit.entity).insert(SceneContent);
+        }
+    }
+    record(world, HistoryEntry::Components(edits));
+    true
+}
+
+/// Gives the component this value on every entity that has it, as one undo step.
+pub(crate) fn replace_component(
+    world: &mut World,
+    entities: &[Entity],
+    type_id: TypeId,
+    value: &dyn Reflect,
+) -> bool {
+    cancel_previews(world);
+    let edits: Vec<_> = entities
+        .iter()
+        .filter_map(|&entity| {
+            ComponentAction::Reset
+                .prepare(world, entity, type_id, Some(value))
+                .filter(|edit| edit.before.is_some())
+        })
+        .collect();
+    finish(world, edits)
+}
+
 /// Applies every change, or none of them.
 pub(super) fn apply_components(
     world: &mut World,
@@ -154,6 +181,16 @@ pub(super) struct ComponentChange {
 }
 
 impl ComponentChange {
+    pub fn title(&self) -> String {
+        let name = |value: &dyn Reflect| value.reflect_short_type_path().to_owned();
+        match (&self.before, &self.after) {
+            (None, Some(value)) => format!("Add {}", name(&**value)),
+            (Some(value), None) => format!("Remove {}", name(&**value)),
+            (Some(value), Some(_)) => format!("Set {}", name(&**value)),
+            (None, None) => String::new(),
+        }
+    }
+
     pub fn remap_entities(
         &mut self,
         replacements: &mut bevy::ecs::entity::EntityHashMap<Entity>,
@@ -353,6 +390,11 @@ mod tests {
         assert!(ComponentAction::Remove.commit(world, &all, id));
         assert_eq!(values(world), [None; 3]);
         step_history(world, false);
+        step_history(world, false);
+        assert_eq!(values(world), [Some(0), Some(5), Some(0)]);
+        let copied = TestComponent { value: 9 };
+        assert!(replace_component(world, &all, id, &copied));
+        assert_eq!(values(world), [Some(9); 3]);
         step_history(world, false);
         assert_eq!(values(world), [Some(0), Some(5), Some(0)]);
         step_history(world, false);

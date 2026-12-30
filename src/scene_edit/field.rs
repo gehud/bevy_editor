@@ -108,16 +108,7 @@ impl SceneField {
         }
         let handle = handle.clone();
         drop(registry);
-        let mut fields: Vec<_> = peers
-            .iter()
-            .map(|&entity| Self {
-                entity,
-                component: self.component,
-                path: self.path.clone(),
-                map_keys: self.map_keys.clone(),
-            })
-            .collect();
-        fields.push(self);
+        let fields = self.with_peers(peers);
         Self::edit_batch(fields, world, |target| {
             if let Some(target) = target.try_as_reflect_mut() {
                 let _ = target.set(handle.typed(asset.clone()));
@@ -207,7 +198,8 @@ impl SceneField {
         });
     }
 
-    pub fn select_variant(self, world: &mut World, source: Entity, index: usize) {
+    /// Changes the variant of this field and of the same field of `peers`.
+    pub fn select_variant(self, world: &mut World, source: Entity, peers: &[Entity], index: usize) {
         let variant = {
             let Some(current) = self.read(world) else {
                 return;
@@ -215,7 +207,7 @@ impl SceneField {
             let Some(value) = current.reflect_ref().as_enum().ok() else {
                 return;
             };
-            if value.variant_index() == index {
+            if value.variant_index() == index && peers.is_empty() {
                 return;
             }
             let Some(info) = current.get_represented_type_info() else {
@@ -235,9 +227,36 @@ impl SceneField {
             dynamic.set_represented_type(Some(info));
             dynamic
         };
-        self.edit(world, source, true, move |target| {
-            let _ = target.try_apply(&variant);
+        if peers.is_empty() {
+            return self.edit(world, source, true, move |target| {
+                let _ = target.try_apply(&variant);
+            });
+        }
+        Self::edit_batch(self.with_peers(peers), world, |target| {
+            // Entities that have the variant already keep their values.
+            let same = target
+                .reflect_ref()
+                .as_enum()
+                .is_ok_and(|value| value.variant_index() == index);
+            if !same {
+                let _ = target.try_apply(&variant);
+            }
         });
+    }
+
+    /// The same field of the peers and of this entity.
+    fn with_peers(self, peers: &[Entity]) -> Vec<Self> {
+        let mut fields: Vec<_> = peers
+            .iter()
+            .map(|&entity| Self {
+                entity,
+                component: self.component,
+                path: self.path.clone(),
+                map_keys: self.map_keys.clone(),
+            })
+            .collect();
+        fields.push(self);
+        fields
     }
 
     pub fn edit_batch(
@@ -499,6 +518,16 @@ pub(super) struct FieldChange {
 }
 
 impl FieldChange {
+    /// The field's path in words, such as `translation x`.
+    pub fn name(&self) -> String {
+        let name = self.field.path.trim_matches('.').replace(['.', '_'], " ");
+        if name.trim().is_empty() {
+            "component".into()
+        } else {
+            name
+        }
+    }
+
     pub fn remap_entities(
         &mut self,
         replacements: &mut bevy::ecs::entity::EntityHashMap<Entity>,
@@ -819,12 +848,12 @@ mod tests {
             map_keys: Vec::new(),
         };
         let source = world.spawn_empty().id();
-        binding().select_variant(world, source, 2);
+        binding().select_variant(world, source, &[], 2);
         assert_eq!(
             world.get::<ChoiceComponent>(entity).unwrap().0,
             Choice::Record { enabled: false }
         );
-        binding().select_variant(world, source, 0);
+        binding().select_variant(world, source, &[], 0);
         assert_eq!(
             world.get::<ChoiceComponent>(entity).unwrap().0,
             Choice::Unit
@@ -877,7 +906,7 @@ mod tests {
                 *value.try_downcast_mut::<i32>().unwrap() = 9;
             });
         }
-        field(choice, ".0").select_variant(world, source, 0);
+        field(choice, ".0").select_variant(world, source, &[], 0);
         step_history(world, false);
         assert_eq!(
             world.get::<ChoiceComponent>(entity).unwrap().0,

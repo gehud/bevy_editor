@@ -22,8 +22,9 @@ use bevy::{
     },
     feathers::{
         controls::{
-            FeathersCheckbox, FeathersMenuItem, FeathersNumberInput, FeathersTextInput,
-            FeathersTextInputContainer, NumberInputValue, text_input_placeholder,
+            ColorInputValue, FeathersCheckbox, FeathersColorInput, FeathersMenuItem,
+            FeathersNumberInput, FeathersTextInput, FeathersTextInputContainer, NumberInputValue,
+            text_input_placeholder,
         },
         display::caption as menu_caption,
         palette,
@@ -50,7 +51,7 @@ use crate::{
     scene_edit::{
         CanceledScrub, ComponentAction, FieldPreview, ListAction, MapKey, SceneEdit, SceneField,
         clone_value, entry_defaults, entry_types, field_value, list_item_default,
-        variant_available,
+        replace_component, variant_available,
     },
     scene_instance::{InstanceMember, InstanceOverrides, OverrideProblems, supports_override},
     ui::icons,
@@ -76,9 +77,11 @@ use instances::InstanceView;
 pub(super) use model_preview::render_preview_models;
 
 pub(super) use import::{
-    AssetSelection, AssetTarget, activate_asset, create_scene_asset, finish_asset_change,
-    finish_source_import, import_source, refresh_asset_preview, select_asset, sync_import_settings,
+    AssetSelection, AssetTarget, activate_asset, asset_menu, create_scene_asset,
+    finish_asset_change, finish_source_import, import_source, refresh_asset_preview, select_asset,
+    sync_import_settings,
 };
+pub(crate) use import::{delete_selected_asset, move_selected_asset};
 
 pub(super) fn register_extensions(app: &mut App) {
     app.register_asset_preview::<WorldAsset, _>(|server, path| {
@@ -224,7 +227,7 @@ fn collect_field_shapes(
     shapes: &mut Vec<FieldShape>,
     registry: &TypeRegistry,
 ) {
-    if depth > MAX_DEPTH {
+    if depth > MAX_DEPTH || read_color(value).is_some() || is_entity(value) {
         return;
     }
     let visit = |child| collect_field_shapes(child, depth + 1, shapes, registry);
@@ -419,7 +422,21 @@ struct AddComponentButton;
 struct ComponentMenuItem {
     entities: Arc<[Entity]>,
     type_id: TypeId,
-    action: ComponentAction,
+    action: MenuAction,
+}
+
+#[derive(Clone, Copy)]
+enum MenuAction {
+    Change(ComponentAction),
+    CopyValues,
+    PasteValues,
+}
+
+/// A component copied from the Inspector.
+#[derive(Resource)]
+pub(super) struct CopiedComponent {
+    type_id: TypeId,
+    value: Box<dyn Reflect>,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -444,8 +461,28 @@ fn apply_component_action(
     mut commands: Commands,
 ) {
     if let Ok(item) = menu.get(event.entity).cloned() {
-        commands.queue(move |world: &mut World| {
-            item.action.commit(world, &item.entities, item.type_id);
+        commands.queue(move |world: &mut World| match item.action {
+            MenuAction::Change(action) => {
+                action.commit(world, &item.entities, item.type_id);
+            }
+            MenuAction::CopyValues => {
+                let field = SceneField {
+                    entity: item.entities[0],
+                    component: item.type_id,
+                    path: String::new(),
+                    map_keys: Vec::new(),
+                };
+                if let Some(value) = field.read_unchecked(world) {
+                    let type_id = item.type_id;
+                    world.insert_resource(CopiedComponent { type_id, value });
+                }
+            }
+            MenuAction::PasteValues => {
+                if let Some(copied) = world.remove_resource::<CopiedComponent>() {
+                    replace_component(world, &item.entities, copied.type_id, &*copied.value);
+                    world.insert_resource(copied);
+                }
+            }
         });
     }
 }
@@ -510,7 +547,7 @@ fn open_card_actions(
     buttons: Query<(&CardActions, &ComputedNode, &UiGlobalTransform)>,
     root: PopupRoot,
     menus: Query<Entity, With<PopupMenu>>,
-    selection: Res<Selection>,
+    (selection, copied): (Res<Selection>, Option<Res<CopiedComponent>>),
     entities: Query<EntityRef, SceneFilter>,
     components: &Components,
     registry: Res<AppTypeRegistry>,
@@ -526,6 +563,24 @@ fn open_card_actions(
     } else {
         [entity].into()
     };
+    let mut add = |entities: &Arc<[Entity]>, action, title: String| {
+        items.push(component_menu_item(
+            ComponentMenuItem {
+                entities: entities.clone(),
+                type_id,
+                action,
+            },
+            title,
+        ));
+    };
+    add(
+        &[entity].into(),
+        MenuAction::CopyValues,
+        "Copy Values".into(),
+    );
+    if copied.is_some_and(|copied| copied.type_id == type_id) {
+        add(&targets, MenuAction::PasteValues, "Paste Values".into());
+    }
     if let Some(registration) = registry.get(type_id) {
         for (action, title) in [
             (ComponentAction::Reset, "Reset"),
@@ -536,14 +591,7 @@ fn open_card_actions(
                     .get(target)
                     .is_ok_and(|target| action.available(target, components, registration))
             }) {
-                items.push(component_menu_item(
-                    ComponentMenuItem {
-                        entities: targets.clone(),
-                        type_id,
-                        action,
-                    },
-                    title.to_owned(),
-                ));
+                add(&targets, MenuAction::Change(action), title.to_owned());
             }
         }
     }
@@ -846,6 +894,9 @@ enum FieldKind {
     },
     Enum,
     Asset,
+    Color,
+    /// An `Entity` or an `Option<Entity>`.
+    Entity,
     CollectionKey,
     ReadOnly,
 }
@@ -1042,6 +1093,155 @@ fn struct_fields(
         .collect()
 }
 
+fn read_color(value: &dyn PartialReflect) -> Option<Color> {
+    if let Some(color) = value.try_downcast_ref::<Color>() {
+        return Some(*color);
+    }
+    if let Some(color) = value.try_downcast_ref::<LinearRgba>() {
+        return Some((*color).into());
+    }
+    value
+        .try_downcast_ref::<Srgba>()
+        .map(|color| (*color).into())
+}
+
+/// Keeps the color space of the old value.
+fn write_color(target: &mut dyn PartialReflect, new: Color) {
+    if let Some(color) = target.try_downcast_mut::<Color>() {
+        *color = match color {
+            Color::Srgba(_) => Color::Srgba(new.into()),
+            Color::LinearRgba(_) => Color::LinearRgba(new.into()),
+            Color::Hsla(_) => Color::Hsla(new.into()),
+            Color::Hsva(_) => Color::Hsva(new.into()),
+            Color::Hwba(_) => Color::Hwba(new.into()),
+            Color::Laba(_) => Color::Laba(new.into()),
+            Color::Lcha(_) => Color::Lcha(new.into()),
+            Color::Oklaba(_) => Color::Oklaba(new.into()),
+            Color::Oklcha(_) => Color::Oklcha(new.into()),
+            Color::Xyza(_) => Color::Xyza(new.into()),
+            Color::Okhsla(_) => Color::Okhsla(new.into()),
+            Color::Okhsva(_) => Color::Okhsva(new.into()),
+            Color::Okhwba(_) => Color::Okhwba(new.into()),
+        };
+    } else if let Some(color) = target.try_downcast_mut::<LinearRgba>() {
+        *color = new.into();
+    } else if let Some(color) = target.try_downcast_mut::<Srgba>() {
+        *color = new.into();
+    }
+}
+
+fn color_field(
+    caption: Option<String>,
+    binding: FieldBinding,
+    color: Color,
+    editable: bool,
+) -> Box<dyn Scene> {
+    let mixed = vec![binding.clone()];
+    let input = bsn! {
+        @FeathersColorInput
+        ColorInputValue(color)
+        binding
+        on(color_changed)
+    };
+    captioned(
+        caption,
+        with_mixed_values(disabled_unless(editable, input), mixed),
+    )
+}
+
+fn color_changed(
+    change: On<ValueChange<Color>>,
+    fields: Query<&FieldBinding>,
+    mut commands: Commands,
+) {
+    let Ok(binding) = fields.get(change.source) else {
+        return;
+    };
+    let color = change.value;
+    write_field(
+        &mut commands,
+        binding,
+        change.source,
+        change.is_final,
+        move |target| write_color(target, color),
+    );
+    commands
+        .entity(change.source)
+        .insert(ColorInputValue(color));
+}
+
+fn is_entity(value: &dyn PartialReflect) -> bool {
+    value.try_downcast_ref::<Entity>().is_some()
+        || value.try_downcast_ref::<Option<Entity>>().is_some()
+}
+
+/// The entity a field refers to.
+fn read_entity(value: &dyn PartialReflect) -> Option<Entity> {
+    match value.try_downcast_ref::<Option<Entity>>() {
+        Some(entity) => *entity,
+        None => value.try_downcast_ref::<Entity>().copied(),
+    }
+}
+
+fn open_entity_choices(event: On<Activate>, fields: Query<&FieldBinding>, mut commands: Commands) {
+    if let Ok(binding) = fields.get(event.entity).cloned()
+        && binding.kind == FieldKind::Entity
+    {
+        commands.queue(move |world: &mut World| pick_entity(world, binding));
+    }
+}
+
+/// Lets the user choose the entity a field refers to.
+fn pick_entity(world: &mut World, binding: FieldBinding) {
+    let optional = SceneField {
+        entity: binding.entity,
+        component: binding.component,
+        path: binding.path.clone(),
+        map_keys: binding.map_keys.clone(),
+    }
+    .read_unchecked(world)
+    .is_some_and(|value| value.is::<Option<Entity>>());
+    let mut choices: Vec<_> = world
+        .query_filtered::<(Entity, Option<&Name>, Option<&ChildOf>), SceneFilter>()
+        .iter(world)
+        .map(|(entity, name, parent)| {
+            let title = name.map_or_else(|| format!("Entity {entity}"), ToString::to_string);
+            let parent = parent
+                .and_then(|parent| world.get::<Name>(parent.parent()))
+                .map_or_else(String::new, |name| format!("in {name}"));
+            (title, parent, Some(entity))
+        })
+        .collect();
+    choices.sort();
+    if optional {
+        choices.insert(0, ("None".into(), String::new(), None));
+    }
+    let items = choices
+        .iter()
+        .map(|(title, parent, _)| super::picker::Item::new(title, parent))
+        .collect();
+    super::picker::open(world, "Choose an entity", items, move |world, index| {
+        let chosen = choices[index].2;
+        let mut commands = world.commands();
+        write_field(
+            &mut commands,
+            &binding,
+            Entity::PLACEHOLDER,
+            true,
+            move |target| {
+                if let Some(target) = target.try_downcast_mut::<Option<Entity>>() {
+                    *target = chosen;
+                } else if let (Some(target), Some(chosen)) =
+                    (target.try_downcast_mut::<Entity>(), chosen)
+                {
+                    *target = chosen;
+                }
+            },
+        );
+        world.flush();
+    });
+}
+
 /// The widget for one value.
 fn field(
     caption: Option<String>,
@@ -1060,6 +1260,9 @@ fn field(
                 | FieldKind::Number(_)
                 | FieldKind::EulerAxis(_)
                 | FieldKind::Asset
+                | FieldKind::Color
+                | FieldKind::Entity
+                | FieldKind::Enum
         ) {
             binding.peers.extend(
                 cx.selection
@@ -1076,6 +1279,18 @@ fn field(
     let structural = cx.editable && !cx.override_only;
     if structural && let Some(handle) = reflected_handle(value, cx.registry) {
         return choice_field(caption, bind(path, FieldKind::Asset), asset_label(&handle));
+    }
+
+    if let Some(color) = read_color(value) {
+        return color_field(caption, bind(path, FieldKind::Color), color, structural);
+    }
+    if is_entity(value) {
+        let binding = bind(path, FieldKind::Entity);
+        return if structural {
+            choice_field(caption, binding, String::new())
+        } else {
+            read_only_field(caption, binding)
+        };
     }
 
     let vector_axes = if value.try_downcast_ref::<Vec2>().is_some() {
@@ -1122,7 +1337,7 @@ fn field(
 
     match value.reflect_ref() {
         ReflectRef::Enum(variant) => {
-            let picker = if structural && cx.selection.len() == 1 {
+            let picker = if structural {
                 choice_field(
                     None,
                     bind(path.clone(), FieldKind::Enum),
@@ -1634,6 +1849,7 @@ fn choice_field(caption: Option<String>, binding: FieldBinding, current: String)
                 binding
                 on(open_enum_choices)
                 on(open_asset_choices)
+                on(open_entity_choices)
                 Children [
                     @text(current, 11.0, Weight::Regular, ink::DCDC)
                     Pickable::IGNORE
@@ -1989,7 +2205,8 @@ fn select_enum_choice(event: On<Activate>, choices: Query<&EnumChoice>, mut comm
     };
     let index = choice.index;
     let source = event.entity;
-    commands.queue(move |world: &mut World| field.select_variant(world, source, index));
+    let peers = choice.binding.peers.clone();
+    commands.queue(move |world: &mut World| field.select_variant(world, source, &peers, index));
 }
 
 fn read_only_field(caption: Option<String>, binding: FieldBinding) -> Box<dyn Scene> {
@@ -2011,6 +2228,7 @@ enum FieldValue {
     Number(NumberInputValue),
     Bool(bool),
     Text(String),
+    Color(Color),
 }
 
 /// Short text for a value that can't be edited.
@@ -2083,6 +2301,16 @@ fn read_value(
                 .to_owned(),
         ),
         FieldKind::CollectionKey => return None,
+        FieldKind::Color => FieldValue::Color(read_color(value)?),
+        FieldKind::Entity => FieldValue::Text(match read_entity(value) {
+            None => "None".into(),
+            Some(target) => match scene.get(target) {
+                Ok(entity) => entity
+                    .get::<Name>()
+                    .map_or_else(|| format!("Entity {target}"), ToString::to_string),
+                Err(_) => "Missing entity".into(),
+            },
+        }),
         FieldKind::Asset => FieldValue::Text(asset_label(&reflected_handle(value, registry)?)),
         FieldKind::ReadOnly => FieldValue::Text(describe(value)),
         FieldKind::Name | FieldKind::GlobalPart { .. } => unreachable!(),
@@ -2109,6 +2337,7 @@ type FieldWidgets<'w, 's> = Query<
 pub(super) fn refresh_inspector_fields(
     mut commands: Commands,
     fields: FieldWidgets,
+    colors: Query<&ColorInputValue>,
     mut widgets: ParamSet<(
         Query<EntityRef, SceneFilter>,
         Query<&mut EditableText, With<Node>>,
@@ -2125,7 +2354,11 @@ pub(super) fn refresh_inspector_fields(
             .is_some_and(|f| f == field || parents.iter_ancestors(f).any(|a| a == field))
     };
     for (field, binding, number, checked, children) in &fields {
-        if !matches!(binding.kind, FieldKind::Enum | FieldKind::Asset) && editing(field) {
+        if !matches!(
+            binding.kind,
+            FieldKind::Enum | FieldKind::Asset | FieldKind::Entity
+        ) && editing(field)
+        {
             continue;
         }
         let Some(value) = read_value(&widgets.p0(), &registry, binding) else {
@@ -2146,13 +2379,21 @@ pub(super) fn refresh_inspector_fields(
                     }
                 }
             }
+            FieldValue::Color(value) => {
+                if colors.get(field).is_ok_and(|shown| shown.0 != value) {
+                    commands.entity(field).insert(ColorInputValue(value));
+                }
+            }
             FieldValue::Text(value) => {
                 if let Ok(mut input) = widgets.p1().get_mut(field) {
                     if input.value() != value.as_str() {
                         input.editor_mut().set_text(&value);
                     }
                 } else {
-                    let label = if matches!(binding.kind, FieldKind::Enum | FieldKind::Asset) {
+                    let label = if matches!(
+                        binding.kind,
+                        FieldKind::Enum | FieldKind::Asset | FieldKind::Entity
+                    ) {
                         children
                             .and_then(|children| children.iter().next())
                             .unwrap_or(field)
@@ -2481,7 +2722,7 @@ mod tests {
             .spawn(ComponentMenuItem {
                 entities: targets.into(),
                 type_id: TypeId::of::<Stats>(),
-                action: ComponentAction::Add,
+                action: MenuAction::Change(ComponentAction::Add),
             })
             .observe(apply_component_action)
             .id();
@@ -2491,5 +2732,67 @@ mod tests {
         assert!(world.get::<Stats>(other).is_none());
         step_history(world, false);
         assert!(targets.iter().all(|&e| world.get::<Stats>(e).is_none()));
+    }
+
+    #[test]
+    fn colors_and_entity_references_are_edited_on_the_whole_selection() {
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct Lamp {
+            tint: Color,
+            target: Option<Entity>,
+            mode: Visibility,
+        }
+        let mut app = app();
+        app.register_type::<Lamp>();
+        let world = app.world_mut();
+        let target = world.spawn((Name::new("Goal"), Transform::IDENTITY)).id();
+        let lamps = [Color::srgb(1.0, 0.0, 0.0), Color::hsl(0.0, 1.0, 0.5)].map(|tint| {
+            let lamp = Lamp {
+                tint,
+                target: Some(target),
+                mode: Visibility::Inherited,
+            };
+            world.spawn((Transform::IDENTITY, lamp)).id()
+        });
+        let bind = |path: &str, kind| {
+            let mut binding = FieldBinding::new(lamps[0], TypeId::of::<Lamp>(), path.into(), kind);
+            binding.peers.push(lamps[1]);
+            binding
+        };
+        assert!(
+            read(world, &bind(".target", FieldKind::Entity))
+                == Some(FieldValue::Text("Goal".into()))
+        );
+
+        let widget = world
+            .spawn(bind(".tint", FieldKind::Color))
+            .observe(color_changed)
+            .id();
+        world.trigger(ValueChange {
+            source: widget,
+            value: Color::srgb(0.0, 0.0, 1.0),
+            is_final: true,
+        });
+        world.flush();
+        let tints = lamps.map(|lamp| world.get::<Lamp>(lamp).unwrap().tint);
+        assert!(matches!(tints, [Color::Srgba(_), Color::Hsla(_)]));
+        assert!(tints.iter().all(|tint| tint.to_srgba().blue > 0.99));
+
+        SceneField {
+            entity: lamps[0],
+            component: TypeId::of::<Lamp>(),
+            path: ".mode".into(),
+            map_keys: Vec::new(),
+        }
+        .select_variant(world, Entity::PLACEHOLDER, &lamps[1..], 1);
+        let modes = lamps.map(|lamp| world.get::<Lamp>(lamp).unwrap().mode);
+        assert_eq!(modes, [Visibility::Hidden; 2]);
+        step_history(world, false);
+        step_history(world, false);
+        assert_eq!(
+            world.get::<Lamp>(lamps[0]).unwrap().tint,
+            Color::srgb(1.0, 0.0, 0.0)
+        );
     }
 }

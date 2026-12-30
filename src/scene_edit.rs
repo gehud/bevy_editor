@@ -13,7 +13,7 @@ use bevy::{
     reflect::TypeRegistry,
 };
 
-pub(crate) use component::ComponentAction;
+pub(crate) use component::{ComponentAction, replace_component};
 use deletion::Deletion;
 pub(crate) use deletion::{DeletedScene, quarantine_deleted_children};
 pub(crate) use field::{
@@ -100,6 +100,38 @@ enum HistoryEntry {
     },
 }
 
+impl HistoryEntry {
+    fn title(&self) -> String {
+        let count = |action: &str, count: usize, thing: &str| match count {
+            1 => format!("{action} {thing}"),
+            count => format!("{action} {count} {thing}s"),
+        };
+        match self {
+            Self::Values(changes) => match changes.first().map(|change| &change.after) {
+                Some(Value::Name(Some(name))) => format!("Rename to {name}"),
+                Some(Value::Name(None)) => "Remove name".into(),
+                Some(Value::Visibility(_)) => count("Show or hide", changes.len(), "object"),
+                _ => count("Move", changes.len(), "object"),
+            },
+            Self::Hierarchy(_) => "Change hierarchy".into(),
+            Self::Field(edit) => format!("Edit {}", edit.name()),
+            Self::Fields(edits) => edits.first().map_or_else(String::new, |edit| {
+                format!("Edit {} of {} objects", edit.name(), edits.len())
+            }),
+            Self::Overrides { .. } => "Change override".into(),
+            Self::Components(edits) => edits.first().map_or_else(String::new, |edit| {
+                format!(
+                    "{} on {}",
+                    edit.title(),
+                    count("", edits.len(), "object").trim()
+                )
+            }),
+            Self::Deletion(edit) => count("Delete", edit.count(), "object"),
+            Self::Creation { edit, .. } => count("Add", edit.count(), "object"),
+        }
+    }
+}
+
 /// Undo steps kept for each scene. Older ones are dropped.
 const HISTORY_LIMIT: usize = 1000;
 
@@ -176,6 +208,12 @@ impl SceneHistory {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// What each step did, and how many of them are done.
+    pub fn steps(&self) -> (Vec<String>, usize) {
+        let steps = self.entries.iter().map(HistoryEntry::title).collect();
+        (steps, self.cursor)
     }
 
     pub fn is_dirty(&self) -> bool {
