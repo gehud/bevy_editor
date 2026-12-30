@@ -43,6 +43,7 @@ pub fn register_scene_loader(app: &mut App) {
         bevy::log::tracing::subscriber::NoSubscriber::default(),
         || app.init_asset_loader::<crate::loader::EditorSceneLoader>(),
     );
+    app.init_asset_loader::<crate::material::MaterialLoader>();
     register_ui_camera_mapping(app);
 }
 

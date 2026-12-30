@@ -231,7 +231,14 @@ impl SceneText {
 
 /// Gives handles to paths without loading anything, and remembers the paths.
 #[derive(Default)]
-pub struct PathCollector(pub Vec<AssetPath<'static>>);
+pub struct PathCollector(pub Vec<AssetPath<'static>>, Vec<Uuid>);
+
+impl PathCollector {
+    /// The paths by the UUID of the handle that was returned for each.
+    pub fn placeholders(self) -> std::collections::HashMap<Uuid, AssetPath<'static>> {
+        self.1.into_iter().zip(self.0).collect()
+    }
+}
 
 impl LoadFromPath for PathCollector {
     fn load_from_path_erased(
@@ -239,11 +246,10 @@ impl LoadFromPath for PathCollector {
         type_id: std::any::TypeId,
         path: AssetPath<'static>,
     ) -> UntypedHandle {
+        let uuid = Uuid::new_v4();
         self.0.push(path);
-        UntypedHandle::Uuid {
-            type_id,
-            uuid: Uuid::new_v4(),
-        }
+        self.1.push(uuid);
+        UntypedHandle::Uuid { type_id, uuid }
     }
 }
 
