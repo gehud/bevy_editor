@@ -511,6 +511,7 @@ fn confirm(world: &mut World, plan: AssetChange, changes: Changes) {
     let harmless = plan.documents.is_empty()
         && plan.models.is_empty()
         && plan.unreadable.is_empty()
+        && plan.shaders.is_empty()
         && plan.open_tabs.is_empty();
     // Moving something back is easy, so ask only if other files change with it.
     if !deleting && harmless {
@@ -546,6 +547,11 @@ fn confirm(world: &mut World, plan: AssetChange, changes: Changes) {
         &mut message,
         "These files could not be read. They do not mention the assets and stay unchanged",
         &short(&plan.unreadable),
+    );
+    list(
+        &mut message,
+        "These shaders seem to import them. Change their imports yourself",
+        &short(&plan.shaders),
     );
     if plan.blocked {
         message.push_str("\n\nRemove these references before you delete the assets.");

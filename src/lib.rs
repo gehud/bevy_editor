@@ -96,6 +96,10 @@ impl Plugin for EditorPlugin {
                     file_path: asset_folder,
                     ..default()
                 })
+                .set(bevy::log::LogPlugin {
+                    custom_layer: console::log_layer,
+                    ..default()
+                })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "Bevy Editor".into(),
@@ -145,6 +149,7 @@ impl Plugin for EditorPlugin {
                 workspace::tick,
                 game_session::poll,
                 rebuild::poll,
+                console::collect_editor_log,
             )
                 .chain(),
         );

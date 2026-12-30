@@ -1,8 +1,23 @@
 //! Console output: game logs, build output and editor errors.
 
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    fmt::Write,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
-use bevy::prelude::*;
+use bevy::{
+    log::{
+        BoxedLayer, Level as LogLevel,
+        tracing::{
+            Event, Subscriber,
+            field::{Field, Visit},
+        },
+        tracing_subscriber::{Layer, layer::Context},
+    },
+    prelude::*,
+};
 
 /// Lines kept. Older ones are dropped.
 const LINES: usize = 10_000;
@@ -121,6 +136,89 @@ fn continues(previous: &str, line: &str) -> bool {
         || (previous.contains("thread '") && previous.contains("panicked at"))
 }
 
+/// Warnings and errors that the editor's own process logs, on their way to the Console. They come
+/// from any thread, such as the one that compiles shaders.
+#[derive(Resource, Clone, Default)]
+pub(crate) struct EditorLog(Arc<Mutex<Captured>>);
+
+#[derive(Default)]
+struct Captured {
+    lines: Vec<String>,
+    last: Option<(String, Instant)>,
+}
+
+/// Something that fails in every frame is shown once in this time.
+const REPEAT: Duration = Duration::from_secs(10);
+/// Lines kept until the next frame.
+const CAPTURED: usize = 1_000;
+
+/// For [`LogPlugin::custom_layer`](bevy::log::LogPlugin::custom_layer).
+pub(crate) fn log_layer(app: &mut App) -> Option<BoxedLayer> {
+    let log = EditorLog::default();
+    app.insert_resource(log.clone());
+    Some(log.boxed())
+}
+
+impl<S: Subscriber> Layer<S> for EditorLog {
+    fn on_event(&self, event: &Event, _: Context<S>) {
+        let data = event.metadata();
+        // The target of messages from libraries that use the `log` crate. Their warnings are about
+        // the system, such as the clipboard.
+        let library = data.target() == "log";
+        let least = if library {
+            LogLevel::ERROR
+        } else {
+            LogLevel::WARN
+        };
+        // The Console has reported lines already.
+        if *data.level() > least || data.target() == module_path!() {
+            return;
+        }
+        let mut message = Message(format!("{} {}: ", data.level(), data.target()));
+        event.record(&mut message);
+        let mut log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        let repeated = log
+            .last
+            .as_ref()
+            .is_some_and(|(last, time)| *last == message.0 && now - *time < REPEAT);
+        if !repeated && log.lines.len() < CAPTURED {
+            log.last = Some((message.0.clone(), now));
+            log.lines.push(message.0);
+        }
+    }
+}
+
+struct Message(String);
+
+impl Visit for Message {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        let _ = match field.name() {
+            "message" => write!(self.0, "{value:?}"),
+            name if name.starts_with("log.") => Ok(()),
+            name => write!(self.0, " {name}={value:?}"),
+        };
+    }
+}
+
+/// Moves what the editor logged to the Console.
+pub(crate) fn collect_editor_log(world: &mut World) {
+    let Some(log) = world.get_resource::<EditorLog>() else {
+        return;
+    };
+    let mut captured = log.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let lines = std::mem::take(&mut captured.lines);
+    drop(captured);
+    for message in lines {
+        let mut lines = message.lines();
+        append_log(world, lines.next().unwrap_or_default());
+        // Indented lines belong to the one before them.
+        for line in lines {
+            append_log(world, &format!("    {line}"));
+        }
+    }
+}
+
 /// Record an error in the console and the log.
 pub(crate) fn report(world: &mut World, message: String) {
     warn!("{message}");
@@ -189,6 +287,34 @@ mod tests {
             log.text()
                 .starts_with("2026-01-01T00:00:00Z  WARN game: low\n")
         );
+    }
+
+    #[test]
+    fn errors_of_the_editor_appear_as_one_problem() {
+        use bevy::log::{
+            tracing::subscriber::with_default,
+            tracing_subscriber::{Registry, layer::SubscriberExt},
+        };
+        let mut world = World::new();
+        world.init_resource::<ConsoleLog>();
+        let log = EditorLog::default();
+        world.insert_resource(log.clone());
+        with_default(Registry::default().with(log), || {
+            for _ in 0..3 {
+                error!(target: "render", "failed to compile:\nerror: unknown name\n  at line 2");
+            }
+            info!(target: "render", "quiet");
+            warn!(target: "render", "odd");
+            report(&mut world, "Could not play".into());
+        });
+        collect_editor_log(&mut world);
+        let log = world.resource::<ConsoleLog>();
+        assert_eq!(
+            log.text(),
+            "ERROR Could not play\nERROR render: failed to compile:\n    error: unknown name\n      \
+             at line 2\nWARN render: odd\n"
+        );
+        assert_eq!(log.problems(), (2, 1));
     }
 
     #[test]

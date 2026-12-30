@@ -179,6 +179,7 @@ pub(super) fn refresh_catalog(
     server: Res<AssetServer>,
     mut scan: Local<Scan>,
     mut catalog: ResMut<Catalog>,
+    mut commands: Commands,
 ) {
     let project_assets = match (project.as_deref(), settings.as_deref()) {
         (Some(root), Some(settings)) => settings
@@ -220,6 +221,20 @@ pub(super) fn refresh_catalog(
                         .with_source(source.asset_name().to_owned());
                     if snapshot.files.contains_key(&file) {
                         server.reload(path.clone());
+                        // Errors of the renderer do not name the shader.
+                        if file
+                            .extension()
+                            .is_some_and(|ext| ext == "wgsl" || ext == "wesl")
+                        {
+                            let line = format!("INFO Reloading shader {}", file.display());
+                            commands.queue(move |world: &mut World| {
+                                crate::console::append_log(world, &line);
+                            });
+                        }
+                        // Code of the game loads the same files without naming a source.
+                        if *source == Source::Project {
+                            server.reload(AssetPath::from_path_buf(file));
+                        }
                     }
                     super::reload_asset_inspection(&server, &path);
                 }

@@ -335,6 +335,8 @@ pub(crate) struct AssetChange {
     pub(crate) models: Vec<PathBuf>,
     /// Files that could not be parsed, but do not mention the assets.
     pub(crate) unreadable: Vec<PathBuf>,
+    /// Shaders that seem to import the assets. Their imports name modules, so they are not changed.
+    pub(crate) shaders: Vec<PathBuf>,
     pub(crate) open_tabs: Vec<u64>,
     reload: BTreeSet<String>,
     /// Whether deleted assets are still referred to.
@@ -506,6 +508,22 @@ impl AssetChangeContext {
             }
         }
 
+        let mut shaders = Vec::new();
+        let modules: Vec<_> = moves
+            .keys()
+            .filter(|path| is_shader(path))
+            .filter_map(|path| path.file_stem()?.to_str())
+            .collect();
+        if !modules.is_empty() {
+            let mut paths = BTreeSet::new();
+            collect_files(&root, &mut paths, is_shader)?;
+            for path in paths {
+                if moving(&path) != Some(&None) && imports_any(&fs::read(&path)?, &modules) {
+                    shaders.push(path);
+                }
+            }
+        }
+
         renames.retain(|(from, _)| !rewritten_files.contains(from));
         files.extend(removed);
         let open_tabs = tabs
@@ -535,6 +553,7 @@ impl AssetChangeContext {
             documents,
             models,
             unreadable,
+            shaders,
             open_tabs,
             reload,
             blocked,
@@ -813,6 +832,22 @@ fn is_scene(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.ends_with(".scn.ron") || name.ends_with(".scn"))
+}
+
+fn is_shader(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "wesl")
+}
+
+/// Whether a shader has an import statement with one of these names in it.
+fn imports_any(bytes: &[u8], modules: &[&str]) -> bool {
+    String::from_utf8_lossy(bytes)
+        .split(';')
+        .filter_map(|statement| statement.trim_start().split_once("import "))
+        .any(|(_, path)| {
+            path.split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                .any(|word| modules.contains(&word))
+        })
 }
 
 fn collect_files(
@@ -1247,6 +1282,13 @@ mod tests {
         assert_eq!(copied, expected.map(PathBuf::from));
         assert!(expected.iter().all(|path| assets.join(path).is_file()));
         assert!(import(&[files.path()], "").is_err());
+    }
+
+    #[test]
+    fn finds_shader_imports_by_module_name() {
+        let shader = b"import super::noise::{fbm, value};\n// light\nfn main() {}";
+        assert!(imports_any(shader, &["noise"]));
+        assert!(!imports_any(shader, &["light", "main"]));
     }
 
     #[test]
