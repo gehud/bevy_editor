@@ -98,8 +98,9 @@ read:
 | `startup_scene` | Project-relative scene that the game loads in runtime mode. It is also the scene **Play** runs. |
 | `launch_arguments` | Optional list of arguments that the editor starts the game with. |
 | `game_instances` | How many games **Play** starts at once, 1 to 8. |
+| `mipmaps` | `true` makes smaller versions of 8-bit textures when they load, so that distant surfaces do not flicker. Off by default. Files that contain mipmaps, such as KTX2, keep their own. |
 
-Change these fields in **Project → Project Settings**. Asset roots and the startup scene take
+Change these fields in **Project → Project Settings**. Asset roots, the startup scene and mipmaps take
 effect when the project reopens. The other settings apply to the next Play.
 
 The `project` folder is also Bevy's default asset source, in the editor and in the game. Code can

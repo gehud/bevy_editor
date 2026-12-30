@@ -13,15 +13,21 @@ use bevy::{
         meta::{AssetAction, AssetMeta, META_FORMAT_VERSION},
     },
     ecs::change_detection::Tick,
-    feathers::controls::FeathersCheckbox,
+    feathers::{
+        controls::{FeathersCheckbox, FeathersMenuItem},
+        display::caption as menu_caption,
+    },
     gltf::{GltfLoader, GltfLoaderSettings},
-    image::{ImageLoader, ImageLoaderSettings},
+    image::{
+        ImageAddressMode, ImageFilterMode, ImageLoader, ImageLoaderSettings, ImageSampler,
+        ImageSamplerDescriptor,
+    },
     input_focus::tab_navigation::TabIndex,
     picking::events::PointerClick,
     prelude::*,
     tasks::{IoTaskPool, Task, futures::check_ready},
-    ui::Checked,
-    ui_widgets::{Activate, ScrollArea, ValueChange},
+    ui::{Checked, UiGlobalTransform},
+    ui_widgets::{Activate, Button, ScrollArea, ValueChange},
     window::FileDragAndDrop,
 };
 
@@ -34,8 +40,8 @@ use crate::{
             AssetBrowserState, AssetDetails, inspection_request, reload_asset_inspection,
         },
         icons,
-        style::{ink, label},
-        widgets::wide_button,
+        style::{colors, icon_sq, ink, label},
+        widgets::{PopupMenu, wide_button},
     },
 };
 
@@ -559,6 +565,12 @@ pub(in crate::ui) fn sync_import_settings(
                 scenes.extend(options.into_iter().map(|(field, caption, checked)| {
                     Box::new(option_row(field, caption, checked)) as Box<dyn Scene>
                 }));
+                if let LoaderSettings::Image(settings) = &draft.settings {
+                    scenes.extend(SamplerField::ALL.map(|field| {
+                        Box::new(sampler_row(field, field.name(&settings.sampler)))
+                            as Box<dyn Scene>
+                    }));
+                }
                 scenes.push(Box::new(bsn! {
                     @wide_button(icons::FILE, "Apply Import Settings")
                     TabIndex(0)
@@ -610,6 +622,169 @@ fn option_row(field: OptionField, caption: &'static str, checked: bool) -> impl 
             --
             @label(caption, ink::D1D1)
         ]
+    }
+}
+
+/// How a material reads a texture.
+#[derive(Component, Clone, Copy, PartialEq, Debug)]
+enum SamplerField {
+    Filter,
+    Wrap,
+    Anisotropy,
+}
+
+const FILTERS: [(&str, ImageFilterMode); 2] = [
+    ("Smooth", ImageFilterMode::Linear),
+    ("Pixelated", ImageFilterMode::Nearest),
+];
+const WRAPS: [(&str, ImageAddressMode); 3] = [
+    ("Clamp to edge", ImageAddressMode::ClampToEdge),
+    ("Repeat", ImageAddressMode::Repeat),
+    ("Repeat mirrored", ImageAddressMode::MirrorRepeat),
+];
+const ANISOTROPY: [(&str, u16); 5] = [("Off", 1), ("2×", 2), ("4×", 4), ("8×", 8), ("16×", 16)];
+
+/// The settings in a sampler. Games read textures smoothly and clamped by default.
+fn sampler_settings(sampler: &ImageSampler) -> ImageSamplerDescriptor {
+    match sampler {
+        ImageSampler::Default => ImageSamplerDescriptor::linear(),
+        ImageSampler::Descriptor(settings) => settings.clone(),
+    }
+}
+
+impl SamplerField {
+    const ALL: [Self; 3] = [Self::Filter, Self::Wrap, Self::Anisotropy];
+
+    fn choices(self) -> Vec<&'static str> {
+        match self {
+            Self::Filter => FILTERS.map(|(name, _)| name).to_vec(),
+            Self::Wrap => WRAPS.map(|(name, _)| name).to_vec(),
+            Self::Anisotropy => ANISOTROPY.map(|(name, _)| name).to_vec(),
+        }
+    }
+
+    fn name(self, sampler: &ImageSampler) -> &'static str {
+        let settings = sampler_settings(sampler);
+        match self {
+            Self::Filter => find_name(&FILTERS, settings.mag_filter),
+            Self::Wrap => find_name(&WRAPS, settings.address_mode_u),
+            Self::Anisotropy => find_name(&ANISOTROPY, settings.anisotropy_clamp),
+        }
+    }
+
+    fn choose(self, sampler: &mut ImageSampler, index: usize) {
+        let mut settings = sampler_settings(sampler);
+        match self {
+            Self::Filter => {
+                let filter = FILTERS[index].1;
+                settings.set_filter(filter);
+                // The graphics API allows anisotropy only for smooth textures.
+                if matches!(filter, ImageFilterMode::Nearest) {
+                    settings.anisotropy_clamp = 1;
+                }
+            }
+            Self::Wrap => {
+                settings.set_address_mode(WRAPS[index].1);
+            }
+            Self::Anisotropy => {
+                settings.set_anisotropic_filter(ANISOTROPY[index].1);
+            }
+        }
+        *sampler = ImageSampler::Descriptor(settings);
+    }
+}
+
+fn find_name<T: PartialEq>(choices: &[(&'static str, T)], value: T) -> &'static str {
+    choices
+        .iter()
+        .find(|(_, choice)| *choice == value)
+        .map_or("Custom", |(name, _)| name)
+}
+
+fn sampler_row(field: SamplerField, current: &'static str) -> impl Scene {
+    let caption = match field {
+        SamplerField::Filter => "Filter",
+        SamplerField::Wrap => "Outside the image",
+        SamplerField::Anisotropy => "Sharpness at flat angles",
+    };
+    bsn! {
+        Node { flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 }
+        Children [
+            @label(caption, ink::D1D1)
+            --
+            Button
+            TabIndex(0)
+            field
+            Node {
+                height: px(22),
+                padding: UiRect::horizontal(px(5)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                border_radius: BorderRadius::all(px(3)),
+            }
+            BackgroundColor(colors::ITEM_BG)
+            on(open_sampler_choices)
+            Children [
+                @label(current, ink::E6) Pickable::IGNORE
+                --
+                @icon_sq(icons::CHEVRON_DOWN, 12.0, ink::C4C4) Pickable::IGNORE
+            ]
+        ]
+    }
+}
+
+#[derive(Component, Clone, Copy)]
+struct SamplerChoice(SamplerField, usize);
+
+fn open_sampler_choices(
+    event: On<Activate>,
+    buttons: Query<(&SamplerField, &ComputedNode, &UiGlobalTransform)>,
+    root: super::PopupRoot,
+    menus: Query<Entity, With<PopupMenu>>,
+    mut commands: Commands,
+) {
+    let Ok((&field, node, transform)) = buttons.get(event.entity) else {
+        return;
+    };
+    let items = field
+        .choices()
+        .into_iter()
+        .enumerate()
+        .map(|(index, title)| {
+            let choice = SamplerChoice(field, index);
+            Box::new(bsn! {
+                @FeathersMenuItem { @caption: bsn! { @menu_caption(title) Pickable::IGNORE } }
+                choice
+                on(choose_sampler)
+            }) as Box<dyn Scene>
+        })
+        .collect();
+    super::show_component_menu(node, transform, *root, &menus, items, "", &mut commands);
+}
+
+fn choose_sampler(
+    event: On<Activate>,
+    choices: Query<&SamplerChoice>,
+    mut drafts: Query<&mut ImportDraft>,
+    fields: Query<(&SamplerField, &Children)>,
+    mut texts: Query<&mut Text>,
+) {
+    let (Ok(&SamplerChoice(field, index)), Ok(mut draft)) =
+        (choices.get(event.entity), drafts.single_mut())
+    else {
+        return;
+    };
+    let LoaderSettings::Image(settings) = &mut draft.data.settings else {
+        return;
+    };
+    field.choose(&mut settings.sampler, index);
+    for (field, children) in &fields {
+        if let Some(mut text) = children
+            .first()
+            .and_then(|&child| texts.get_mut(child).ok())
+        {
+            text.0 = field.name(&settings.sampler).into();
+        }
     }
 }
 
@@ -1000,7 +1175,10 @@ mod tests {
             panic!("expected image settings");
         };
         settings.is_srgb = false;
-        settings.sampler = bevy::image::ImageSampler::nearest();
+        SamplerField::Anisotropy.choose(&mut settings.sampler, 4);
+        SamplerField::Wrap.choose(&mut settings.sampler, 1);
+        assert_eq!(SamplerField::Anisotropy.name(&settings.sampler), "16×");
+        SamplerField::Filter.choose(&mut settings.sampler, 1);
         draft.save().unwrap();
 
         let mut reopened = Draft::read(Some(&root), None, &path).unwrap();
@@ -1008,10 +1186,8 @@ mod tests {
             panic!("expected image settings");
         };
         assert!(!settings.is_srgb);
-        assert!(matches!(
-            settings.sampler,
-            bevy::image::ImageSampler::Descriptor(_)
-        ));
+        let names = SamplerField::ALL.map(|field| field.name(&settings.sampler));
+        assert_eq!(names, ["Pixelated", "Repeat", "Off"]);
         settings.expand_grayscale = false;
         fs::write(&reopened.file, b"external edit").unwrap();
         assert!(reopened.save().is_err());

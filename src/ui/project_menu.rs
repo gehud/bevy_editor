@@ -84,6 +84,7 @@ enum Field {
     Startup,
     Arguments,
     Instances,
+    Mipmaps,
 }
 
 #[derive(Component, Clone, Default)]
@@ -134,6 +135,11 @@ fn show_settings(world: &mut World) -> ProjectResult<()> {
             Field::Instances,
             "Games started by Play",
             settings.game_instances.to_string(),
+        ),
+        (
+            Field::Mipmaps,
+            "Make mipmaps for textures (yes or no)",
+            if settings.mipmaps { "yes" } else { "no" }.into(),
         ),
     ];
     let fields = fields
@@ -240,6 +246,13 @@ fn save_form(world: &mut World) -> ProjectResult<()> {
             Field::Startup => settings.startup_scene = (!value.is_empty()).then(|| value.into()),
             Field::Arguments => settings.launch_arguments = ron::from_str(&value)?,
             Field::Instances => settings.game_instances = value.parse()?,
+            Field::Mipmaps => {
+                settings.mipmaps = match value.to_lowercase().as_str() {
+                    "yes" | "true" => true,
+                    "no" | "false" | "" => false,
+                    _ => return Err("Answer yes or no for mipmaps.".into()),
+                }
+            }
         }
     }
     settings.validate()?;

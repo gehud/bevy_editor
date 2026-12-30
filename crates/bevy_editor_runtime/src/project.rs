@@ -32,6 +32,9 @@ pub struct ProjectSettings {
     /// Games that **Play** starts at once, for example to test multiplayer.
     #[serde(skip_serializing_if = "is_one")]
     pub game_instances: u8,
+    /// Make mipmaps for the project's textures when they load.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mipmaps: bool,
 }
 
 pub const MAX_GAME_INSTANCES: u8 = 8;
@@ -49,6 +52,7 @@ impl Default for ProjectSettings {
             build_command: Vec::new(),
             launch_arguments: Vec::new(),
             game_instances: 1,
+            mipmaps: false,
         }
     }
 }

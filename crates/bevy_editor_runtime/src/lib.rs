@@ -24,6 +24,8 @@ pub mod live;
 #[doc(hidden)]
 pub mod material;
 #[doc(hidden)]
+pub mod mipmaps;
+#[doc(hidden)]
 pub mod model_materials;
 #[doc(hidden)]
 pub mod overrides;

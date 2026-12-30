@@ -69,6 +69,9 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
         }),
     );
     scene::register_scene_loader(app);
+    if settings.mipmaps {
+        crate::mipmaps::add_systems(app);
+    }
     crate::environment::add_systems::<()>(app);
     app.add_systems(Startup, crate::primitives::register);
     app.register_type::<animation::TransformClip>()

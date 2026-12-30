@@ -108,6 +108,13 @@ impl Plugin for EditorPlugin {
                     ..default()
                 }),
         );
+        if app
+            .world()
+            .get_resource::<project::ProjectSettings>()
+            .is_some_and(|settings| settings.mipmaps)
+        {
+            bevy_editor_runtime::mipmaps::add_systems(app);
+        }
         assets::embed(app);
         app.add_plugins((
             ui::EditorUiPlugin,

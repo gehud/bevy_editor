@@ -405,7 +405,8 @@ changing a value.
 - [x] Import several files or folders at once, including by dropping them on the window. Wayland
   windows do not receive dropped files yet, because the window library lacks it.
 - [x] Import audio, fonts and environment maps.
-- [ ] Texture sampling, mipmap and compression settings.
+- [x] Texture sampling settings, and mipmaps as a project setting.
+- [ ] Texture compression. It belongs to the export in M22, which processes assets anyway.
 - [x] Replace materials on glTF models, and keep the changes when the model is exported again.
 - [ ] Replace materials on objects inside a linked scene.
 - [ ] Create, rename and move folders, and move several assets at once.

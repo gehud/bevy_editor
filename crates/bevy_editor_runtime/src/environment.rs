@@ -274,10 +274,12 @@ fn face_direction(face: u32, u: f32, v: f32) -> Vec3 {
     direction * Vec3::new(1.0, 1.0, -1.0)
 }
 
+type Cameras<F> = QueryState<(Entity, Option<&'static Applied>), (With<Camera3d>, F)>;
+
 fn apply<F: QueryFilter + 'static>(
     world: &mut World,
     environments: &mut QueryState<(Entity, Ref<SceneEnvironment>)>,
-    cameras: &mut QueryState<(Entity, Option<&Applied>), (With<Camera3d>, F)>,
+    cameras: &mut Cameras<F>,
 ) {
     let current = environments
         .iter(world)
