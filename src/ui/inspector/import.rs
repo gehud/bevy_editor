@@ -22,6 +22,7 @@ use bevy::{
     tasks::{IoTaskPool, Task, futures::check_ready},
     ui::Checked,
     ui_widgets::{Activate, ScrollArea, ValueChange},
+    window::FileDragAndDrop,
 };
 
 use super::EntityInspector;
@@ -29,7 +30,9 @@ use crate::{
     editing::Selection,
     project::{PROJECT_ASSET_SOURCE, ProjectRoot, ProjectSettings},
     ui::{
-        asset_browser::{AssetDetails, inspection_request, reload_asset_inspection},
+        asset_browser::{
+            AssetBrowserState, AssetDetails, inspection_request, reload_asset_inspection,
+        },
         icons,
         style::{ink, label},
         widgets::wide_button,
@@ -78,74 +81,79 @@ pub(in crate::ui) fn activate_asset(
 }
 
 pub(in crate::ui) fn import_source(_: On<Activate>, mut commands: Commands) {
-    commands.queue(|world: &mut World| {
-        if let Err(error) = start_source_import(world) {
-            import_error(world, error.to_string());
-        }
-    });
+    commands.queue(import_files);
 }
 
-fn start_source_import(world: &mut World) -> Result<(), Box<dyn std::error::Error>> {
-    if world.contains_resource::<SourceImport>() {
-        return Err("A source file is already importing".into());
+pub(crate) fn import_files(world: &mut World) {
+    pick_sources(world, false);
+}
+
+pub(crate) fn import_folder(world: &mut World) {
+    pick_sources(world, true);
+}
+
+/// Formats that need a feature of Bevy import too, but only load in a project that enables it.
+const AUDIO: &[&str] = &["ogg", "oga", "spx", "wav", "mp3", "flac"];
+const FONTS: &[&str] = &["ttf", "otf"];
+const MODELS: &[&str] = &["glb", "gltf"];
+
+fn pick_sources(world: &mut World, folders: bool) {
+    if world.get_resource::<ProjectRoot>().is_none() {
+        return import_error(world, "Open a project to import assets".into());
     }
-    let project = world
-        .get_resource::<ProjectRoot>()
-        .ok_or("Open a project to import an asset")?;
-    let assets = project.assets(world.get_resource::<ProjectSettings>());
-    let picker = rfd::AsyncFileDialog::new()
-        .add_filter("Textures", ImageLoader::SUPPORTED_FILE_EXTENSIONS)
-        .add_filter("glTF models", &["glb", "gltf"]);
-    crate::dialog::open_file(world, picker, move |world, source| {
-        if let Err(error) = choose_import_destination(world, source, &assets) {
-            import_error(world, error.to_string());
-        }
-    });
-    Ok(())
-}
-
-fn choose_import_destination(
-    world: &mut World,
-    source: PathBuf,
-    assets: &Path,
-) -> Result<(), Box<dyn std::error::Error>> {
-    fs::create_dir_all(assets)?;
-    let assets = assets.canonicalize()?;
-    let name = source.file_name().ok_or("Source has no file name")?;
-    let picker = rfd::AsyncFileDialog::new()
-        .set_directory(&assets)
-        .set_file_name(name.to_string_lossy());
-    crate::dialog::save_file(world, picker, move |world, destination| {
-        if let Some(destination) = destination
-            && let Err(error) = import_file(world, source, assets, &destination)
-        {
-            import_error(world, error.to_string());
-        }
-    });
-    Ok(())
-}
-
-fn import_file(
-    world: &mut World,
-    source: PathBuf,
-    assets: PathBuf,
-    destination: &Path,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let project = world
-        .get_resource::<ProjectRoot>()
-        .ok_or("Open a project to import an asset")?
-        .0
-        .clone();
-    let relative = crate::project_assets::relative_to(&assets, destination)?;
-    crate::project_assets::asset_file(&assets, &relative)?;
-    if source.extension() != relative.extension() {
-        return Err("Keep the source file extension when importing".into());
+    let mut picker = rfd::AsyncFileDialog::new();
+    if !folders {
+        let images = ImageLoader::SUPPORTED_FILE_EXTENSIONS;
+        let all = [images, MODELS, AUDIO, FONTS].concat();
+        picker = picker
+            .add_filter("Assets", &all)
+            .add_filter("Textures and environment maps", images)
+            .add_filter("glTF models", MODELS)
+            .add_filter("Audio", AUDIO)
+            .add_filter("Fonts", FONTS)
+            .add_filter("All files", &["*"]);
     }
+    crate::dialog::open_many(world, picker, folders, |world, sources| {
+        world.resource_mut::<ImportQueue>().0.extend(sources);
+    });
+}
 
+/// Files and folders waiting to be copied into the project.
+#[derive(Resource, Default)]
+pub(in crate::ui) struct ImportQueue(Vec<PathBuf>);
+
+/// Files dropped on the window are imported. Wayland does not deliver them yet.
+pub(in crate::ui) fn import_dropped_files(
+    mut drops: MessageReader<FileDragAndDrop>,
+    mut queue: ResMut<ImportQueue>,
+) {
+    for drop in drops.read() {
+        if let FileDragAndDrop::DroppedFile { path_buf, .. } = drop {
+            queue.0.push(path_buf.clone());
+        }
+    }
+}
+
+/// Copies the waiting files into the folder that is open in the Assets panel.
+fn start_import(world: &mut World) {
+    if world.contains_resource::<SourceImport>() || world.resource::<ImportQueue>().0.is_empty() {
+        return;
+    }
+    let sources = std::mem::take(&mut world.resource_mut::<ImportQueue>().0);
+    let root = match project_assets_folder(world) {
+        Ok(root) => root,
+        Err(error) => return import_error(world, error.to_string()),
+    };
+    let project = world.resource::<ProjectRoot>().0.clone();
+    let folder = world
+        .resource::<AssetBrowserState>()
+        .project_folder()
+        .unwrap_or_default();
     let task = IoTaskPool::get().spawn(async move {
-        crate::project_assets::import(&source, &assets, &relative)
+        let files = crate::project_assets::import(&sources, &root, &folder)
             .map_err(|error| error.to_string())?;
-        Ok(AssetPath::from_path_buf(relative).with_source(PROJECT_ASSET_SOURCE))
+        let first = files.into_iter().next().ok_or("The folder is empty")?;
+        Ok(AssetPath::from_path_buf(first).with_source(PROJECT_ASSET_SOURCE))
     });
     world.insert_resource(SourceImport {
         task,
@@ -153,7 +161,6 @@ fn import_file(
         entities: world.resource_ref::<Selection>().last_changed(),
         assets: world.resource_ref::<AssetSelection>().last_changed(),
     });
-    Ok(())
 }
 
 #[derive(Resource)]
@@ -165,6 +172,7 @@ struct SourceImport {
 }
 
 pub(in crate::ui) fn finish_source_import(world: &mut World) {
+    start_import(world);
     let Some(result) = world
         .get_resource_mut::<SourceImport>()
         .and_then(|mut import| check_ready(&mut import.task))
@@ -188,7 +196,7 @@ pub(in crate::ui) fn finish_source_import(world: &mut World) {
 }
 
 fn import_error(world: &mut World, error: String) {
-    crate::dialog::message(world, "Could not import source", error);
+    crate::dialog::message(world, "Could not import", error);
 }
 
 #[derive(Component, Clone, Default)]
@@ -500,13 +508,6 @@ pub(in crate::ui) fn sync_import_settings(
                     Node { flex_direction: FlexDirection::Column, row_gap: px(4) }
                 }),
             );
-        }
-        if project.is_some() {
-            scenes.push(Box::new(bsn! {
-                @wide_button(icons::FILE, "Import Source…")
-                TabIndex(0)
-                on(import_source)
-            }));
         }
         if path.source().as_str() == Some(PROJECT_ASSET_SOURCE) {
             let move_file = FileOperation::Move;

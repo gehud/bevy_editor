@@ -19,13 +19,14 @@ use crate::ui::{
     DialogButton, EditorRoot, dialog_button, dialog_layer, dialog_text, dialog_title, editor_colors,
 };
 
+type FileTask = Task<Option<Vec<PathBuf>>>;
 type Then<T> = Box<dyn FnOnce(&mut World, Option<T>) + Send + Sync>;
 
 #[derive(Resource, Default)]
 pub(crate) struct Dialogs {
     waiting: VecDeque<Request>,
     question: Option<Then<usize>>,
-    file: Option<(Task<Option<PathBuf>>, Then<PathBuf>)>,
+    file: Option<(FileTask, Then<Vec<PathBuf>>)>,
     /// The node that covers the editor.
     layer: Option<Entity>,
 }
@@ -39,9 +40,16 @@ enum Request {
     },
     File {
         picker: AsyncFileDialog,
-        save: bool,
-        then: Then<PathBuf>,
+        kind: Pick,
+        then: Then<Vec<PathBuf>>,
     },
+}
+
+enum Pick {
+    File,
+    Files,
+    Folders,
+    Save,
 }
 
 fn request(world: &mut World, request: Request) {
@@ -79,9 +87,24 @@ pub(crate) fn open_file(
     picker: AsyncFileDialog,
     then: impl FnOnce(&mut World, PathBuf) + Send + Sync + 'static,
 ) {
-    pick(world, picker, false, move |world, path| {
-        if let Some(path) = path {
+    pick(world, picker, Pick::File, move |world, paths| {
+        if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
             then(world, path);
+        }
+    });
+}
+
+/// Runs `then` with one or more existing files, or folders. Nothing happens if the user cancels.
+pub(crate) fn open_many(
+    world: &mut World,
+    picker: AsyncFileDialog,
+    folders: bool,
+    then: impl FnOnce(&mut World, Vec<PathBuf>) + Send + Sync + 'static,
+) {
+    let kind = if folders { Pick::Folders } else { Pick::Files };
+    pick(world, picker, kind, move |world, paths| {
+        if let Some(paths) = paths {
+            then(world, paths);
         }
     });
 }
@@ -92,17 +115,19 @@ pub(crate) fn save_file(
     picker: AsyncFileDialog,
     then: impl FnOnce(&mut World, Option<PathBuf>) + Send + Sync + 'static,
 ) {
-    pick(world, picker, true, then);
+    pick(world, picker, Pick::Save, |world, paths| {
+        then(world, paths.and_then(|paths| paths.into_iter().next()));
+    });
 }
 
 fn pick(
     world: &mut World,
     picker: AsyncFileDialog,
-    save: bool,
-    then: impl FnOnce(&mut World, Option<PathBuf>) + Send + Sync + 'static,
+    kind: Pick,
+    then: impl FnOnce(&mut World, Option<Vec<PathBuf>>) + Send + Sync + 'static,
 ) {
     let then = Box::new(then);
-    request(world, Request::File { picker, save, then });
+    request(world, Request::File { picker, kind, then });
 }
 
 /// Whether a dialog is open or about to open.
@@ -120,11 +145,11 @@ impl Dialogs {
 pub(crate) fn update(world: &mut World) {
     let mut dialogs = world.get_resource_or_init::<Dialogs>();
     if let Some((task, _)) = &mut dialogs.file
-        && let Some(path) = check_ready(task)
+        && let Some(paths) = check_ready(task)
     {
         let (_, then) = dialogs.file.take().unwrap();
         close_layer(world);
-        then(world, path);
+        then(world, paths);
         return;
     }
     if dialogs.question.is_some() || dialogs.file.is_some() || dialogs.waiting.is_empty() {
@@ -151,14 +176,16 @@ pub(crate) fn update(world: &mut World) {
                 .apply_scene(question_scene(title, text, buttons))
                 .id()
         }
-        Request::File { picker, save, then } => {
+        Request::File { picker, kind, then } => {
             let task = IoTaskPool::get().spawn(async move {
-                let file = if save {
-                    picker.save_file().await
-                } else {
-                    picker.pick_file().await
-                };
-                file.map(|file| file.path().to_owned())
+                let files = match kind {
+                    Pick::File => picker.pick_file().await.map(|file| vec![file]),
+                    Pick::Files => picker.pick_files().await,
+                    Pick::Folders => picker.pick_folders().await,
+                    Pick::Save => picker.save_file().await.map(|file| vec![file]),
+                }?;
+                let paths = files.iter().map(|file| file.path().to_owned());
+                Some(paths.collect())
             });
             dialogs.file = Some((task, then));
             world

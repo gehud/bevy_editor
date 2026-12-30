@@ -176,7 +176,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 53] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 55] = [
         (
             "File",
             "bevy.new-scene",
@@ -381,6 +381,20 @@ pub(crate) fn register(extensions: &mut Extensions) {
             "Build and Restart",
             Some(command(KeyB)),
             crate::rebuild::start,
+        ),
+        (
+            "Project",
+            "bevy.import-files",
+            "Import Files…",
+            None,
+            ui::import_files,
+        ),
+        (
+            "Project",
+            "bevy.import-folder",
+            "Import Folder…",
+            None,
+            ui::import_folder,
         ),
         (
             "Project",

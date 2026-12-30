@@ -79,11 +79,13 @@ use instances::InstanceView;
 pub(super) use model_preview::render_preview_models;
 
 pub(super) use import::{
-    AssetSelection, AssetTarget, activate_asset, asset_menu, create_scene_asset,
-    finish_asset_change, finish_source_import, import_source, refresh_asset_preview, select_asset,
-    sync_import_settings,
+    AssetSelection, AssetTarget, ImportQueue, activate_asset, asset_menu, create_scene_asset,
+    finish_asset_change, finish_source_import, import_dropped_files, import_source,
+    refresh_asset_preview, select_asset, sync_import_settings,
 };
-pub(crate) use import::{delete_selected_asset, move_selected_asset, show_asset};
+pub(crate) use import::{
+    delete_selected_asset, import_files, import_folder, move_selected_asset, show_asset,
+};
 pub(crate) use material::new_material;
 pub(super) use material::{new_material_button, sync_material_fields};
 

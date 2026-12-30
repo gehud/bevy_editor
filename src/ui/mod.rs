@@ -66,7 +66,8 @@ pub(crate) use hierarchy::{
     delete_selection, rename_selection, select_all, toggle_selected_visibility,
 };
 pub(crate) use inspector::{
-    delete_selected_asset, move_selected_asset, new_material, pick_component, show_asset,
+    delete_selected_asset, import_files, import_folder, move_selected_asset, new_material,
+    pick_component, show_asset,
 };
 pub(crate) use new_entity::{PRESETS, pick_new_entity};
 pub(crate) use project_menu::{
@@ -209,6 +210,7 @@ impl Plugin for EditorUiPlugin {
             .init_resource::<live_panel::LiveView>()
             .init_resource::<inspector::InspectorState>()
             .init_resource::<inspector::AssetSelection>()
+            .init_resource::<inspector::ImportQueue>()
             .add_systems(
                 Startup,
                 (
@@ -266,6 +268,7 @@ impl Plugin for EditorUiPlugin {
                         inspector::cancel_lost_field_preview,
                         inspector::read_inspector_filter,
                         inspector::finish_asset_change,
+                        inspector::import_dropped_files,
                         inspector::finish_source_import,
                         inspector::sync_import_settings,
                         (inspector::sync_material_fields, crate::material::sync).chain(),

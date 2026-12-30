@@ -131,54 +131,130 @@ pub(crate) fn create_scene(world: &World, path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Copies a source file into the project, with the files a glTF model refers to.
-/// Existing files are never replaced, and a failed import leaves nothing behind.
-pub(crate) fn import(source: &Path, root: &Path, relative: &Path) -> Result<(), Error> {
+/// Copies files and folders into a folder of the project, with the files glTF models refer to.
+/// Returns the copied files. Existing files are never replaced, and a failed import leaves nothing
+/// behind.
+pub(crate) fn import(
+    sources: &[PathBuf],
+    root: &Path,
+    folder: &Path,
+) -> Result<Vec<PathBuf>, Error> {
     let mut files = Vec::new();
-    if gltf::is_model(source) {
+    for source in sources {
+        let name = source.file_name().ok_or("The source has no name")?;
+        let target = folder.join(name);
+        if source.is_dir() {
+            if root.starts_with(source.canonicalize()?) {
+                return Err(format!("{} contains the project", source.display()).into());
+            }
+            files_to_import(source, &target, &mut files)?;
+        } else {
+            files.push((source.clone(), target));
+        }
+    }
+    let copied = files.iter().map(|(_, target)| target.clone()).collect();
+    let mut needed = Vec::new();
+    for (source, relative) in files.iter().filter(|(source, _)| gltf::is_model(source)) {
         let from = source.parent().unwrap_or(Path::new(""));
         let to = relative.parent().unwrap_or(Path::new(""));
         let binary = source.extension().is_some_and(|ext| ext == "glb");
         for path in gltf::dependencies(&fs::read(source)?, binary)? {
             let file = from.join(&path);
             if !file.is_file() {
-                return Err(format!("The model needs {path}, which does not exist").into());
+                return Err(
+                    format!("{} needs {path}, which does not exist", source.display()).into(),
+                );
             }
             let target = normalize(&to.join(&path)).ok_or_else(|| {
                 format!(
-                    "The model needs {path}, which would be outside the assets folder. \
-                     Import it into a deeper folder."
+                    "{} needs {path}, which would be outside the assets folder. \
+                     Import it into a deeper folder, or import the folder that has both.",
+                    source.display()
                 )
             })?;
-            files.push((file, target));
+            needed.push((file, target));
         }
     }
-    // The model comes last, so its dependencies exist when it loads.
-    files.push((source.to_owned(), relative.to_owned()));
+    files.extend(needed);
+    // Models come last, so the files they refer to exist when they load.
+    files.sort_by_key(|(source, _)| gltf::is_model(source));
 
-    let mut staged = Vec::new();
-    for (index, (from, to)) in files.iter().enumerate() {
-        fs::create_dir_all(root.join(to).parent().ok_or("Missing asset folder")?)?;
-        let target = asset_file(root, to)?;
-        if index + 1 < files.len()
-            && let Some(existing) = read_regular(&target)?
-        {
-            if existing == fs::read(from)? {
-                continue;
+    let mut staged: Vec<(tempfile::NamedTempFile, PathBuf)> = Vec::new();
+    let mut planned = HashMap::new();
+    let mut conflicts = BTreeSet::new();
+    for (from, to) in files {
+        let is_settings = to.extension().is_some_and(|ext| ext == "meta");
+        let checked = if is_settings {
+            to.with_extension("")
+        } else {
+            to.clone()
+        };
+        // Checks the folder too, so it has to exist.
+        fs::create_dir_all(root.join(&to).parent().ok_or("Missing asset folder")?)?;
+        asset_file(root, &checked)?;
+        let target = root.join(&to);
+        let bytes = fs::read(&from)?;
+        if let Some(other) = planned.insert(target.clone(), from.clone()) {
+            if fs::read(other)? != bytes {
+                conflicts.insert(to);
             }
-            return Err(format!("A different {} already exists", to.display()).into());
+            continue;
         }
-        staged.push((stage(&target, Some(&fs::read(from)?))?, target));
+        match read_regular(&target)? {
+            Some(existing) if existing == bytes => {}
+            Some(_) => {
+                conflicts.insert(to);
+            }
+            None => staged.extend(stage(&target, Some(&bytes))?.map(|file| (file, target))),
+        }
+    }
+    if !conflicts.is_empty() {
+        let mut names: Vec<_> = conflicts
+            .iter()
+            .take(10)
+            .map(|path| path.display().to_string())
+            .collect();
+        if conflicts.len() > names.len() {
+            names.push(format!("and {} more", conflicts.len() - names.len()));
+        }
+        return Err(format!(
+            "The project already has other files with these names:\n{}\n\nNothing was imported.",
+            names.join("\n")
+        )
+        .into());
     }
     let mut created: Vec<PathBuf> = Vec::new();
     for (file, target) in staged {
-        if let Err((error, _)) = replace(&target, file, false) {
+        if let Err((error, _)) = replace(&target, Some(file), false) {
             for path in created {
                 let _ = fs::remove_file(path);
             }
             return Err(format!("Could not create {}: {error}", target.display()).into());
         }
         created.push(target);
+    }
+    Ok(copied)
+}
+
+/// Lists the files of a folder with their place in the project. Hidden files and links are left
+/// out.
+fn files_to_import(
+    folder: &Path,
+    target: &Path,
+    files: &mut Vec<(PathBuf, PathBuf)>,
+) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let target = target.join(entry.file_name());
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if kind.is_dir() {
+            files_to_import(&entry.path(), &target, files)?;
+        } else if kind.is_file() {
+            files.push((entry.path(), target));
+        }
     }
     Ok(())
 }
@@ -816,29 +892,52 @@ mod tests {
         )
         .unwrap();
         fs::write(external.join("models/ship mesh.bin"), b"mesh").unwrap();
+        let import = |sources: &[&Path], folder: &str| {
+            let sources: Vec<_> = sources.iter().map(|path| path.to_path_buf()).collect();
+            super::import(&sources, &assets, Path::new(folder))
+        };
 
-        assert!(import(&model, &assets, Path::new("ships/ship.gltf")).is_err());
+        assert!(import(&[&model], "ships").is_err());
         assert!(!assets.join("ships/ship.gltf").exists());
         fs::write(external.join("textures/hull.png"), b"hull").unwrap();
-        assert!(import(&model, &assets, Path::new("ship.gltf")).is_err());
+        // The texture would be outside the project.
+        assert!(import(&[&model], "").is_err());
         assert!(!assets.join("ship.gltf").exists());
 
-        import(&model, &assets, Path::new("ships/ship.gltf")).unwrap();
+        let copied = import(&[&model], "ships").unwrap();
+        assert_eq!(copied, [Path::new("ships/ship.gltf")]);
         assert_eq!(
             fs::read(assets.join("ships/ship mesh.bin")).unwrap(),
             b"mesh"
         );
         assert_eq!(fs::read(assets.join("textures/hull.png")).unwrap(), b"hull");
-        assert!(import(&model, &assets, Path::new("ships/ship.gltf")).is_err());
-
-        import(&model, &assets, Path::new("ships/copy.gltf")).unwrap();
+        // Files that are the same are left alone.
+        import(&[&model], "ships").unwrap();
         fs::write(assets.join("textures/hull.png"), b"edited").unwrap();
-        assert!(import(&model, &assets, Path::new("ships/third.gltf")).is_err());
+        assert!(import(&[&model], "other").is_err());
         assert_eq!(
             fs::read(assets.join("textures/hull.png")).unwrap(),
             b"edited"
         );
-        assert!(!assets.join("ships/third.gltf").exists());
+        assert!(!assets.join("other/ship.gltf").exists());
+
+        // A folder keeps its structure, and the model finds its files in it.
+        fs::write(external.join(".hidden"), b"").unwrap();
+        fs::write(external.join("textures/hull.png.meta"), b"settings").unwrap();
+        let sound = files.path().join("horn.ogg");
+        fs::write(&sound, b"sound").unwrap();
+        let mut copied = import(&[&external, &sound], "all").unwrap();
+        copied.sort();
+        let expected = [
+            "all/external/models/ship mesh.bin",
+            "all/external/models/ship.gltf",
+            "all/external/textures/hull.png",
+            "all/external/textures/hull.png.meta",
+            "all/horn.ogg",
+        ];
+        assert_eq!(copied, expected.map(PathBuf::from));
+        assert!(expected.iter().all(|path| assets.join(path).is_file()));
+        assert!(import(&[files.path()], "").is_err());
     }
 
     #[test]

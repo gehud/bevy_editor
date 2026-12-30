@@ -182,6 +182,14 @@ impl AssetBrowserState {
         self.hidden_column != Some(column)
     }
 
+    /// The open folder, relative to the project's assets.
+    pub(super) fn project_folder(&self) -> Option<std::path::PathBuf> {
+        match &self.folder {
+            Folder::Asset(Source::Project, path) => Some(path.clone()),
+            _ => None,
+        }
+    }
+
     fn limit(&self, folder: &Folder) -> usize {
         self.limits.get(folder).copied().unwrap_or(PAGE)
     }
