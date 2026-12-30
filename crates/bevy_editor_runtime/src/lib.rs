@@ -10,9 +10,13 @@ mod loader;
 #[doc(hidden)]
 pub mod animation;
 #[doc(hidden)]
+pub mod animator;
+#[doc(hidden)]
 pub mod asset_file;
 #[doc(hidden)]
 pub mod check;
+#[doc(hidden)]
+pub mod clip;
 #[doc(hidden)]
 pub mod compat;
 #[doc(hidden)]
@@ -51,7 +55,13 @@ use std::path::Path;
 use bevy::prelude::*;
 
 pub use animation::{TransformClip, TransformKeyframe};
+pub use animator::{
+    Animator, AnimatorCondition, AnimatorLayer, AnimatorParameter, AnimatorPlayback,
+    AnimatorPlayer, AnimatorState, AnimatorTransition, BlendClip, Motion, ParameterTest,
+    ParameterValue,
+};
 pub use asset_file::{AssetFileExt, FileAsset};
+pub use clip::{Clip, ClipEvent, ClipMarker, ClipPlayer, ClipSource, Easing, Key, KeyValue, Track};
 pub use compat::SceneCompatibilityExt;
 pub use environment::{SceneEnvironment, Sky, SkyImage};
 #[doc(hidden)]
