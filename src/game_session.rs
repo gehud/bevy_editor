@@ -571,19 +571,15 @@ mod copy_tests {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         console::ConsoleLog,
         ui::panels::{Panels, default_layout},
     };
 
-    fn world(scripts: &[&str]) -> World {
-        let mut world = World::new();
-        let panels = Panels::default();
-        world.insert_resource(default_layout(&panels));
-        world.insert_resource(panels);
-        world.init_resource::<ConsoleLog>();
+    /// A session with shell scripts in place of games.
+    pub(crate) fn session(scripts: &[&str]) -> GameSession {
         let games = scripts
             .iter()
             .enumerate()
@@ -593,11 +589,20 @@ mod tests {
                 start(command, number).unwrap()
             })
             .collect();
-        world.insert_resource(GameSession { games, ..default() });
+        GameSession { games, ..default() }
+    }
+
+    fn world(scripts: &[&str]) -> World {
+        let mut world = World::new();
+        let panels = Panels::default();
+        world.insert_resource(default_layout(&panels));
+        world.insert_resource(panels);
+        world.init_resource::<ConsoleLog>();
+        world.insert_resource(session(scripts));
         world
     }
 
-    fn poll_until(world: &mut World, done: impl Fn(&World) -> bool) {
+    pub(crate) fn poll_until(world: &mut World, done: impl Fn(&World) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !done(world) {
             assert!(Instant::now() < deadline, "the game did not respond");

@@ -785,4 +785,59 @@ mod tests {
         assert_eq!(listed(false, "whe"), [("Wheel".to_owned(), 0)]);
         assert_eq!(listed(true, ""), [("Score".to_owned(), 0)]);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn typed_values_are_sent_to_the_game() {
+        use crate::{console::ConsoleLog, game_session::tests};
+        use bevy_editor_runtime::live::LiveField;
+
+        let mut world = World::new();
+        let mut session = tests::session(&["read a; echo \"$a\"; read b"]);
+        let component = LiveComponent {
+            type_path: "game::Health".into(),
+            name: "Health".into(),
+            fields: Some(vec![LiveField {
+                path: ".current".into(),
+                value: "100".into(),
+                editable: true,
+            }]),
+        };
+        session.live.components = Some((7, Some(vec![component])));
+        world.insert_resource(session);
+        world.init_resource::<ConsoleLog>();
+        world.init_resource::<InputFocus>();
+        world.insert_resource(LiveView {
+            selected: Some(7),
+            ..default()
+        });
+        let value = LiveValue {
+            component: 0,
+            field: 0,
+            shown: String::new(),
+        };
+        let field = world
+            .spawn((value, EditableText::default()))
+            .observe(value_focus_lost)
+            .id();
+        world.run_system_cached(refresh_values).unwrap();
+        let text = |world: &World| {
+            let input = world.get::<EditableText>(field).unwrap();
+            input.value().to_string()
+        };
+        assert_eq!(text(&world), "100");
+
+        // Leaving the field without a change sends nothing.
+        world.trigger(FocusLost { entity: field });
+        let mut input = world.get_mut::<EditableText>(field).unwrap();
+        input.editor_mut().set_text("5");
+        world.trigger(FocusLost { entity: field });
+        tests::poll_until(&mut world, |world| {
+            !world.resource::<ConsoleLog>().text().is_empty()
+        });
+        assert_eq!(
+            world.resource::<ConsoleLog>().text(),
+            "{\"Set\":{\"entity\":7,\"component\":\"game::Health\",\"path\":\".current\",\"value\":\"5\"}}\n"
+        );
+    }
 }
