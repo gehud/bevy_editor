@@ -13,6 +13,7 @@
 //! └ status bar ─────────────────────────────────────────────────────────────┘
 //! ```
 
+mod animator;
 mod asset_browser;
 mod asset_files;
 mod asset_uses;
@@ -62,6 +63,7 @@ use crate::{scene_edit::RootOrder, scene_file::handle_window_close, scene_instan
 use hierarchy::SceneTreeState;
 use style::colors;
 
+pub(crate) use animator::delete as delete_animator_part;
 pub(crate) use asset_browser::{register_asset_inspection_source, show_project_assets};
 pub(crate) use asset_files::{delete_assets, mark, move_assets, new_folder, rename_asset};
 pub(crate) use asset_uses::{find_uses, report_assets};
@@ -270,6 +272,7 @@ impl Plugin for EditorUiPlugin {
         inspector::register_extensions(app);
         app.register_editor_panel("bevy.history", "History", history::content);
         timeline::register(app);
+        animator::register(app);
         tiles::register(app);
         canvas::register(app);
         bevy_editor_runtime::sprites::add_systems(app);

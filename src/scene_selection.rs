@@ -6,7 +6,7 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::{primitives::Aabb, visibility::RenderLayers},
     light::NotShadowCaster,
-    mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef},
+    mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef, skinning::SkinnedMesh},
     pbr::{MaterialPipeline, MaterialPipelineKey},
     picking::{
         events::{PointerClick, PointerDrag, PointerDragEnd, PointerDragStart},
@@ -23,6 +23,7 @@ use bevy::{
 };
 
 use crate::{
+    clip_preview::ClipPreview,
     editing::{EditorOnly, SceneFilter, Selection},
     editor_camera::viewport_ray,
     flat_view::FlatPicker,
@@ -462,6 +463,8 @@ fn sync_outlines(
     material: Res<SelectionMaterial>,
     branches: Query<Option<&Children>, SceneFilter>,
     sources: Query<(&Mesh3d, Option<&RenderLayers>), SceneFilter>,
+    skins: Query<(), With<SkinnedMesh>>,
+    preview: Res<ClipPreview>,
     modified: Query<(), AssetChanged<Mesh3d>>,
     outlines: Query<(Entity, &ChildOf, &OutlineFor, &Mesh3d)>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -480,6 +483,10 @@ fn sync_outlines(
     let scene_layers = RenderLayers::default();
     let visible_source = |entity| {
         let (mesh, layers) = sources.get(entity).ok()?;
+        // Outlines do not bend with a skin that is animated.
+        if skins.contains(entity) && preview.player().is_some() {
+            return None;
+        }
         scene_layers
             .intersects(layers.unwrap_or(&scene_layers))
             .then_some(mesh)

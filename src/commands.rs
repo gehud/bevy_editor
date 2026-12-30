@@ -176,7 +176,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 70] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 71] = [
         (
             "File",
             "bevy.new-scene",
@@ -280,7 +280,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
             "Delete",
             Some(key(Delete)),
             |world| {
-                if !ui::delete_keys(world) {
+                if !ui::delete_keys(world) && !ui::delete_animator_part(world) {
                     ui::delete_selection(world);
                 }
             },
@@ -341,6 +341,9 @@ pub(crate) fn register(extensions: &mut Extensions) {
         }),
         ("View", "bevy.show-timeline", "Timeline", None, |world| {
             ui::show_panel(world, "bevy.animation")
+        }),
+        ("View", "bevy.show-animator", "Animator", None, |world| {
+            ui::show_panel(world, "bevy.animator")
         }),
         (
             "View",

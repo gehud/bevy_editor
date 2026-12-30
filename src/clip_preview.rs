@@ -19,7 +19,7 @@ use bevy_editor_runtime::{
 
 use crate::{
     editing::EditorOnly,
-    scene_edit::{FieldPreview, SceneField, TransformPreview, is_active, record_clip},
+    scene_edit::{FieldPreview, SceneField, TransformPreview, is_active, record_file},
 };
 
 /// Frames until Bevy has noticed a new clip or graph.
@@ -241,6 +241,11 @@ fn follow(
             .map(|player| player.clip.clone()),
         None => None,
     });
+    let animator =
+        |entity: Entity| (world.get::<AnimatorPlayer>(entity)).map(|player| &player.animator);
+    if source.is_none() && animator(player) != animator(active.proxy) {
+        return stop(world);
+    }
     match current {
         None => return stop(world),
         Some(current) if current != source => {
@@ -438,61 +443,77 @@ pub(crate) fn finish_edit(world: &mut World, handle: &Handle<Clip>, before: Clip
         track.sort();
     }
     after.events.sort_by(|a, b| a.seconds.total_cmp(&b.seconds));
-    if before == after {
-        show(world, handle, before);
-        return;
-    }
-    let change = ClipChange {
-        handle: handle.clone(),
-        before,
-        after,
-    };
     // A drag has shown other values already.
-    show(world, handle, change.before.clone());
-    match change.write(world, true) {
-        Ok(()) => record_clip(world, change),
-        Err(error) => crate::dialog::message(world, "Could not save the clip", error),
-    }
+    show(world, handle, before.clone());
+    change_file(world, handle, before, after);
 }
 
 /// Shows values without saving them.
-pub(crate) fn show(world: &mut World, handle: &Handle<Clip>, clip: Clip) {
-    let mut clips = world.resource_mut::<Assets<Clip>>();
-    if clips.get(handle).is_some_and(|shown| *shown != clip) {
-        let _ = clips.insert(handle.id(), clip);
+pub(crate) fn show<A: Asset + PartialEq>(world: &mut World, handle: &Handle<A>, value: A) {
+    let mut assets = world.resource_mut::<Assets<A>>();
+    if assets.get(handle).is_some_and(|shown| *shown != value) {
+        let _ = assets.insert(handle.id(), value);
         world.resource_mut::<ClipPreview>().refresh();
     }
 }
 
-pub(crate) struct ClipChange {
-    handle: Handle<Clip>,
-    before: Clip,
-    after: Clip,
+/// Changes a clip or an animator as one step of undo and saves its file.
+pub(crate) fn change_file<A: Asset + Reflect + Clone + PartialEq>(
+    world: &mut World,
+    handle: &Handle<A>,
+    before: A,
+    after: A,
+) {
+    if before == after {
+        return;
+    }
+    let change = FileChange {
+        handle: handle.clone(),
+        before,
+        after,
+    };
+    match change.write(world, true) {
+        Ok(()) => record_file(world, Box::new(change)),
+        Err(error) => crate::dialog::message(world, "Could not save the animation", error),
+    }
 }
 
-impl ClipChange {
-    pub fn apply(&self, world: &mut World, forward: bool) -> bool {
+/// A step of undo that is about an animation file and not about the scene.
+pub(crate) trait FileStep: Send + Sync {
+    fn apply(&self, world: &mut World, forward: bool) -> bool;
+}
+
+struct FileChange<A: Asset> {
+    handle: Handle<A>,
+    before: A,
+    after: A,
+}
+
+impl<A: Asset + Reflect + Clone + PartialEq> FileStep for FileChange<A> {
+    fn apply(&self, world: &mut World, forward: bool) -> bool {
         match self.write(world, forward) {
             Ok(()) => true,
             Err(error) => {
-                crate::dialog::message(world, "Could not change the clip", error);
+                crate::dialog::message(world, "Could not change the animation", error);
                 false
             }
         }
     }
+}
 
+impl<A: Asset + Reflect + Clone + PartialEq> FileChange<A> {
     fn write(&self, world: &mut World, forward: bool) -> Result<(), String> {
         let (from, to) = if forward {
             (&self.before, &self.after)
         } else {
             (&self.after, &self.before)
         };
-        let shown = world.resource::<Assets<Clip>>().get(&self.handle);
+        let shown = world.resource::<Assets<A>>().get(&self.handle);
         if shown != Some(from) {
-            return Err("The clip was changed elsewhere.".into());
+            return Err("The file was changed elsewhere.".into());
         }
         let path = world.resource::<AssetServer>().get_path(&self.handle);
-        let path = path.ok_or("The clip has no file.")?.into_owned();
+        let path = path.ok_or("The animation has no file.")?.into_owned();
         crate::asset_file::replace(world, &path, to)?;
         show(world, &self.handle, to.clone());
         Ok(())

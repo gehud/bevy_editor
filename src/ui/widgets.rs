@@ -289,3 +289,26 @@ pub(super) fn tool_button(title: impl Into<String>) -> impl Scene {
         Children [ @text(title, 12.0, Weight::Regular, ink::E6) Pickable::IGNORE ]
     }
 }
+
+/// A colored area at a place of its parent.
+pub(super) fn block(rect: Rect, color: Color, radius: f32) -> Box<dyn Scene> {
+    Box::new(bsn! {
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(rect.min.x), top: px(rect.min.y),
+            width: px(rect.width()), height: px(rect.height()),
+            border_radius: BorderRadius::all(px(radius)),
+        }
+        BackgroundColor(color)
+        Pickable::IGNORE
+    })
+}
+
+/// A small text at a place of its parent.
+pub(super) fn caption(at: Vec2, value: String, color: Color) -> Box<dyn Scene> {
+    Box::new(bsn! {
+        @text(value, 10.0, Weight::Regular, color)
+        Node { position_type: PositionType::Absolute, left: px(at.x), top: px(at.y) }
+        Pickable::IGNORE
+    })
+}

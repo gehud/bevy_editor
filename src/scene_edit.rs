@@ -27,7 +27,7 @@ use hierarchy::HierarchyMove;
 pub(crate) use hierarchy::{HierarchyDrop, RootOrder};
 
 use crate::{
-    clip_preview::{ClipChange, before_edit, leave_pose, record_keys},
+    clip_preview::{FileStep, before_edit, leave_pose, record_keys},
     editing::{SceneContent, Selection, belongs_to_scene},
     scene_file::{InactiveScene, SceneDocuments},
     scene_instance::{FieldOverride, InstanceMember, remove_from_instance},
@@ -103,8 +103,8 @@ enum HistoryEntry {
         edit: Deletion,
         previous_selection: Selection,
     },
-    /// A change of an animation clip, which has a file of its own.
-    Clip(ClipChange),
+    /// A change of a clip or an animator, which have files of their own.
+    File(Box<dyn FileStep>),
     /// Several edits that are one step for the user.
     Group(&'static str, Vec<HistoryEntry>),
 }
@@ -137,7 +137,7 @@ impl HistoryEntry {
             }),
             Self::Deletion(edit) => count("Delete", edit.count(), "object"),
             Self::Creation { edit, .. } => count("Add", edit.count(), "object"),
-            Self::Clip(_) => "Edit animation".into(),
+            Self::File(_) => "Edit animation".into(),
             Self::Group(title, _) => (*title).into(),
         }
     }
@@ -176,7 +176,7 @@ impl HistoryEntry {
                 edit.remap_entities(&mut mapper);
                 previous_selection.remap(replacements);
             }
-            Self::Clip(_) => {}
+            Self::File(_) => {}
             Self::Group(_, entries) => {
                 for entry in entries {
                     entry.remap(replacements, registry);
@@ -205,7 +205,7 @@ impl HistoryEntry {
             Self::Field(edit) => edit.apply(world, redo),
             Self::Fields(edits) => field::apply_fields(world, edits, redo),
             Self::Components(edits) => component::apply_components(world, edits, redo),
-            Self::Clip(change) => change.apply(world, redo),
+            Self::File(change) => change.apply(world, redo),
             Self::Deletion(edit) => {
                 RootOrder::refresh(world);
                 edit.apply(world, redo)
@@ -310,10 +310,10 @@ impl SceneHistory {
         let Some(saved) = self.saved else {
             return true;
         };
-        // Clips are saved already.
+        // Their files are saved already.
         self.entries[saved.min(self.cursor)..saved.max(self.cursor)]
             .iter()
-            .any(|entry| !matches!(entry, HistoryEntry::Clip(_)))
+            .any(|entry| !matches!(entry, HistoryEntry::File(_)))
     }
 }
 
@@ -534,8 +534,8 @@ fn record(world: &mut World, entry: HistoryEntry) {
     }
 }
 
-pub(crate) fn record_clip(world: &mut World, change: ClipChange) {
-    record(world, HistoryEntry::Clip(change));
+pub(crate) fn record_file(world: &mut World, change: Box<dyn FileStep>) {
+    record(world, HistoryEntry::File(change));
 }
 
 /// While an animation is recorded, edits of its objects become keys. Returns what is left.

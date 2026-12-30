@@ -39,6 +39,7 @@ use super::{
     inspector::new_file,
     picker,
     style::{HoverBackground, Weight, colors, hex, hexa, ink, text},
+    widgets::{block, caption},
 };
 use geometry::{Mark, ROW, Range, Row, View, marks, move_marks, plot, remove_marks, rows, seconds};
 
@@ -65,7 +66,9 @@ pub(crate) struct Timeline {
     /// Whether keys such as Delete are about the timeline.
     focused: bool,
     copied: Option<Clip>,
-    /// The model of the player, for the names of its animations.
+    /// The player, or the object that would get one.
+    subject: Option<Entity>,
+    /// Its model, for the names of its animations.
     model: Option<Handle<Gltf>>,
 }
 
@@ -82,6 +85,7 @@ impl Default for Timeline {
             player: None,
             focused: false,
             copied: None,
+            subject: None,
             model: None,
         }
     }
@@ -303,7 +307,7 @@ fn selected_player(world: &World) -> Option<Entity> {
 }
 
 /// The object that gets a player: the selected one, or the model or link that it belongs to.
-fn new_player(world: &World) -> Option<Entity> {
+pub(super) fn new_player(world: &World) -> Option<Entity> {
     let mut next = world.resource::<Selection>().primary();
     while let Some(entity) = next {
         if is_authored(world, entity) {
@@ -318,13 +322,15 @@ fn source(world: &World, player: Entity) -> Option<ClipSource> {
     Some(world.get::<ClipPlayer>(player)?.clip.clone())
 }
 
-fn name_of(world: &World, entity: Entity) -> String {
+pub(super) fn name_of(world: &World, entity: Entity) -> String {
     (world.get::<Name>(entity)).map_or_else(|| "Object".into(), |name| name.to_string())
 }
 
 /// The animations of a model and their names.
-fn model_animations(world: &World) -> Vec<(String, Handle<AnimationClip>)> {
-    let model = world.resource::<Timeline>().model.as_ref();
+pub(super) fn model_animations(
+    world: &World,
+    model: Option<&Handle<Gltf>>,
+) -> Vec<(String, Handle<AnimationClip>)> {
     let Some(model) = model.and_then(|model| world.resource::<Assets<Gltf>>().get(model)) else {
         return Vec::new();
     };
@@ -340,7 +346,11 @@ fn model_animations(world: &World) -> Vec<(String, Handle<AnimationClip>)> {
     model.animations.iter().enumerate().map(name).collect()
 }
 
-fn source_name(world: &World, source: &ClipSource) -> String {
+pub(super) fn source_name(
+    world: &World,
+    model: Option<&Handle<Gltf>>,
+    source: &ClipSource,
+) -> String {
     let file = |path: Option<bevy::asset::AssetPath>| {
         path.map(|path| match path.label() {
             Some(label) => label.to_owned(),
@@ -353,7 +363,7 @@ fn source_name(world: &World, source: &ClipSource) -> String {
     let server = world.resource::<AssetServer>();
     match source {
         ClipSource::Clip(clip) => file(server.get_path(clip)),
-        ClipSource::Imported(clip) => (model_animations(world).into_iter())
+        ClipSource::Imported(clip) => (model_animations(world, model).into_iter())
             .find(|(_, other)| other == clip)
             .map(|(name, _)| name)
             .or_else(|| file(server.get_path(clip))),
@@ -403,6 +413,12 @@ fn update(
     let timeline = world.resource::<Timeline>();
     if player != timeline.player {
         change_player(world, player);
+    }
+    let subject = player.or_else(|| new_player(world));
+    if subject != world.resource::<Timeline>().subject {
+        let model = subject.and_then(|subject| model_of(world, subject));
+        let mut timeline = world.resource_mut::<Timeline>();
+        (timeline.subject, timeline.model) = (subject, model);
     }
     let source = player.and_then(|player| source(world, player));
     let length = (source.as_ref()).map_or(0.0, |source| clip_preview::length(world, source));
@@ -482,12 +498,10 @@ fn change_player(world: &mut World, player: Option<Entity>) {
     if preview.time != 0.0 {
         preview.time = 0.0;
     }
-    let model = (player.or_else(|| new_player(world))).and_then(|player| model_of(world, player));
     let mut timeline = world.resource_mut::<Timeline>();
     let (curves, copied) = (timeline.curves, timeline.copied.take());
     *timeline = Timeline {
         player,
-        model,
         curves,
         copied,
         focused: timeline.focused,
@@ -495,7 +509,7 @@ fn change_player(world: &mut World, player: Option<Entity>) {
     };
 }
 
-fn model_of(world: &World, entity: Entity) -> Option<Handle<Gltf>> {
+pub(super) fn model_of(world: &World, entity: Entity) -> Option<Handle<Gltf>> {
     let root = world.get::<WorldAssetRoot>(entity)?;
     let server = world.resource::<AssetServer>();
     Some(server.load(server.get_path(&root.0)?.without_label().into_owned()))
@@ -611,27 +625,6 @@ fn draw_names(world: &mut World, names: Entity, shown: &Shown, clip: Option<&Cli
         .entity(names)
         .despawn_related::<Children>()
         .apply_scene(bsn! { Children [ {lines} ] });
-}
-
-fn block(rect: Rect, color: Color, radius: f32) -> Box<dyn Scene> {
-    Box::new(bsn! {
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(rect.min.x), top: px(rect.min.y),
-            width: px(rect.width()), height: px(rect.height()),
-            border_radius: BorderRadius::all(px(radius)),
-        }
-        BackgroundColor(color)
-        Pickable::IGNORE
-    })
-}
-
-fn caption(at: Vec2, value: String, color: Color) -> Box<dyn Scene> {
-    Box::new(bsn! {
-        @text(value, 10.0, Weight::Regular, color)
-        Node { position_type: PositionType::Absolute, left: px(at.x), top: px(at.y) }
-        Pickable::IGNORE
-    })
 }
 
 fn point(at: Vec2, size: f32, color: Color, turned: bool, chosen: bool) -> Box<dyn Scene> {
@@ -917,7 +910,7 @@ fn update_labels(
         };
         shown.then(|| match button {
             TimelineButton::Choose => match &source {
-                Some(source) => source_name(world, source),
+                Some(source) => source_name(world, timeline.model.as_ref(), source),
                 None => "Choose Animation…".into(),
             },
             TimelineButton::Convert => "Convert Transform Clip…".into(),
@@ -1381,7 +1374,7 @@ fn click_empty(world: &mut World, player: Entity, at: Vec2) {
     }
 }
 
-fn wheel(event: &PointerScroll) -> f32 {
+pub(super) fn wheel(event: &PointerScroll) -> f32 {
     match event.unit {
         MouseScrollUnit::Line => event.y,
         MouseScrollUnit::Pixel => event.y / 20.0,
@@ -1812,11 +1805,6 @@ fn set_clip(world: &mut World, entity: Entity, clip: ClipSource) {
 }
 
 fn choose_clip(world: &mut World) {
-    enum Choice {
-        New,
-        Imported(Handle<AnimationClip>),
-        File(String),
-    }
     let player = selected_player(world).or_else(|| new_player(world));
     let Some(entity) = player else {
         return crate::dialog::message(world, "Animation", "Select an object to animate.");
@@ -1825,33 +1813,55 @@ fn choose_clip(world: &mut World) {
         // The panel may be closed.
         world.resource_mut::<Timeline>().model = model_of(world, entity);
     }
-    let mut choices = vec![(picker::Item::new("New Clip…", ""), Choice::New)];
-    for (name, clip) in model_animations(world) {
-        choices.push((
-            picker::Item::new(name, "In the model"),
-            Choice::Imported(clip),
-        ));
+    let model = world.resource::<Timeline>().model.clone();
+    let (mut items, clips) = clip_choices(world, model.as_ref());
+    items.insert(0, picker::Item::new("New Clip…", ""));
+    let title = "Animation to play";
+    picker::open(world, title, items, move |world, index| {
+        match index.checked_sub(1) {
+            None => new_clip(world, entity, Clip::default()),
+            Some(index) => {
+                let clip = clips[index].load(world);
+                set_clip(world, entity, clip);
+            }
+        }
+    });
+}
+
+/// An animation in a picker. Files are only loaded once they are chosen.
+pub(super) enum ClipChoice {
+    Imported(Handle<AnimationClip>),
+    File(String),
+}
+
+impl ClipChoice {
+    pub fn load(&self, world: &World) -> ClipSource {
+        match self {
+            Self::Imported(clip) => ClipSource::Imported(clip.clone()),
+            Self::File(file) => {
+                let path = format!("{}://{file}", crate::project::PROJECT_ASSET_SOURCE);
+                ClipSource::Clip(world.resource::<AssetServer>().load(path))
+            }
+        }
+    }
+}
+
+/// The animations of a model and the clips of the project, for a picker.
+pub(super) fn clip_choices(
+    world: &World,
+    model: Option<&Handle<Gltf>>,
+) -> (Vec<picker::Item>, Vec<ClipChoice>) {
+    let mut choices = Vec::new();
+    for (name, clip) in model_animations(world, model) {
+        let item = picker::Item::new(name, "In the model");
+        choices.push((item, ClipChoice::Imported(clip)));
     }
     for file in project_files(world, ".clip.ron") {
         let name = file.rsplit('/').next().unwrap_or(&file);
         let name = name.trim_end_matches(".clip.ron").to_owned();
-        choices.push((picker::Item::new(name, &file), Choice::File(file)));
+        choices.push((picker::Item::new(name, &file), ClipChoice::File(file)));
     }
-    let (items, choices): (Vec<_>, Vec<_>) = choices.into_iter().unzip();
-    picker::open(
-        world,
-        "Animation to play",
-        items,
-        move |world, index| match &choices[index] {
-            Choice::New => new_clip(world, entity, Clip::default()),
-            Choice::Imported(clip) => set_clip(world, entity, ClipSource::Imported(clip.clone())),
-            Choice::File(file) => {
-                let path = format!("{}://{file}", crate::project::PROJECT_ASSET_SOURCE);
-                let clip = world.resource::<AssetServer>().load(path);
-                set_clip(world, entity, ClipSource::Clip(clip));
-            }
-        },
-    );
+    choices.into_iter().unzip()
 }
 
 fn new_clip(world: &mut World, entity: Entity, clip: Clip) {
