@@ -1,9 +1,9 @@
 //! The Scene Tree panel: the edited scene's entity hierarchy.
 //!
-//! Each frame a [`Row`] snapshot of the visible tree is computed from the world; the rows are
-//! rebuilt only when that snapshot changes (an entity spawned, despawned, renamed, reparented,
-//! hidden, expanded, selected, …). Rebuilds wait while a row is renamed or dragged, so the text
-//! field and the dragged row stay alive.
+//! Each frame the order of all rows ([`TreeItem`]) is computed from the world, but UI nodes exist
+//! only for the rows scrolled into view, with empty nodes standing in for the space above and
+//! below them. A row's nodes are replaced only when what it displays ([`Row`]) changes. The rows
+//! being renamed or dragged keep their nodes until that ends, even when scrolled out of view.
 //!
 //! - Click a row to select its entity ([`Selection`]); Ctrl+click adds or removes it, Shift+click
 //!   selects the range from the last clicked row.
@@ -32,7 +32,7 @@ use bevy::{
     input_focus::{AutoFocus, FocusLost, FocusedInput, InputFocus},
     light::{DirectionalLight, PointLight, SpotLight},
     picking::events::{PointerClick, PointerDrag, PointerDragEnd, PointerDragStart},
-    platform::collections::HashSet,
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     text::{EditableText, TextEdit},
     ui::UiGlobalTransform,
@@ -53,6 +53,12 @@ use crate::{
 const INDENT: f32 = 8.0;
 /// Vertical gap between rows, in pixels.
 const ROW_GAP: f32 = 3.0;
+/// Height of a row, in pixels.
+const ROW_HEIGHT: f32 = 24.0;
+/// Distance between the tops of neighboring rows, in pixels.
+const ROW_PITCH: f32 = ROW_HEIGHT + ROW_GAP;
+/// Rows kept above and below the visible ones. The window moves in steps of this many rows.
+const OVERSCAN: usize = 8;
 /// How far the pointer must move before pressing a row turns into dragging it, in pixels.
 const DRAG_THRESHOLD: f32 = 4.0;
 /// Longest interval between the two clicks of a double-click, in seconds.
@@ -90,6 +96,19 @@ pub fn scene_tree_content() -> impl Scene {
             ScrollArea
             SceneTreeRows
             on(super::drop_scene_asset)
+            Children [
+                Node { flex_shrink: 0.0 }
+                Spacer::Above
+                Pickable::IGNORE
+                --
+                Node { flex_shrink: 0.0 }
+                Spacer::Below
+                Pickable::IGNORE
+                --
+                @text("No matches", 12.0, Weight::Regular, ink::DIM)
+                Node { margin: UiRect::axes(px(6), px(4)), display: Display::None }
+                Spacer::NoMatches
+            ]
         ]
     }
 }
@@ -97,6 +116,18 @@ pub fn scene_tree_content() -> impl Scene {
 /// The container the rows are rebuilt into.
 #[derive(Component, Clone, Default)]
 pub struct SceneTreeRows;
+
+/// Permanent children of the row container.
+#[derive(Component, Clone, Copy, Default, PartialEq)]
+pub(super) enum Spacer {
+    /// Takes the space of the rows above the visible ones.
+    #[default]
+    Above,
+    /// Takes the space of the rows below the visible ones.
+    Below,
+    /// The message shown when the filter hides every row.
+    NoMatches,
+}
 
 /// Marks the Scene Tree's filter bar (the text input is inside it).
 #[derive(Component, Clone, Default)]
@@ -118,10 +149,21 @@ pub struct SceneTreeState {
     drag: Option<RowDrag>,
     /// The filter text, trimmed and lowercased; empty shows the whole tree.
     filter: String,
-    /// Row snapshot of the last rebuild, top to bottom.
-    rows: Vec<Row>,
-    /// The last rebuild showed "No matches" (the filter hid every row).
-    no_matches: bool,
+    /// All rows, top to bottom, whether or not they are in view.
+    items: Vec<TreeItem>,
+    /// The UI nodes of the rows in view.
+    nodes: HashMap<Entity, RowNode>,
+    /// Row nodes in the order they were last placed.
+    placed: Vec<Entity>,
+    /// Scroll to this entity's row.
+    reveal: Option<Entity>,
+}
+
+struct RowNode {
+    node: Entity,
+    row: Row,
+    /// Kept alive for a drag or rename, but not in view.
+    hidden: bool,
 }
 
 impl SceneTreeState {
@@ -147,7 +189,6 @@ struct RowDrag {
 type RowData = (
     Entity,
     Option<&'static Name>,
-    Option<&'static Children>,
     Option<&'static Visibility>,
     Option<&'static InheritedVisibility>,
     (Has<WorldAssetRoot>, Has<DynamicWorldRoot>),
@@ -168,7 +209,18 @@ enum RowKind {
     Empty,
 }
 
-/// Everything a row displays; the tree is rebuilt when any row changes.
+/// A row's place in the tree.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct TreeItem {
+    entity: Entity,
+    depth: usize,
+    has_children: bool,
+    expanded: bool,
+    /// Shown only as an ancestor of filter matches.
+    unmatched: bool,
+}
+
+/// Everything a row displays; its nodes are replaced when any of it changes.
 #[derive(Clone, PartialEq, Debug)]
 struct Row {
     entity: Entity,
@@ -221,13 +273,14 @@ pub(super) fn read_scene_tree_filter(
 pub(super) struct SceneTree<'w, 's> {
     root_order: Res<'w, RootOrder>,
     scene: Query<'w, 's, RowData, SceneFilter>,
+    branches: Query<'w, 's, Option<&'static Children>, SceneFilter>,
     parents: Query<'w, 's, &'static ChildOf>,
     selection: Res<'w, Selection>,
 }
 
 impl SceneTree<'_, '_> {
-    /// The visible rows, top to bottom.
-    fn rows(&self, state: &SceneTreeState) -> Vec<Row> {
+    /// All rows that are not inside a collapsed parent or filtered out, top to bottom.
+    fn items(&self, state: &SceneTreeState) -> Vec<TreeItem> {
         // With a filter, only matches and their ancestors are shown, all expanded.
         let filtering = !state.filter.is_empty();
         let mut matched = HashSet::new();
@@ -246,122 +299,221 @@ impl SceneTree<'_, '_> {
         }
         let is_shown = |entity: &Entity| !filtering || shown.contains(entity);
 
-        let mut rows = Vec::new();
+        let mut items = Vec::with_capacity(state.items.len());
         let mut stack: Vec<(Entity, usize)> = (self.root_order.entities.iter().rev())
             .filter(|e| is_shown(e))
             .map(|e| (*e, 0))
             .collect();
         while let Some((entity, depth)) = stack.pop() {
-            let Ok((
-                _,
-                name,
-                children,
-                visibility,
-                inherited,
-                (world_asset, dynamic_world),
-                camera,
-                dir_light,
-                point,
-                spot,
-                mesh,
-            )) = self.scene.get(entity)
-            else {
+            let Ok(children) = self.branches.get(entity) else {
                 continue;
             };
-            let scene_children: Vec<Entity> = children
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|child| self.scene.contains(*child) && is_shown(child))
-                .collect();
+            let first = stack.len();
+            for &child in children.into_iter().flatten() {
+                if self.branches.contains(child) && is_shown(&child) {
+                    stack.push((child, depth + 1));
+                }
+            }
+            let has_children = stack.len() > first;
             let expanded = filtering || !state.collapsed.contains(&entity);
-            let visible = visibility != Some(&Visibility::Hidden);
-            rows.push(Row {
+            if expanded {
+                stack[first..].reverse();
+            } else {
+                stack.truncate(first);
+            }
+            items.push(TreeItem {
                 entity,
                 depth,
-                name: display_name(entity, name),
-                kind: if world_asset || dynamic_world {
-                    RowKind::SceneInstance
-                } else if camera {
-                    RowKind::Camera
-                } else if dir_light || point || spot {
-                    RowKind::Light
-                } else if mesh {
-                    RowKind::Mesh
-                } else {
-                    RowKind::Empty
-                },
-                has_children: !scene_children.is_empty(),
+                has_children,
                 expanded,
-                visible,
-                faded: !visible || inherited.is_some_and(|v| !v.get()),
-                selected: self.selection.contains(entity),
-                active: self.selection.primary() == Some(entity),
-                renaming: state.renaming == Some(entity),
                 unmatched: filtering && !matched.contains(&entity),
             });
-            if expanded {
-                stack.extend(scene_children.into_iter().rev().map(|c| (c, depth + 1)));
-            }
         }
-        rows
+        items
     }
+
+    fn row(&self, item: &TreeItem, state: &SceneTreeState) -> Option<Row> {
+        let (
+            entity,
+            name,
+            visibility,
+            inherited,
+            (world_asset, dynamic_world),
+            camera,
+            dir_light,
+            point,
+            spot,
+            mesh,
+        ) = self.scene.get(item.entity).ok()?;
+        let visible = visibility != Some(&Visibility::Hidden);
+        Some(Row {
+            entity,
+            depth: item.depth,
+            name: display_name(entity, name),
+            kind: if world_asset || dynamic_world {
+                RowKind::SceneInstance
+            } else if camera {
+                RowKind::Camera
+            } else if dir_light || point || spot {
+                RowKind::Light
+            } else if mesh {
+                RowKind::Mesh
+            } else {
+                RowKind::Empty
+            },
+            has_children: item.has_children,
+            expanded: item.expanded,
+            visible,
+            faded: !visible || inherited.is_some_and(|v| !v.get()),
+            selected: self.selection.contains(entity),
+            active: self.selection.primary() == Some(entity),
+            renaming: state.renaming == Some(entity),
+            unmatched: item.unmatched,
+        })
+    }
+}
+
+/// The rows to create for a scroll position, both in pixels, with some extra on each side.
+fn window(scroll: f32, height: f32, count: usize) -> std::ops::Range<usize> {
+    let first = (scroll.max(0.0) / ROW_PITCH) as usize / OVERSCAN * OVERSCAN;
+    let shown = (height.max(0.0) / ROW_PITCH).ceil() as usize + OVERSCAN;
+    let end = (first + shown).div_ceil(OVERSCAN) * OVERSCAN + OVERSCAN;
+    first.saturating_sub(OVERSCAN).min(count)..end.min(count)
+}
+
+/// The height of a spacer that stands in for `rows` rows. The container adds one more gap.
+fn spacer_height(rows: usize) -> f32 {
+    (rows as f32 * ROW_PITCH - ROW_GAP).max(0.0)
 }
 
 pub(super) fn sync_scene_tree(
     mut commands: Commands,
-    container: Single<Entity, With<SceneTreeRows>>,
+    container: Single<(Entity, &ComputedNode, &mut ScrollPosition), With<SceneTreeRows>>,
     tree: SceneTree,
-    tree_rows: Query<(), With<TreeRow>>,
+    mut spacers: Query<(Entity, &Spacer, &mut Node), Without<TreeRow>>,
+    mut row_nodes: Query<&mut Node, With<TreeRow>>,
     mut state: ResMut<SceneTreeState>,
 ) {
     let state = &mut *state;
+    let (container, area, mut scroll) = container.into_inner();
+    let items = tree.items(state);
+    if items != state.items {
+        state.items = items;
+    }
 
-    // Keep the dragged row alive until the drop. If it vanished anyway, give up the drag.
-    if let Some(drag) = &state.drag {
-        if tree_rows.contains(drag.row) {
-            return;
-        }
+    // A drag or rename whose row is gone (despawned, or inside a collapsed parent) is dropped.
+    let exists = |entity| state.items.iter().any(|item| item.entity == entity);
+    if state.renaming.is_some_and(|entity| !exists(entity)) {
+        state.renaming = None;
+    }
+    if state.drag.as_ref().is_some_and(|drag| {
+        !exists(drag.grabbed)
+            || state.nodes.get(&drag.grabbed).map(|row| row.node) != Some(drag.row)
+    }) {
         state.drag = None;
     }
 
-    let filtering = !state.filter.is_empty();
-    let rows = tree.rows(state);
-
-    if let Some(renaming) = state.renaming {
-        // A rename whose row is gone (despawned, or inside a collapsed parent) is dropped.
-        if !rows.iter().any(|row| row.entity == renaming) {
-            state.renaming = None;
-        // While the text field is up, keep it (and the rows around it) as they are.
-        } else if state
-            .rows
-            .iter()
-            .any(|row| row.renaming && row.entity == renaming)
-        {
-            return;
+    let height = area.size().y * area.inverse_scale_factor;
+    if let Some(entity) = state.reveal.take()
+        && let Some(index) = state.items.iter().position(|item| item.entity == entity)
+    {
+        let top = index as f32 * ROW_PITCH;
+        let lowest = (top + ROW_HEIGHT - height).clamp(0.0, top);
+        let revealed = scroll.y.clamp(lowest, top);
+        if scroll.y != revealed {
+            scroll.y = revealed;
         }
     }
+    // After rows disappeared, the scroll position can be beyond the end until the next layout.
+    let end = (state.items.len() as f32 * ROW_PITCH - height).max(0.0);
+    let range = window(scroll.y.min(end), height, state.items.len());
 
-    let no_matches = filtering && rows.is_empty();
-    if rows == state.rows && no_matches == state.no_matches {
-        return;
+    let dragged = state.drag.as_ref().map(|drag| drag.grabbed);
+    let mut previous = std::mem::take(&mut state.nodes);
+    let mut placed = Vec::with_capacity(range.len());
+    for item in &state.items[range.clone()] {
+        let Some(row) = tree.row(item, state) else {
+            continue;
+        };
+        let kept = previous.remove(&item.entity);
+        let keep_as_is = dragged == Some(item.entity)
+            || kept
+                .as_ref()
+                .is_some_and(|kept| kept.row == row || (row.renaming && kept.row.renaming));
+        let entry = match kept {
+            Some(mut kept) if keep_as_is => {
+                if std::mem::take(&mut kept.hidden)
+                    && let Ok(mut node) = row_nodes.get_mut(kept.node)
+                {
+                    node.display = Display::Flex;
+                }
+                kept
+            }
+            kept => {
+                if let Some(kept) = kept {
+                    commands.entity(kept.node).despawn();
+                }
+                let node = commands.spawn_empty().apply_scene(row_scene(&row)).id();
+                RowNode {
+                    node,
+                    row,
+                    hidden: false,
+                }
+            }
+        };
+        placed.push(entry.node);
+        state.nodes.insert(item.entity, entry);
     }
-    let mut scenes: Vec<Box<dyn Scene>> = rows
-        .iter()
-        .map(|row| -> Box<dyn Scene> { Box::new(row_scene(row)) })
-        .collect();
-    if no_matches {
-        scenes.push(Box::new(bsn! {
-            @text("No matches", 12.0, Weight::Regular, ink::DIM)
-            Node { margin: UiRect::axes(px(6), px(4)) }
-        }));
+    for (entity, mut kept) in previous {
+        if dragged != Some(entity) && !(state.renaming == Some(entity) && kept.row.renaming) {
+            commands.entity(kept.node).despawn();
+            continue;
+        }
+        if !std::mem::replace(&mut kept.hidden, true)
+            && let Ok(mut node) = row_nodes.get_mut(kept.node)
+        {
+            node.display = Display::None;
+        }
+        placed.push(kept.node);
+        state.nodes.insert(entity, kept);
     }
-    commands
-        .entity(*container)
-        .despawn_related::<Children>()
-        .apply_scene(bsn! { Children [ {scenes} ] });
-    state.rows = rows;
-    state.no_matches = no_matches;
+
+    let no_matches = !state.filter.is_empty() && state.items.is_empty();
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    for (entity, spacer, mut node) in &mut spacers {
+        let rows = match spacer {
+            Spacer::Above => range.start,
+            Spacer::Below => state.items.len() - range.end,
+            Spacer::NoMatches => usize::from(no_matches),
+        };
+        let display = if rows == 0 {
+            Display::None
+        } else {
+            Display::Flex
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        if *spacer != Spacer::NoMatches {
+            let height = px(spacer_height(rows));
+            if node.height != height {
+                node.height = height;
+            }
+        }
+        match spacer {
+            Spacer::Above => before.push(entity),
+            _ => after.push(entity),
+        }
+    }
+    if placed != state.placed {
+        let children: Vec<_> = before
+            .into_iter()
+            .chain(placed.iter().copied())
+            .chain(after)
+            .collect();
+        commands.entity(container).replace_children(&children);
+        state.placed = placed;
+    }
 }
 
 /// Identifies the entity a row (or a button in it) acts on.
@@ -452,7 +604,7 @@ fn row_scene(row: &Row) -> impl Scene + use<> {
     bsn! {
         Button
         Node {
-            height: px(24),
+            height: px(ROW_HEIGHT),
             flex_shrink: 0.0,
             margin: UiRect::left(px(indent)),
             padding: UiRect { left: px(6), right: px(8), top: px(4), bottom: px(4) },
@@ -534,7 +686,11 @@ fn select_row(
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let state = &mut *state;
 
-    if shift && let Some(range) = state.anchor.and_then(|a| row_range(&state.rows, a, entity)) {
+    if shift
+        && let Some(range) = state
+            .anchor
+            .and_then(|a| row_range(&state.items, a, entity))
+    {
         if !ctrl {
             selection.clear();
         }
@@ -563,7 +719,7 @@ fn select_row(
 }
 
 /// The entities of the rows from `a` to `b` (inclusive, in either order).
-fn row_range(rows: &[Row], a: Entity, b: Entity) -> Option<Vec<Entity>> {
+fn row_range(rows: &[TreeItem], a: Entity, b: Entity) -> Option<Vec<Entity>> {
     let a = rows.iter().position(|row| row.entity == a)?;
     let b = rows.iter().position(|row| row.entity == b)?;
     Some(
@@ -708,7 +864,9 @@ pub(super) fn rename_selection(world: &mut World) {
             .get_entity(primary)
             .is_ok_and(crate::editing::belongs_to_scene)
     {
-        world.resource_mut::<SceneTreeState>().renaming = Some(primary);
+        let mut state = world.resource_mut::<SceneTreeState>();
+        state.renaming = Some(primary);
+        state.reveal = Some(primary);
     }
 }
 
@@ -926,7 +1084,10 @@ fn drag_row(
         } else {
             vec![row_drag.grabbed]
         };
-        entities.sort_by_key(|e| state.rows.iter().position(|row| row.entity == *e));
+        let order: HashMap<_, _> = (state.items.iter().enumerate())
+            .map(|(index, item)| (item.entity, index))
+            .collect();
+        entities.sort_by_key(|entity| order.get(entity).copied());
         row_drag.entities = entities;
     }
 
@@ -934,6 +1095,8 @@ fn drag_row(
     let area = logical_rect(container.0, container.1);
     let mut rows: Vec<(Entity, Rect)> = row_nodes
         .iter()
+        // Rows kept only for the drag have no size.
+        .filter(|(_, node, _)| node.size.y > 0.0)
         .map(|(RowEntity(entity), node, transform)| (*entity, logical_rect(node, transform)))
         .collect();
     rows.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y));
@@ -945,7 +1108,7 @@ fn drag_row(
         .iter()
         .find(|(_, rect)| pointer.y < rect.max.y + ROW_GAP / 2.0)
     {
-        let row = state.rows.iter().find(|row| row.entity == entity);
+        let row = state.items.iter().find(|row| row.entity == entity);
         let local = (pointer.y - rect.min.y) / rect.height();
         if local < 0.25 {
             Some((
@@ -1073,8 +1236,9 @@ mod tests {
     fn rows(world: &mut World) -> Vec<String> {
         world
             .run_system_once(|tree: SceneTree, state: Res<SceneTreeState>| {
-                tree.rows(&state)
+                tree.items(&state)
                     .iter()
+                    .filter_map(|item| tree.row(item, &state))
                     .map(|row| {
                         let mark = |on, mark| if on { mark } else { "" };
                         format!(
@@ -1125,5 +1289,26 @@ mod tests {
         assert_eq!(rows(&mut world), ["~Tank", "-*~Turret", "--Barrel"]);
         world.resource_mut::<SceneTreeState>().filter = "nothing".into();
         assert!(rows(&mut world).is_empty());
+    }
+
+    #[test]
+    fn window_covers_the_visible_rows_and_moves_in_steps() {
+        for count in [0, 1, 7, 100, 10_000] {
+            for scroll in [0.0, 13.0, 500.0, 2000.0, 1e6] {
+                let end = (count as f32 * ROW_PITCH - 600.0).max(0.0);
+                let scroll = f32::min(scroll, end);
+                let range = window(scroll, 600.0, count);
+                assert!(range.start <= range.end && range.end <= count);
+                assert!(range.start as f32 * ROW_PITCH <= scroll);
+                assert!(range.end == count || range.end as f32 * ROW_PITCH >= scroll + 600.0);
+                assert!(range.len() <= 600 / 27 + 5 * OVERSCAN);
+            }
+        }
+        assert_eq!(window(300.0, 600.0, 1000), window(400.0, 600.0, 1000));
+        // Rows and spacers together are as tall as all rows would be.
+        let range = window(5000.0, 600.0, 1000);
+        let built = range.len() as f32 * ROW_PITCH;
+        let total = spacer_height(range.start) + built + spacer_height(1000 - range.end) + ROW_GAP;
+        assert_eq!(total, 1000.0 * ROW_PITCH - ROW_GAP);
     }
 }

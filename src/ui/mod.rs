@@ -50,6 +50,7 @@ use hierarchy::SceneTreeState;
 use style::colors;
 
 pub(crate) use asset_browser::register_asset_inspection_source;
+pub(crate) use hierarchy::SceneTreeRows;
 pub(crate) use style::colors as editor_colors;
 pub use viewport::{ViewportSlot, register_demo_assets, spawn_demo_scene};
 

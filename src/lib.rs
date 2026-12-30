@@ -5,6 +5,7 @@
 //! game. The editor's Play button launches the same binary without that argument.
 
 mod assets;
+mod benchmark;
 mod console;
 mod dev;
 pub mod editing;
@@ -106,6 +107,7 @@ impl Plugin for EditorPlugin {
             editor_camera::EditorCameraPlugin,
             grid::InfiniteGridPlugin,
             dev::DevPlugin,
+            benchmark::BenchmarkPlugin,
         ));
         app.add_systems(Startup, ui::register_demo_assets)
             .add_systems(
