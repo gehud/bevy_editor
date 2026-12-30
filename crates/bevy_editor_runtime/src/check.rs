@@ -18,6 +18,7 @@ use bevy::{
 
 use crate::{
     compat::{MissingComponents, PathCollector},
+    material::is_material,
     project::{PROJECT_ASSET_SOURCE, ProjectSettings, register_asset_sources},
     scene::{attach_overrides, decode_with, register_scene_loader},
 };
@@ -31,7 +32,7 @@ pub struct SceneProblems {
     pub problems: Vec<String>,
 }
 
-/// Reads every scene in the project. Returns the number of scenes and those with problems.
+/// Reads every scene and material in the project. Returns the number of files and those with problems.
 pub fn check_scenes(world: &World, root: &Path) -> io::Result<(usize, Vec<SceneProblems>)> {
     let settings = world
         .get_resource::<ProjectSettings>()
@@ -42,7 +43,12 @@ pub fn check_scenes(world: &World, root: &Path) -> io::Result<(usize, Vec<SceneP
     scenes.sort();
     let mut found = Vec::new();
     for path in &scenes {
-        let problems = check(world, root, &settings, &fs::read(path)?);
+        let bytes = fs::read(path)?;
+        let problems = if is_material(path) {
+            check_material(world, root, &settings, &bytes)
+        } else {
+            check(world, root, &settings, &bytes)
+        };
         if !problems.is_empty() {
             found.push(SceneProblems {
                 path: path.strip_prefix(root).unwrap_or(path).to_owned(),
@@ -84,6 +90,30 @@ fn check(world: &World, root: &Path, settings: &ProjectSettings, bytes: &[u8]) -
             ));
         }
     }
+    problems.extend(missing_assets(root, settings, paths));
+    problems
+}
+
+fn check_material(
+    world: &World,
+    root: &Path,
+    settings: &ProjectSettings,
+    bytes: &[u8],
+) -> Vec<String> {
+    let mut paths = PathCollector::default();
+    let registry = world.resource::<AppTypeRegistry>().read();
+    match crate::material::decode(&registry, bytes, &mut paths) {
+        Ok(_) => missing_assets(root, settings, paths),
+        Err(error) => vec![error],
+    }
+}
+
+fn missing_assets(
+    root: &Path,
+    settings: &ProjectSettings,
+    mut paths: PathCollector,
+) -> Vec<String> {
+    let mut problems = Vec::new();
     paths.0.sort_by_key(ToString::to_string);
     paths.0.dedup();
     for path in paths.0 {
@@ -105,7 +135,11 @@ fn find_scenes(folder: &Path, scenes: &mut Vec<PathBuf>) -> io::Result<()> {
         let kind = entry.file_type()?;
         if kind.is_dir() && !name.starts_with('.') && name != "target" {
             find_scenes(&entry.path(), scenes)?;
-        } else if kind.is_file() && (name.ends_with(".scn.ron") || name.ends_with(".scn")) {
+        } else if kind.is_file()
+            && (name.ends_with(".scn.ron")
+                || name.ends_with(".scn")
+                || is_material(Path::new(&*name)))
+        {
             scenes.push(entry.path());
         }
     }

@@ -15,6 +15,8 @@ use bevy::{
     prelude::*,
 };
 
+use bevy_editor_runtime::material::{self, is_material};
+
 use crate::{
     ProjectRoot,
     project::{PROJECT_ASSET_SOURCE, ProjectSettings},
@@ -290,7 +292,9 @@ impl AssetChangeContext {
             return Err("An asset or metadata file already exists at the destination".into());
         }
         if destination.is_some_and(|to| {
-            source.extension() != to.extension() || is_scene(source) != is_scene(to)
+            source.extension() != to.extension()
+                || is_scene(source) != is_scene(to)
+                || is_material(source) != is_material(to)
         }) {
             return Err("Keep the asset's file extension when moving it".into());
         }
@@ -300,7 +304,9 @@ impl AssetChangeContext {
         let mut unreadable = Vec::new();
         let mut files = Vec::new();
         let mut paths = BTreeSet::new();
-        collect_files(&self.project.0.canonicalize()?, &mut paths, is_scene)?;
+        collect_files(&self.project.0.canonicalize()?, &mut paths, |path| {
+            is_scene(path) || is_material(path)
+        })?;
         paths.extend(tabs.iter().filter_map(|tab| tab.path.clone()));
         let mut reload = BTreeSet::new();
         let mut mapper = AssetPathChange {
@@ -315,10 +321,15 @@ impl AssetChangeContext {
             if path == from && to.is_none() {
                 continue;
             }
-            let original = read_regular(&path)?.ok_or("A scene disappeared during indexing")?;
+            let original = read_regular(&path)?.ok_or("A file disappeared during indexing")?;
             mapper.matched = false;
             mapper.paths.clear();
-            let rewritten = match rewrite_asset_paths(&self.registry, &original, &mut mapper) {
+            let result = if is_material(&path) {
+                rewrite_material(&self.registry, &original, &mut mapper)
+            } else {
+                rewrite_asset_paths(&self.registry, &original, &mut mapper)
+            };
+            let rewritten = match result {
                 Ok(rewritten) => rewritten,
                 Err(error) if may_mention(&original, source) => {
                     return Err(format!("Could not index {}: {error}", path.display()).into());
@@ -474,6 +485,21 @@ impl AssetChange {
         }
         Ok(())
     }
+}
+
+/// Changes the textures a material refers to. Returns `None` if nothing changed.
+fn rewrite_material(
+    registry: &AppTypeRegistry,
+    bytes: &[u8],
+    mapper: &mut AssetPathChange,
+) -> Result<Option<Vec<u8>>, Error> {
+    let registry = registry.read();
+    let material = material::decode(&registry, bytes, mapper)?;
+    if !mapper.has_replacement() {
+        return Ok(None);
+    }
+    let text = mapper.restore_paths(material::encode(&registry, &material)?)?;
+    Ok(Some(text.into_bytes()))
 }
 
 fn is_scene(path: &Path) -> bool {
@@ -717,6 +743,40 @@ mod tests {
         assert_eq!(deletion.models, [destination.canonicalize().unwrap()]);
         assert!(deletion.commit(world).is_err());
         assert!(assets.join("models/mesh.bin").exists());
+    }
+
+    #[test]
+    fn moving_a_texture_updates_the_materials_that_use_it() {
+        let project = tempfile::tempdir().unwrap();
+        let assets = project.path().join("assets");
+        fs::create_dir(&assets).unwrap();
+        fs::write(assets.join("old.png"), b"image").unwrap();
+        let material = assets.join("wall.mat.ron");
+        let before = r#"(base_color_texture: Some(Path("project://old.png")), metallic: 0.5)"#;
+        fs::write(&material, before).unwrap();
+        let mut app = App::new();
+        crate::project::register_asset_source(&mut app, project.path());
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .register_asset_reflect::<Image>()
+            .register_asset_reflect::<StandardMaterial>()
+            .init_resource::<SceneDocuments>()
+            .insert_resource(ProjectRoot(project.path().into()));
+        let world = app.world();
+        let prepare = |from: &str, to: Option<&str>| {
+            AssetChangeContext::capture(world)
+                .unwrap()
+                .prepare(Path::new(from), to.map(Path::new))
+        };
+        let deletion = prepare("old.png", None).unwrap();
+        assert!(deletion.commit(world).is_err());
+        let change = prepare("old.png", Some("new.png")).unwrap();
+        assert_eq!(change.documents, [material.canonicalize().unwrap()]);
+        change.commit(world).unwrap();
+        let text = fs::read_to_string(&material).unwrap();
+        assert!(text.contains(r#"Path("project://new.png")"#) && text.contains("metallic: 0.5"));
+        assert!(prepare("wall.mat.ron", Some("wall.ron")).is_err());
     }
 
     #[test]

@@ -82,38 +82,48 @@ impl SceneField {
         world: &mut World,
         source: Entity,
         peers: &[Entity],
-        path: AssetPath<'static>,
+        path: Option<AssetPath<'static>>,
     ) {
         let Some(current) = self.read(world) else {
             return;
         };
         let registry = world.resource::<AppTypeRegistry>().read();
-        let Some(handle) = registry.get_type_data::<ReflectHandle>(current.as_any().type_id())
-        else {
+        let Some((handle, optional)) = handle_type(current.as_partial_reflect(), &registry) else {
             return;
         };
-        let asset = world
-            .resource::<AssetServer>()
-            .load_builder()
-            .load_erased(handle.asset_type_id(), path);
-        if peers.is_empty() {
-            let replacement = handle.typed(asset);
-            drop(registry);
-            self.edit(world, source, true, |target| {
-                if let Some(target) = target.try_as_reflect_mut() {
-                    let _ = target.set(replacement);
-                }
-            });
+        if path.is_none() && !optional {
             return;
         }
         let handle = handle.clone();
         drop(registry);
-        let fields = self.with_peers(peers);
-        Self::edit_batch(fields, world, |target| {
-            if let Some(target) = target.try_as_reflect_mut() {
-                let _ = target.set(handle.typed(asset.clone()));
+        let asset = path.map(|path| {
+            let mut builder = world.resource::<AssetServer>().load_builder();
+            if crate::material::is_data_texture(world, &self) {
+                builder = builder.with_settings(bevy_editor_runtime::material::linear);
             }
+            builder.load_erased(handle.asset_type_id(), path)
         });
+        let assign = |target: &mut dyn PartialReflect| {
+            let value = asset.clone().map(|asset| handle.typed(asset));
+            if optional {
+                let option = match value {
+                    Some(value) => {
+                        let mut fields = DynamicTuple::default();
+                        fields.insert_boxed(value.into_partial_reflect());
+                        DynamicEnum::new("Some", DynamicVariant::Tuple(fields))
+                    }
+                    None => DynamicEnum::new("None", DynamicVariant::Unit),
+                };
+                let _ = target.try_apply(&option);
+            } else if let (Some(target), Some(value)) = (target.try_as_reflect_mut(), value) {
+                let _ = target.set(value);
+            }
+        };
+        if peers.is_empty() {
+            self.edit(world, source, true, assign);
+        } else {
+            Self::edit_batch(self.with_peers(peers), world, assign);
+        }
     }
 
     pub fn insert_default_entry(self, world: &mut World, source: Entity) {
@@ -376,6 +386,25 @@ impl SceneField {
     }
 }
 
+/// The handle type of a `Handle<T>` or `Option<Handle<T>>`, and whether it is optional.
+pub(crate) fn handle_type<'a>(
+    value: &dyn PartialReflect,
+    registry: &'a TypeRegistry,
+) -> Option<(&'a ReflectHandle, bool)> {
+    let info = value.get_represented_type_info()?;
+    if let Some(handle) = registry.get_type_data::<ReflectHandle>(info.type_id()) {
+        return Some((handle, false));
+    }
+    if !info.type_path().starts_with("core::option::Option<") {
+        return None;
+    }
+    let VariantInfo::Tuple(some) = info.as_enum().ok()?.variant("Some")? else {
+        return None;
+    };
+    let handle = registry.get_type_data::<ReflectHandle>(some.field_at(0)?.type_id())?;
+    Some((handle, true))
+}
+
 fn parse_entry_key(
     text: &str,
     key_type: TypeId,
@@ -511,13 +540,17 @@ fn variant_payload(variant: &VariantInfo, registry: &TypeRegistry) -> Option<Dyn
     })
 }
 
-pub(super) struct FieldChange {
+pub(crate) struct FieldChange {
     field: SceneField,
     before: Box<dyn Reflect>,
     after: Box<dyn Reflect>,
 }
 
 impl FieldChange {
+    pub fn entity(&self) -> Entity {
+        self.field.entity
+    }
+
     /// The field's path in words, such as `translation x`.
     pub fn name(&self) -> String {
         let name = self.field.path.trim_matches('.').replace(['.', '_'], " ");
@@ -758,7 +791,7 @@ mod tests {
             world,
             Entity::PLACEHOLDER,
             &[],
-            AssetPath::parse("example.png").into_owned(),
+            Some(AssetPath::parse("example.png").into_owned()),
         );
         assert_eq!(
             world
@@ -815,7 +848,7 @@ mod tests {
             world,
             Entity::PLACEHOLDER,
             &all[..1],
-            AssetPath::parse("example.png").into_owned(),
+            Some(AssetPath::parse("example.png").into_owned()),
         );
         for entity in all {
             let handle = &world.get::<AssetField>(entity).unwrap().0;

@@ -22,6 +22,8 @@ pub mod live;
 #[doc(hidden)]
 pub mod material;
 #[doc(hidden)]
+pub mod model_materials;
+#[doc(hidden)]
 pub mod overrides;
 #[doc(hidden)]
 pub mod primitives;
@@ -41,6 +43,7 @@ pub use compat::SceneCompatibilityExt;
 #[doc(hidden)]
 pub use game::PROJECT_ENV;
 pub use game::{GameUpdate, configure_game};
+pub use model_materials::ModelMaterials;
 pub use project::ProjectRoot;
 
 /// Runs the game in `root`: the runtime first, then the project's `shared` and `runtime` plugins.

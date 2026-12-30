@@ -54,19 +54,58 @@ impl Plugin for SceneSelectionPlugin {
     }
 }
 
+/// Finds the meshes of the scene under a point of a viewport.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct MeshPicker<'w, 's> {
+    viewports: Query<
+        'w,
+        's,
+        (
+            &'static ViewportNode,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
+    >,
+    cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform)>,
+    layers: Query<'w, 's, &'static RenderLayers>,
+    meshes: Query<'w, 's, (), (SceneFilter, With<Mesh3d>)>,
+    ray_cast: MeshRayCast<'w, 's>,
+}
+
+impl MeshPicker<'_, '_> {
+    /// From front to back. `None` if this is not a viewport.
+    pub(crate) fn hits(&mut self, viewport: Entity, position: Vec2) -> Option<Vec<Entity>> {
+        let (viewport, node, transform) = self.viewports.get(viewport).ok()?;
+        let ray = viewport_ray(position, viewport, node, transform, &self.cameras)?;
+        let default_layers = RenderLayers::default();
+        let camera_layers = viewport
+            .camera
+            .and_then(|camera| self.layers.get(camera).ok())
+            .unwrap_or(&default_layers);
+        let filter = |entity| {
+            self.meshes.contains(entity)
+                && camera_layers.intersects(self.layers.get(entity).unwrap_or(&default_layers))
+        };
+        let hits = self.ray_cast.cast_ray(
+            ray,
+            &MeshRayCastSettings::default()
+                .with_visibility(RayCastVisibility::Visible)
+                .never_early_exit()
+                .with_filter(&filter),
+        );
+        Some(hits.iter().map(|&(entity, _)| entity).collect())
+    }
+}
+
 #[expect(clippy::too_many_arguments, reason = "a Bevy observer")]
 pub(crate) fn pick_scene(
     click: On<PointerClick>,
-    viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
-    cameras: Query<(&Camera, &GlobalTransform)>,
-    layers: Query<&RenderLayers>,
-    scene_meshes: Query<(), (SceneFilter, With<Mesh3d>)>,
+    mut picker: MeshPicker,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     members: Query<&InstanceMember>,
     area: Res<AreaSelection>,
     mut last: Local<Option<Vec2>>,
-    mut ray_cast: MeshRayCast,
     mut selection: ResMut<Selection>,
 ) {
     if area.active()
@@ -77,35 +116,14 @@ pub(crate) fn pick_scene(
     {
         return;
     }
-    let Ok((viewport, node, transform)) = viewports.get(click.entity) else {
+    let Some(hits) = picker.hits(click.entity, click.pointer.position) else {
         return;
     };
-    let Some(ray) = viewport_ray(click.pointer.position, viewport, node, transform, &cameras)
-    else {
-        return;
-    };
-    let default_layers = RenderLayers::default();
-    let camera_layers = viewport
-        .camera
-        .and_then(|camera| layers.get(camera).ok())
-        .unwrap_or(&default_layers);
-    let filter = |entity| {
-        scene_meshes.contains(entity)
-            && camera_layers.intersects(layers.get(entity).unwrap_or(&default_layers))
-    };
-    let hits = ray_cast.cast_ray(
-        ray,
-        &MeshRayCastSettings::default()
-            .with_visibility(RayCastVisibility::Visible)
-            .never_early_exit()
-            .with_filter(&filter),
-    );
     let instance_root = |entity| members.get(entity).ok().map(|member| member.root);
     let position = click.pointer.position;
     let same_place = last
         .replace(position)
         .is_some_and(|last| last.distance(position) < SAME_PLACE);
-    let hits: Vec<_> = hits.iter().map(|&(entity, _)| entity).collect();
     // Clicking the same place again goes on to what is behind.
     let hit = if same_place {
         next_target(&hits, &selection, instance_root)

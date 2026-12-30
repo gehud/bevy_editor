@@ -646,6 +646,7 @@ fn row_scene(row: &Row) -> impl Scene + use<> {
         target
         TreeRow
         on(super::drop_scene_asset)
+        on(super::drop_material)
         on(super::context_menu::tree_menu)
         on(select_row)
         on(start_row_drag)

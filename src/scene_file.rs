@@ -1842,7 +1842,7 @@ mod tests {
             world,
             Entity::PLACEHOLDER,
             &[],
-            bevy::asset::AssetPath::parse("texture.png").into_owned(),
+            Some(bevy::asset::AssetPath::parse("texture.png").into_owned()),
         );
         world.resource_mut::<Selection>().select(original);
         SceneClipboard::duplicate(world);

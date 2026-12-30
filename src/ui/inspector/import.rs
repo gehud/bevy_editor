@@ -39,6 +39,17 @@ use crate::{
 #[derive(Resource, Default)]
 pub(in crate::ui) struct AssetSelection(Option<(AssetPath<'static>, Tick)>);
 
+impl AssetSelection {
+    pub(super) fn path(&self) -> Option<&AssetPath<'static>> {
+        self.0.as_ref().map(|(path, _)| path)
+    }
+
+    /// Shows an asset until the entity selection changes from what it was at `entities`.
+    pub(super) fn set(&mut self, path: AssetPath<'static>, entities: Tick) {
+        self.0 = Some((path, entities));
+    }
+}
+
 #[derive(Component, Clone)]
 pub(in crate::ui) struct AssetTarget(pub AssetPath<'static>);
 
@@ -263,10 +274,20 @@ pub(in crate::ui) fn refresh_asset_preview(
         } else {
             Some((data.root_type_id, request.path.clone()))
         };
-        if let Some((kind, path)) = preview
-            && let Some(draw) = extensions.preview(kind)
+        if let Some((kind, path)) = &preview
+            && let Some(draw) = extensions.preview(*kind)
         {
-            children.push(draw(&server, path));
+            children.push(draw(&server, path.clone()));
+        }
+        if let Some((kind, path)) = preview
+            && kind == std::any::TypeId::of::<StandardMaterial>()
+            && !super::material::is_editable(&path)
+        {
+            children.push(Box::new(bsn! {
+                @wide_button(icons::PLUS, "New Material from This…")
+                TabIndex(0)
+                on(super::material::copy_material)
+            }));
         }
     }
     commands
@@ -505,6 +526,9 @@ pub(in crate::ui) fn sync_import_settings(
                 }),
             ]);
         }
+        if super::material::is_editable(path) {
+            scenes.push(Box::new(super::material::content(path)));
+        }
         match Draft::read(project.as_deref(), settings.as_deref(), path) {
             Ok(draft) => {
                 scenes.push(Box::new(label("Import Settings", ink::E6)));
@@ -544,6 +568,7 @@ pub(in crate::ui) fn sync_import_settings(
                     data: draft,
                 });
             }
+            Err(_) if super::material::is_editable(path) => {}
             Err(message) => scenes.push(Box::new(wrapped_label(message, ink::DIM))),
         }
         scenes.push(Box::new(
@@ -554,7 +579,7 @@ pub(in crate::ui) fn sync_import_settings(
     *shown = next;
 }
 
-fn wrapped_label(value: impl Into<String>, color: Color) -> impl Scene {
+pub(super) fn wrapped_label(value: impl Into<String>, color: Color) -> impl Scene {
     bsn! {
         @label(value, color)
         TextLayout { linebreak: LineBreak::WordOrCharacter }
@@ -698,6 +723,12 @@ pub(in crate::ui) fn asset_menu(
     });
 }
 
+/// Shows an asset in the Inspector.
+pub(crate) fn show_asset(world: &mut World, path: AssetPath<'static>) {
+    let tick = world.resource_ref::<Selection>().last_changed();
+    world.resource_mut::<AssetSelection>().set(path, tick);
+}
+
 fn change_asset(
     world: &mut World,
     source: &Path,
@@ -797,7 +828,7 @@ fn confirm_asset_change(
         None => format!("Permanently delete {}?", source.display()),
     };
     if !plan.documents.is_empty() {
-        message.push_str("\n\nAffected scene documents:");
+        message.push_str("\n\nAffected scenes and materials:");
         for path in &plan.documents {
             message.push_str(&format!("\n{}", path.display()));
         }
@@ -896,19 +927,21 @@ fn apply_asset_change(
     Ok(())
 }
 
+/// The assets folder of the project, which is created if it is missing.
+pub(super) fn project_assets_folder(world: &World) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let project = world
+        .get_resource::<ProjectRoot>()
+        .ok_or("No project is open")?;
+    let settings = world.get_resource::<ProjectSettings>();
+    fs::create_dir_all(project.assets(settings))?;
+    Ok(crate::project_assets::asset_root(project, settings)?)
+}
+
 pub(in crate::ui) fn create_scene_asset(_: On<Activate>, mut commands: Commands) {
-    use crate::project_assets::{asset_file, asset_root, create_scene, relative_to};
+    use crate::project_assets::{asset_file, create_scene, relative_to};
 
     fn show(world: &mut World, error: &str) {
         crate::dialog::message(world, "Could not create scene asset", error);
-    }
-    fn assets(world: &World) -> Result<PathBuf, Box<dyn std::error::Error>> {
-        let project = world
-            .get_resource::<ProjectRoot>()
-            .ok_or("No project is open")?;
-        let settings = world.get_resource::<ProjectSettings>();
-        fs::create_dir_all(project.assets(settings))?;
-        Ok(asset_root(project, settings)?)
     }
     fn create(
         world: &mut World,
@@ -925,7 +958,7 @@ pub(in crate::ui) fn create_scene_asset(_: On<Activate>, mut commands: Commands)
     }
 
     commands.queue(|world: &mut World| {
-        let root = match assets(world) {
+        let root = match project_assets_folder(world) {
             Ok(root) => root,
             Err(error) => return show(world, &error.to_string()),
         };

@@ -65,7 +65,9 @@ pub(crate) use hierarchy::SceneTreeRows;
 pub(crate) use hierarchy::{
     delete_selection, rename_selection, select_all, toggle_selected_visibility,
 };
-pub(crate) use inspector::{delete_selected_asset, move_selected_asset, pick_component};
+pub(crate) use inspector::{
+    delete_selected_asset, move_selected_asset, new_material, pick_component, show_asset,
+};
 pub(crate) use new_entity::{PRESETS, pick_new_entity};
 pub(crate) use project_menu::{
     EditorRoot, check_scenes, open_project_settings, reset_dock, show_console, show_panel,
@@ -125,6 +127,35 @@ fn drop_scene_asset(
             crate::dialog::message(world, "Cannot place the scene", err.to_string());
         } else if let Some(parent) = parent {
             world.resource_mut::<SceneTreeState>().expand(parent);
+        }
+    });
+}
+
+/// Gives the material to the object under the pointer or the tree row.
+fn drop_material(
+    drop: On<PointerDragDrop>,
+    materials: Query<&inspector::AssetTarget, With<asset_browser::MaterialEntry>>,
+    rows: Query<&hierarchy::RowEntity>,
+    mut picker: crate::scene_selection::MeshPicker,
+    mut commands: Commands,
+) {
+    if drop.button != PointerButton::Primary {
+        return;
+    }
+    let Ok(material) = materials.get(drop.dropped) else {
+        return;
+    };
+    let target = rows.get(drop.entity).ok().map(|row| row.0).or_else(|| {
+        let hits = picker.hits(drop.entity, drop.pointer.position)?;
+        hits.first().copied()
+    });
+    let Some(target) = target else {
+        return;
+    };
+    let path = material.0.clone();
+    commands.queue(move |world: &mut World| {
+        if let Err(error) = crate::material::assign(world, target, path) {
+            crate::dialog::message(world, "Cannot assign the material", error);
         }
     });
 }
@@ -237,6 +268,7 @@ impl Plugin for EditorUiPlugin {
                         inspector::finish_asset_change,
                         inspector::finish_source_import,
                         inspector::sync_import_settings,
+                        (inspector::sync_material_fields, crate::material::sync).chain(),
                         inspector::refresh_asset_preview,
                         inspector::render_preview_models,
                         inspector::sync_inspector,

@@ -135,6 +135,20 @@ fn finish(world: &mut World, edits: Vec<ComponentChange>) -> bool {
     true
 }
 
+/// Gives the entity a component with this value, as one undo step.
+pub(crate) fn set_component(world: &mut World, entity: Entity, value: &dyn Reflect) -> bool {
+    cancel_previews(world);
+    let type_id = value.as_any().type_id();
+    let edit = [ComponentAction::Reset, ComponentAction::Add]
+        .into_iter()
+        .find_map(|action| {
+            action
+                .prepare(world, entity, type_id, Some(value))
+                .filter(|edit| edit.before.is_some() == matches!(action, ComponentAction::Reset))
+        });
+    finish(world, edit.into_iter().collect())
+}
+
 /// Gives the component this value on every entity that has it, as one undo step.
 pub(crate) fn replace_component(
     world: &mut World,

@@ -9,7 +9,8 @@ use bevy::{
 /// window shortly after startup and then exit. Used to compare the UI against the design.
 pub const SCREENSHOT_ENV: &str = "BEVY_EDITOR_SCREENSHOT";
 
-/// Commands to run before the screenshot, by ID and separated by commas.
+/// Commands to run before the screenshot, by ID and separated by commas. `asset:<path>` selects
+/// an asset, and `assign:<path>` gives the selected object a material.
 const COMMANDS_ENV: &str = "BEVY_EDITOR_SCREENSHOT_COMMANDS";
 /// The first command runs after this many frames, and the others follow.
 const COMMAND_FRAME: u32 = 60;
@@ -48,7 +49,17 @@ fn capture_screenshot(
     {
         let id = id.to_owned();
         commands.queue(move |world: &mut World| {
-            if !crate::extensions::run_editor_command(world, &id) {
+            if let Some(path) = id.strip_prefix("asset:") {
+                crate::ui::show_asset(world, path.to_owned().into());
+            } else if let Some(path) = id.strip_prefix("assign:") {
+                let target = world.resource::<crate::editing::Selection>().primary();
+                if let Some(target) = target
+                    && let Err(error) =
+                        crate::material::assign(world, target, path.to_owned().into())
+                {
+                    warn!("{error}");
+                }
+            } else if !crate::extensions::run_editor_command(world, &id) {
                 warn!("Unknown command {id}");
             }
         });

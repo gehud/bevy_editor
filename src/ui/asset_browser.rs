@@ -16,6 +16,7 @@ use bevy::{
     text::EditableText,
     ui_widgets::{Activate, Button, ScrollArea},
 };
+use bevy_editor_runtime::material::is_material;
 
 pub(super) use self::catalog::Catalog;
 use self::catalog::{Entry, EntryKind, Folder, Source, refresh_catalog};
@@ -26,7 +27,8 @@ pub(super) use self::inspection::{Inspections, inspection_request, reload_asset_
 use super::{
     icons,
     inspector::{
-        AssetTarget, activate_asset, asset_menu, create_scene_asset, import_source, select_asset,
+        AssetTarget, activate_asset, asset_menu, create_scene_asset, import_source,
+        new_material_button, select_asset,
     },
     style::{HoverBackground, colors, icon_sq, ink, label},
     widgets::{search_field, wide_button},
@@ -249,6 +251,11 @@ pub(super) fn asset_browser_content() -> impl Scene {
                 Node { flex_grow: 0.0, width: Val::Auto }
                 TabIndex(0)
                 on(create_scene_asset)
+                --
+                @wide_button(icons::FILE, "New Material…")
+                Node { flex_grow: 0.0, width: Val::Auto }
+                TabIndex(0)
+                on(new_material_button)
                 --
                 @wide_button(icons::FILE, "Import…")
                 Node { flex_grow: 0.0, width: Val::Auto }
@@ -676,6 +683,9 @@ fn label_target(path: AssetPath<'static>, kind: &str) -> Box<dyn Scene> {
         let asset = SceneAsset::World(path.clone());
         let target = AssetTarget(path);
         Box::new(bsn! { asset target on(select_asset) on(asset_menu) })
+    } else if kind == "StandardMaterial" {
+        let target = AssetTarget(path);
+        Box::new(bsn! { Button TabIndex(0) target MaterialEntry on(activate_asset) on(asset_menu) })
     } else {
         let target = AssetTarget(path);
         Box::new(bsn! { Button TabIndex(0) target on(activate_asset) on(asset_menu) })
@@ -805,6 +815,12 @@ fn entry_button(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
                 bsn! { asset path on(open_scene_asset) on(select_asset) on(asset_menu) },
             ))
         }
+        EntryKind::File(path) if is_material(path.path()) => {
+            let path = AssetTarget(path.clone());
+            Some(Box::new(bsn! {
+                Button TabIndex(0) path MaterialEntry on(activate_asset) on(asset_menu)
+            }))
+        }
         EntryKind::File(path) if expandable => {
             let action = ToggleFile(path.clone());
             let path = AssetTarget(path.clone());
@@ -825,6 +841,10 @@ fn entry_button(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
         }
     }
 }
+
+/// Marks entries that can be dropped on an object to give it the material.
+#[derive(Component, Clone, Default)]
+pub(super) struct MaterialEntry;
 
 fn open_scene_asset(event: On<PointerClick>, assets: Query<&SceneAsset>, mut commands: Commands) {
     if event.button == PointerButton::Primary
@@ -945,6 +965,9 @@ fn labeled_asset_icon(kind: &str) -> &'static str {
 fn asset_icon(entry: &Entry, large: bool) -> &'static str {
     if entry.folder().is_some() {
         return icons::FOLDER_FILLED;
+    }
+    if is_material(Path::new(&entry.name)) {
+        return icons::CIRCLE_FILLED;
     }
     match Path::new(&entry.name)
         .extension()

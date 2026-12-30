@@ -16,6 +16,7 @@ pub mod extensions;
 mod game_session;
 mod git;
 mod grid;
+mod material;
 mod project;
 mod project_assets;
 mod rebuild;
@@ -62,6 +63,7 @@ impl Plugin for EditorPlugin {
             let root = root.canonicalize().unwrap_or_else(|_| root.clone());
             app.insert_resource(ProjectRoot(root));
         }
+        app.register_type::<material::MaterialDraft>();
         app.init_resource::<console::ConsoleLog>()
             .init_resource::<game_session::GameSession>();
         ui::panels::register_builtin_panels(app);

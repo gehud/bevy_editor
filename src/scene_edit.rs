@@ -13,12 +13,13 @@ use bevy::{
     reflect::TypeRegistry,
 };
 
-pub(crate) use component::{ComponentAction, replace_component};
+pub(crate) use component::{ComponentAction, replace_component, set_component};
 use deletion::Deletion;
 pub(crate) use deletion::{DeletedScene, quarantine_deleted_children};
 pub(crate) use field::{
-    CanceledScrub, FieldPreview, ListAction, MapKey, SceneField, cancel_previews, clone_value,
-    entry_defaults, entry_types, field_value, list_item_default, variant_available,
+    CanceledScrub, FieldChange, FieldPreview, ListAction, MapKey, SceneField, cancel_previews,
+    clone_value, entry_defaults, entry_types, field_value, handle_type, list_item_default,
+    variant_available,
 };
 use hierarchy::HierarchyMove;
 pub(crate) use hierarchy::{HierarchyDrop, RootOrder};
@@ -362,6 +363,13 @@ pub(crate) fn change_overrides(
 }
 
 fn record(world: &mut World, entry: HistoryEntry) {
+    let entry = match entry {
+        // A material file has its own history.
+        HistoryEntry::Field(change) if crate::material::is_draft(world, change.entity()) => {
+            return crate::material::record(world, change);
+        }
+        entry => entry,
+    };
     let (discarded, expired) = {
         let mut documents = world.resource_mut::<SceneDocuments>();
         let history = documents.active_history_mut();
@@ -481,6 +489,9 @@ impl TransformPreview {
 
 pub(crate) fn step_history(world: &mut World, redo: bool) {
     cancel_previews(world);
+    if crate::material::step(world, redo) {
+        return;
+    }
     world.resource_scope(|world, mut documents: Mut<SceneDocuments>| {
         // Failed and empty steps leave the scene and the history cursor untouched.
         let history = &documents.tabs[documents.active].history;
@@ -570,7 +581,7 @@ fn is_authored(world: &World, entity: Entity) -> bool {
 
 fn is_active(world: &World, entity: Entity) -> bool {
     world.get_entity(entity).is_ok_and(|entity| {
-        belongs_to_scene(entity)
+        (belongs_to_scene(entity) || entity.contains::<crate::material::MaterialDraft>())
             && !entity.contains::<InactiveScene>()
             && !entity.contains::<DeletedScene>()
             && !entity.contains::<bevy::ecs::entity_disabling::Disabled>()

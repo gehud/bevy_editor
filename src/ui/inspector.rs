@@ -15,7 +15,7 @@
 use std::{any::TypeId, sync::Arc};
 
 use bevy::{
-    asset::{AssetPath, ReflectHandle},
+    asset::AssetPath,
     ecs::{
         component::{ComponentId, ComponentInfo, Components},
         world::EntityRef,
@@ -48,9 +48,10 @@ use bevy_editor_runtime::compat::MissingComponents;
 use crate::{
     editing::{SceneContent, SceneFilter, Selection},
     extensions::{EditorAppExt, Extensions, FieldEditorContext},
+    material::MaterialDraft,
     scene_edit::{
         CanceledScrub, ComponentAction, FieldPreview, ListAction, MapKey, SceneEdit, SceneField,
-        clone_value, entry_defaults, entry_types, field_value, list_item_default,
+        clone_value, entry_defaults, entry_types, field_value, handle_type, list_item_default,
         replace_component, variant_available,
     },
     scene_instance::{InstanceMember, InstanceOverrides, OverrideProblems, supports_override},
@@ -72,6 +73,7 @@ const MAX_TEXT: usize = 80;
 mod audio_preview;
 mod import;
 mod instances;
+mod material;
 mod model_preview;
 use instances::InstanceView;
 pub(super) use model_preview::render_preview_models;
@@ -81,7 +83,9 @@ pub(super) use import::{
     finish_asset_change, finish_source_import, import_source, refresh_asset_preview, select_asset,
     sync_import_settings,
 };
-pub(crate) use import::{delete_selected_asset, move_selected_asset};
+pub(crate) use import::{delete_selected_asset, move_selected_asset, show_asset};
+pub(crate) use material::new_material;
+pub(super) use material::{new_material_button, sync_material_fields};
 
 pub(super) fn register_extensions(app: &mut App) {
     app.register_asset_preview::<WorldAsset, _>(|server, path| {
@@ -215,7 +219,7 @@ pub(super) struct Shown {
 }
 
 #[derive(PartialEq)]
-enum FieldShape {
+pub(super) enum FieldShape {
     Variant(usize),
     Collection(usize),
     MapEntry(MapKey),
@@ -227,7 +231,11 @@ fn collect_field_shapes(
     shapes: &mut Vec<FieldShape>,
     registry: &TypeRegistry,
 ) {
-    if depth > MAX_DEPTH || read_color(value).is_some() || is_entity(value) {
+    if depth > MAX_DEPTH
+        || read_color(value).is_some()
+        || is_entity(value)
+        || handle_type(value, registry).is_some()
+    {
         return;
     }
     let visit = |child| collect_field_shapes(child, depth + 1, shapes, registry);
@@ -848,6 +856,9 @@ struct FieldCx<'a> {
     map_keys: Vec<MapKey>,
 }
 
+/// The entities whose fields the Inspector can show: those of the scene and the open material.
+type FieldFilter = Or<(SceneFilter, With<MaterialDraft>)>;
+
 /// Ties a field widget to a value in the world: `path` inside the `component` of `entity`.
 #[derive(Component, Clone)]
 pub(super) struct FieldBinding {
@@ -1287,8 +1298,8 @@ fn field(
     let editable = cx.editable
         && (!cx.override_only || (cx.map_keys.is_empty() && supports_override(value, &path)));
     let structural = cx.editable && !cx.override_only;
-    if structural && let Some(handle) = reflected_handle(value, cx.registry) {
-        return choice_field(caption, bind(path, FieldKind::Asset), asset_label(&handle));
+    if structural && let Some(asset) = AssetField::read(value, cx.registry) {
+        return choice_field(caption, bind(path, FieldKind::Asset), asset.label());
     }
 
     if let Some(color) = read_color(value) {
@@ -1674,7 +1685,7 @@ fn with_mixed_values(content: Box<dyn Scene>, fields: Vec<FieldBinding>) -> Box<
 )]
 pub(super) fn refresh_mixed_values(
     indicators: Query<(Entity, &MixedValues)>,
-    mut widgets: ParamSet<(Query<EntityRef, SceneFilter>, Query<(&mut Node, &mut Text)>)>,
+    mut widgets: ParamSet<(Query<EntityRef, FieldFilter>, Query<(&mut Node, &mut Text)>)>,
     registry: Res<AppTypeRegistry>,
 ) {
     let registry = registry.read();
@@ -1879,7 +1890,7 @@ fn open_enum_choices(
     buttons: Query<(&FieldBinding, &ComputedNode, &UiGlobalTransform)>,
     root: PopupRoot,
     menus: Query<Entity, With<PopupMenu>>,
-    entities: Query<EntityRef, SceneFilter>,
+    entities: Query<EntityRef, FieldFilter>,
     registry: Res<AppTypeRegistry>,
     mut commands: Commands,
 ) {
@@ -1944,32 +1955,50 @@ fn open_enum_choices(
     );
 }
 
-fn reflected_handle(
-    value: &dyn PartialReflect,
-    registry: &TypeRegistry,
-) -> Option<bevy::asset::UntypedHandle> {
-    let value = value.try_as_reflect()?;
-    registry
-        .get_type_data::<ReflectHandle>(value.as_any().type_id())?
-        .downcast_handle_untyped(value.as_any())
+/// The asset in a `Handle<T>` or `Option<Handle<T>>` field.
+struct AssetField {
+    asset_type: TypeId,
+    optional: bool,
+    handle: Option<bevy::asset::UntypedHandle>,
 }
 
-fn asset_label(handle: &bevy::asset::UntypedHandle) -> String {
-    handle
-        .path()
-        .map_or_else(|| "Choose asset…".to_owned(), ToString::to_string)
+impl AssetField {
+    fn read(value: &dyn PartialReflect, registry: &TypeRegistry) -> Option<Self> {
+        let (ty, optional) = handle_type(value, registry)?;
+        let handle = if optional {
+            value.reflect_ref().as_enum().ok()?.field_at(0)
+        } else {
+            Some(value)
+        };
+        Some(Self {
+            asset_type: ty.asset_type_id(),
+            optional,
+            handle: handle
+                .and_then(|handle| ty.downcast_handle_untyped(handle.try_as_reflect()?.as_any())),
+        })
+    }
+
+    fn label(&self) -> String {
+        match &self.handle {
+            Some(handle) => handle
+                .path()
+                .map_or_else(|| "Choose asset…".to_owned(), ToString::to_string),
+            None => "None".into(),
+        }
+    }
 }
 
 #[derive(Component, Clone)]
 struct AssetChoice {
     binding: FieldBinding,
-    path: AssetPath<'static>,
+    path: Option<AssetPath<'static>>,
 }
 
 #[derive(Component)]
 pub(super) struct LoadingAssetChoices {
     button: Entity,
     asset_type: TypeId,
+    optional: bool,
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -1990,7 +2019,13 @@ pub(super) struct AssetPicker<'w, 's> {
 }
 
 impl AssetPicker<'_, '_> {
-    fn show(&mut self, button: Entity, asset_type: TypeId, wait: bool, commands: &mut Commands) {
+    fn show(
+        &mut self,
+        button: Entity,
+        (asset_type, optional): (TypeId, bool),
+        wait: bool,
+        commands: &mut Commands,
+    ) {
         let Ok((binding, node, transform)) = self.buttons.get(button) else {
             return;
         };
@@ -2010,9 +2045,13 @@ impl AssetPicker<'_, '_> {
                 @FeathersMenuItem { @caption: bsn! { @menu_caption(title) Pickable::IGNORE } }
                 InteractionDisabled
             }) as Box<dyn Scene>);
-        } else {
-            for path in paths {
-                let title = path.to_string();
+        }
+        if !pending {
+            let paths = paths.into_iter().map(Some);
+            for path in optional.then_some(None).into_iter().chain(paths) {
+                let title = path
+                    .as_ref()
+                    .map_or_else(|| "None".to_owned(), ToString::to_string);
                 let choice = AssetChoice {
                     binding: binding.clone(),
                     path,
@@ -2039,9 +2078,11 @@ impl AssetPicker<'_, '_> {
             commands,
         );
         if pending {
-            commands
-                .entity(menu)
-                .insert(LoadingAssetChoices { button, asset_type });
+            commands.entity(menu).insert(LoadingAssetChoices {
+                button,
+                asset_type,
+                optional,
+            });
         }
     }
 }
@@ -2049,7 +2090,7 @@ impl AssetPicker<'_, '_> {
 fn open_asset_choices(
     event: On<Activate>,
     mut picker: AssetPicker,
-    scene: Query<EntityRef, crate::editing::SceneFilter>,
+    scene: Query<EntityRef, FieldFilter>,
     registry: Res<AppTypeRegistry>,
     mut commands: Commands,
 ) {
@@ -2060,15 +2101,16 @@ fn open_asset_choices(
         return;
     }
     let registry = registry.read();
-    let handle = scene.get(binding.entity).ok().and_then(|entity| {
+    let asset = scene.get(binding.entity).ok().and_then(|entity| {
         let root = registry
             .get_type_data::<ReflectComponent>(binding.component)?
             .reflect(entity)?;
         let value = field_value(root.as_partial_reflect(), &binding.map_keys, &binding.path)?;
-        reflected_handle(value, &registry)
+        AssetField::read(value, &registry)
     });
-    if let Some(handle) = handle {
-        picker.show(event.entity, handle.type_id(), false, &mut commands);
+    if let Some(asset) = asset {
+        let kind = (asset.asset_type, asset.optional);
+        picker.show(event.entity, kind, false, &mut commands);
     }
 }
 
@@ -2081,7 +2123,7 @@ fn drop_on_field(
     rows: Query<&super::hierarchy::RowEntity>,
     catalog: Res<Catalog>,
     mut inspections: Inspections,
-    scene: Query<EntityRef, SceneFilter>,
+    scene: Query<EntityRef, FieldFilter>,
     registry: Res<AppTypeRegistry>,
     mut commands: Commands,
 ) {
@@ -2115,7 +2157,7 @@ fn drop_on_field(
             .get_type_data::<ReflectComponent>(binding.component)?
             .reflect(entity)?;
         let value = field_value(root.as_partial_reflect(), &binding.map_keys, &binding.path)?;
-        Some(reflected_handle(value, &registry)?.type_id())
+        Some(AssetField::read(value, &registry)?.asset_type)
     });
     let Some(asset_type) = asset_type else {
         return;
@@ -2141,7 +2183,7 @@ fn drop_on_field(
         map_keys: binding.map_keys.clone(),
     };
     let peers = binding.peers.clone();
-    commands.queue(move |world: &mut World| field.assign_asset(world, source, &peers, path));
+    commands.queue(move |world: &mut World| field.assign_asset(world, source, &peers, Some(path)));
 }
 
 pub(super) fn refresh_asset_picker(
@@ -2153,7 +2195,8 @@ pub(super) fn refresh_asset_picker(
         if !picker.buttons.contains(pending.button) {
             commands.entity(menu).try_despawn();
         } else {
-            picker.show(pending.button, pending.asset_type, true, &mut commands);
+            let kind = (pending.asset_type, pending.optional);
+            picker.show(pending.button, kind, true, &mut commands);
         }
     }
 }
@@ -2202,7 +2245,7 @@ fn open_entry_choices(
     buttons: Query<(&EntryPicker, &ComputedNode, &UiGlobalTransform)>,
     root: PopupRoot,
     menus: Query<Entity, With<PopupMenu>>,
-    entities: Query<EntityRef, SceneFilter>,
+    entities: Query<EntityRef, FieldFilter>,
     registry: Res<AppTypeRegistry>,
     mut commands: Commands,
 ) {
@@ -2336,7 +2379,7 @@ fn round_degrees(radians: f32) -> f32 {
 }
 
 fn read_value(
-    scene: &Query<EntityRef, crate::editing::SceneFilter>,
+    scene: &Query<EntityRef, FieldFilter>,
     registry: &TypeRegistry,
     binding: &FieldBinding,
 ) -> Option<FieldValue> {
@@ -2394,7 +2437,7 @@ fn read_value(
                 Err(_) => "Missing entity".into(),
             },
         }),
-        FieldKind::Asset => FieldValue::Text(asset_label(&reflected_handle(value, registry)?)),
+        FieldKind::Asset => FieldValue::Text(AssetField::read(value, registry)?.label()),
         FieldKind::ReadOnly => FieldValue::Text(describe(value)),
         FieldKind::Name | FieldKind::GlobalPart { .. } => unreachable!(),
     })
@@ -2422,7 +2465,7 @@ pub(super) fn refresh_inspector_fields(
     fields: FieldWidgets,
     colors: Query<&ColorInputValue>,
     mut widgets: ParamSet<(
-        Query<EntityRef, SceneFilter>,
+        Query<EntityRef, FieldFilter>,
         Query<&mut EditableText, With<Node>>,
         Query<&mut Text, With<Node>>,
     )>,
@@ -2533,6 +2576,7 @@ pub(super) fn cancel_lost_field_preview(
     canceled: Option<Res<CanceledScrub>>,
     fields: Query<&FieldBinding>,
     selection: Res<Selection>,
+    materials: Query<(), With<MaterialDraft>>,
     mut commands: Commands,
 ) {
     let lost_focus = window_focus.read().any(|event| !event.focused);
@@ -2541,9 +2585,9 @@ pub(super) fn cancel_lost_field_preview(
         released
             || lost_focus
             || keys.just_pressed(KeyCode::Escape)
-            || !fields
-                .get(preview.source)
-                .is_ok_and(|field| Some(field.entity) == selection.primary())
+            || !fields.get(preview.source).is_ok_and(|field| {
+                Some(field.entity) == selection.primary() || materials.contains(field.entity)
+            })
     });
     if cancel {
         commands.queue(FieldPreview::cancel);
@@ -2751,7 +2795,7 @@ mod tests {
         let binding = binding.clone();
         world
             .run_system_once(
-                move |scene: Query<EntityRef, SceneFilter>, registry: Res<AppTypeRegistry>| {
+                move |scene: Query<EntityRef, FieldFilter>, registry: Res<AppTypeRegistry>| {
                     read_value(&scene, &registry.read(), &binding)
                 },
             )
