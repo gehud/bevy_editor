@@ -63,12 +63,12 @@ fn viewport_toolbar(index: u8) -> impl Scene {
             align_items: AlignItems::Center,
             justify_content: JustifyContent::SpaceBetween,
             border: UiRect::all(px(1)),
-
+            column_gap: px(5),
         }
         BackgroundColor(colors::WINDOW_BG)
         BorderColor { top: colors::PANEL_BORDER, bottom: colors::PANEL_BORDER, left: colors::PANEL_BORDER, right: colors::PANEL_BORDER }
         Children [
-            Node { height: percent(100), column_gap: px(7), align_items: AlignItems::Center }
+            Node { height: percent(100), min_width: px(0), column_gap: px(5), align_items: AlignItems::Center, overflow: Overflow::clip_x() }
             Children [
                 @tool_button(Tool::Select, icon_sq(icons::SELECT_TOOL, 18.0, ink::E6))
                 --

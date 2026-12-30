@@ -55,7 +55,7 @@ pub(super) fn button(index: u8) -> impl Scene {
         Button
         button
         Node {
-            height: px(18), padding: UiRect::horizontal(px(6)), column_gap: px(4),
+            height: px(18), flex_shrink: 0.0, padding: UiRect::horizontal(px(6)), column_gap: px(4),
             align_items: AlignItems::Center, border_radius: BorderRadius::all(px(3)),
         }
         BackgroundColor(colors::ITEM_BG)
