@@ -286,7 +286,7 @@ fn create_then(
             let relative = relative_to(&root, &path).map_err(|error| error.to_string())?;
             let file = file_in(&root, &relative).map_err(|error| error.to_string())?;
             asset_file::create(world, &kind, &file, value.as_ref())?;
-            Ok(AssetPath::from_path_buf(relative).with_source(PROJECT_ASSET_SOURCE))
+            Ok(crate::project_assets::asset_path(relative).with_source(PROJECT_ASSET_SOURCE))
         })();
         match result {
             Ok(path) => then(world, path),

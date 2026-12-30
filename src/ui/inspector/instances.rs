@@ -294,7 +294,8 @@ fn save_scene(
         let result = (|| {
             let relative = relative_to(&root, &path)?;
             let file = asset_file(&root, &relative)?;
-            let asset = AssetPath::from_path_buf(relative).with_source(PROJECT_ASSET_SOURCE);
+            let asset =
+                crate::project_assets::asset_path(relative).with_source(PROJECT_ASSET_SOURCE);
             write(world, &file, asset)
         })();
         if let Err(error) = result {

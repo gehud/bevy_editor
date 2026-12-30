@@ -82,7 +82,7 @@ impl AssetLoader for DetailsLoader {
             .and_then(|part| part.as_os_str().to_str())
             .ok_or("Asset inspection request has no source")?
             .to_owned();
-        let path = AssetPath::from_path_buf(parts.as_path().into()).with_source(source);
+        let path = crate::project_assets::asset_path(&parts).with_source(source);
         let loaded = match context.load_builder().load_untyped_value(path).await {
             Ok(asset) => asset,
             Err(error) => return Ok(AssetDetails(Err(error.to_string()))),
@@ -181,7 +181,8 @@ pub(in crate::ui) fn reload_asset_inspection(server: &AssetServer, path: &AssetP
 }
 
 pub(in crate::ui) fn inspection_request(source: &str, path: &Path) -> AssetPath<'static> {
-    AssetPath::from_path_buf(PathBuf::from(source).join(path)).with_source(INSPECTION_SOURCE)
+    crate::project_assets::asset_path(PathBuf::from(source).join(path))
+        .with_source(INSPECTION_SOURCE)
 }
 
 fn short_type(name: &str) -> &str {

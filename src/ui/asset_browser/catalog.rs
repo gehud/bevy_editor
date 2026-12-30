@@ -105,7 +105,9 @@ impl Entry {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            kind: EntryKind::File(AssetPath::from_path_buf(path).with_source(source.to_owned())),
+            kind: EntryKind::File(
+                crate::project_assets::asset_path(path).with_source(source.to_owned()),
+            ),
         }
     }
 
@@ -218,7 +220,7 @@ pub(super) fn refresh_catalog(
                     )
                     .collect();
                 for file in changed {
-                    let path = AssetPath::from_path_buf(file.clone())
+                    let path = crate::project_assets::asset_path(file.clone())
                         .with_source(source.asset_name().to_owned());
                     if snapshot.files.contains_key(&file) {
                         server.reload(path.clone());
@@ -234,7 +236,7 @@ pub(super) fn refresh_catalog(
                         }
                         // Code of the game loads the same files without naming a source.
                         if *source == Source::Project {
-                            server.reload(AssetPath::from_path_buf(file));
+                            server.reload(crate::project_assets::asset_path(file));
                         }
                     }
                     super::reload_asset_inspection(&server, &path);

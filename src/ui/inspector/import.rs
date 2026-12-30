@@ -165,7 +165,7 @@ fn start_import(world: &mut World) {
         let files = crate::project_assets::import(&sources, &root, &folder)
             .map_err(|error| error.to_string())?;
         let first = files.into_iter().next().ok_or("The folder is empty")?;
-        Ok(AssetPath::from_path_buf(first).with_source(PROJECT_ASSET_SOURCE))
+        Ok(crate::project_assets::asset_path(first).with_source(PROJECT_ASSET_SOURCE))
     });
     world.insert_resource(SourceImport {
         task,
@@ -864,7 +864,8 @@ pub(in crate::ui) fn asset_menu(
 
 /// Shows another asset, or nothing, in place of the shown one.
 pub(in crate::ui) fn replace_shown_asset(world: &mut World, path: Option<PathBuf>) {
-    let path = path.map(|path| AssetPath::from_path_buf(path).with_source(PROJECT_ASSET_SOURCE));
+    let path =
+        path.map(|path| crate::project_assets::asset_path(path).with_source(PROJECT_ASSET_SOURCE));
     match path {
         Some(path) => show_asset(world, path),
         None => world.resource_mut::<AssetSelection>().0 = None,
@@ -939,7 +940,7 @@ mod tests {
         let assets = dir.path().join("assets");
         fs::create_dir(&assets).unwrap();
         fs::write(assets.join(filename), []).unwrap();
-        let path = AssetPath::from_path_buf(filename.into()).with_source(PROJECT_ASSET_SOURCE);
+        let path = crate::project_assets::asset_path(filename).with_source(PROJECT_ASSET_SOURCE);
         (dir, root, path)
     }
 

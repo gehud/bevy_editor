@@ -84,8 +84,7 @@ impl AssetPathChange {
         }
         let destination = self.moves.get(path.path())?;
         self.matched = true;
-        let mut new =
-            AssetPath::from_path_buf(destination.clone()?).with_source(path.source().clone_owned());
+        let mut new = asset_path(destination.clone()?).with_source(path.source().clone_owned());
         self.replaced = true;
         if let Some(label) = path.label() {
             new = new.with_label(label.to_owned());
@@ -117,6 +116,16 @@ pub(crate) fn asset_root(
 /// The path of a file inside `root`, a canonical folder. The file may not exist yet, but its folder
 /// must. Paths from file pickers can be written differently from canonical ones, on Windows
 /// especially.
+/// The asset path of a file in an assets folder. It has forward slashes on every system.
+pub(crate) fn asset_path(file: impl AsRef<Path>) -> AssetPath<'static> {
+    let file = file.as_ref();
+    if file.has_root() {
+        return AssetPath::from_path_buf(file.to_owned());
+    }
+    let parts: Vec<_> = file.iter().map(|part| part.to_string_lossy()).collect();
+    AssetPath::from_path_buf(parts.join("/").into())
+}
+
 pub(crate) fn relative_to(root: &Path, path: &Path) -> Result<PathBuf, Error> {
     let name = path.file_name().ok_or("Choose a file")?;
     let folder = path.parent().ok_or("Choose a file")?.canonicalize()?;
@@ -407,8 +416,7 @@ impl AssetChangeContext {
         } = expand(&root, changes, &self.registry.read())?;
         let deleting = moves.values().any(Option::is_none);
         let moving = |path: &Path| moves.get(path.strip_prefix(&root).ok()?);
-        let asset =
-            |path: PathBuf| AssetPath::from_path_buf(path).with_source(PROJECT_ASSET_SOURCE);
+        let asset = |path: PathBuf| asset_path(path).with_source(PROJECT_ASSET_SOURCE);
 
         let tabs = &self.tabs;
         let mut documents = Vec::new();
@@ -767,8 +775,8 @@ impl AssetUses {
             let bytes = fs::read(&file)?;
             let format = AssetFile::find(&registry.read(), &file);
             let result = if gltf::is_model(&file) {
-                let path = AssetPath::from_path_buf(file.strip_prefix(&uses.root)?.to_owned())
-                    .with_source(PROJECT_ASSET_SOURCE);
+                let path =
+                    asset_path(file.strip_prefix(&uses.root)?).with_source(PROJECT_ASSET_SOURCE);
                 gltf::rewrite(&bytes, &path, &path, &mut mapper)
             } else if let Some(format) = &format {
                 rewrite_asset_file(format, registry, &bytes, &mut mapper)

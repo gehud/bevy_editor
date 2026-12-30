@@ -773,8 +773,8 @@ pub(crate) fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std
         )
         && let Ok(relative) = crate::project_assets::relative_to(&root, path)
     {
-        let path =
-            AssetPath::from_path_buf(relative).with_source(crate::project::PROJECT_ASSET_SOURCE);
+        let path = crate::project_assets::asset_path(relative)
+            .with_source(crate::project::PROJECT_ASSET_SOURCE);
         if world
             .resource::<AssetServer>()
             .get_handle::<DynamicWorld>(path.clone())
