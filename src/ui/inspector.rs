@@ -77,7 +77,7 @@ mod import;
 mod instances;
 mod model_preview;
 use instances::InstanceView;
-pub(super) use model_preview::{Stage, render_preview_models, sphere_mesh};
+pub(super) use model_preview::{Shape, Stage, render_preview_models, sphere_mesh};
 
 pub(crate) use asset_file::new_asset;
 pub(super) use asset_file::{new_asset_button, new_file, sync_asset_fields};

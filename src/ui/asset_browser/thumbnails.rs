@@ -6,11 +6,12 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::{
     asset::{AssetPath, LoadState, RecursiveDependencyLoadState},
+    mesh::skinning::SkinnedMeshInverseBindposes,
     prelude::*,
     window::RequestRedraw,
 };
 
-use crate::ui::inspector::{Stage, sphere_mesh};
+use crate::ui::inspector::{Shape, Stage, sphere_mesh};
 
 /// One layer for each picture that is rendered at the same time.
 const LAYERS: std::ops::Range<usize> = 56..60;
@@ -96,6 +97,7 @@ pub(super) struct Sources<'w> {
     models: Res<'w, Assets<WorldAsset>>,
     scenes: Res<'w, Assets<DynamicWorld>>,
     meshes: ResMut<'w, Assets<Mesh>>,
+    bind_poses: Res<'w, Assets<SkinnedMeshInverseBindposes>>,
     images: ResMut<'w, Assets<Image>>,
 }
 
@@ -216,7 +218,8 @@ fn stage(
         }
         Subject::Model => {
             if let Some(model) = sources.models.get(&handle.clone().typed()) {
-                stage.add_world(model, GlobalTransform::IDENTITY, &sources.meshes);
+                let root = GlobalTransform::IDENTITY;
+                stage.add_world(model, root, &sources.meshes, &sources.bind_poses);
             }
         }
         Subject::Scene => add_scene(
@@ -251,12 +254,20 @@ fn add_scene(
         }
         let global = root * place(entity, &entities);
         if let Some((mesh, material)) = get(entity).zip(get(entity)) {
-            stage.add(mesh, material, global, &sources.meshes);
+            let find = |entity| entities.get(&entity).copied();
+            let shape = Shape::new(
+                get(entity),
+                get(entity),
+                |joint| Some(root * place(find(joint)?, &entities)),
+                |entity| get(find(entity)?),
+            );
+            let (meshes, bind_poses) = (&sources.meshes, &sources.bind_poses);
+            stage.add(mesh, material, global, shape, meshes, bind_poses);
         }
         if let Some(WorldAssetRoot(model)) = get(entity)
             && let Some(model) = sources.models.get(model)
         {
-            stage.add_world(model, global, &sources.meshes);
+            stage.add_world(model, global, &sources.meshes, &sources.bind_poses);
         }
         if let Some(DynamicWorldRoot(linked)) = get(entity) {
             add_scene(stage, linked, global, sources, depth - 1);
