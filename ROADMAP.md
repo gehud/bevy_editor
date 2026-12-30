@@ -434,7 +434,7 @@ Texture compression moved to [M22](#m22-projects-builds-and-export), which proce
 - [x] Override any field type, also lists, maps, enums and assets. References to entities cannot be
   overridden yet.
 - [ ] Add and remove components and entities on an instance.
-- [ ] Override parts of glTF models and of scenes nested inside other scenes.
+- [x] Override parts of glTF models and of scenes nested inside other scenes.
 - [ ] Variants: a scene based on another scene.
 - [x] A list of all overrides on an instance, to apply or revert individually.
 - [x] Open or edit the source directly from an instance.

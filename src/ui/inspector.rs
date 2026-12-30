@@ -676,7 +676,7 @@ fn card(
 
     let member = entity.get::<InstanceMember>();
     let allow_overrides =
-        selection.len() == 1 && member.is_some_and(|member| member.source.is_some());
+        selection.len() == 1 && member.is_some_and(|member| member.owner.is_some());
     let editable = member.is_none() || allow_overrides;
 
     let mut fields: Vec<Box<dyn Scene>> = match reflected {

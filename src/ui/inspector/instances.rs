@@ -10,8 +10,8 @@ use crate::{
     scene_edit::{self, cancel_previews, change_overrides},
     scene_file::{SceneDocuments, apply_override_to_source, try_open_tab},
     scene_instance::{
-        InstanceMember, InstanceOverrides, OverrideProblems, OverrideTarget, is_project_link,
-        scene_asset_file,
+        InstanceMember, InstanceOverrides, OverrideProblems, OverrideTarget, can_override,
+        is_project_link, scene_asset_file, source_path,
     },
     ui::{
         icons,
@@ -22,7 +22,10 @@ use crate::{
 
 #[derive(PartialEq, Default)]
 pub(super) struct InstanceView {
+    /// Where the overrides are stored.
     root: Option<Entity>,
+    /// The link whose scene can be opened.
+    source: Option<Entity>,
     member: Option<InstanceMember>,
     entries: Vec<(OverrideTarget, Option<String>, bool)>,
 }
@@ -33,23 +36,34 @@ impl InstanceView {
         world: &Query<EntityRef, crate::editing::SceneFilter>,
     ) -> Self {
         let member = entity.get::<InstanceMember>().copied();
-        let root = member.map_or(entity.id(), |member| member.root);
-        let Some(root_entity) = world.get(root).ok().filter(|entity| {
-            entity
-                .get::<DynamicWorldRoot>()
-                .is_some_and(is_project_link)
-        }) else {
+        let get = |entity: Entity| world.get(entity).ok();
+        // The link that generated the entity, or the link itself.
+        let link = member.map_or(entity.id(), |member| member.root);
+        let source = get(link)
+            .and_then(|link| link.get::<DynamicWorldRoot>())
+            .is_some_and(is_project_link)
+            .then_some(link);
+        let root = member.map_or(Some(entity.id()), |member| member.owner);
+        let Some((root, root_entity)) = root
+            .and_then(|root| Some((root, get(root)?)))
+            .filter(|(_, root)| can_override(*root))
+        else {
             return Self {
                 member,
+                source,
                 ..default()
             };
         };
+        let path = source_path(
+            |entity| get(entity)?.get::<InstanceMember>().copied(),
+            entity.id(),
+        );
         let problems = root_entity.get::<OverrideProblems>();
         let entries = root_entity
             .get::<InstanceOverrides>()
             .into_iter()
             .flat_map(|data| &data.0)
-            .filter(|entry| member.is_none_or(|member| member.source == Some(entry.target.source)))
+            .filter(|entry| member.is_none() || path.as_ref() == Some(&entry.target.path()))
             .map(|entry| {
                 let missing = problems.is_some_and(|problems| problems.0.contains(&entry.target));
                 (entry.target.clone(), entry.source_name.clone(), missing)
@@ -57,39 +71,36 @@ impl InstanceView {
             .collect();
         Self {
             root: Some(root),
+            source,
             member,
             entries,
         }
     }
 
     pub(super) fn controls(&self) -> Vec<Box<dyn Scene>> {
-        let Some(root) = self.root else {
-            return self
-                .member
-                .map(|_| {
-                    vec![Box::new(super::note("Linked asset contents are read-only"))
-                        as Box<dyn Scene>]
-                })
-                .unwrap_or_default();
-        };
-        let open = InstanceAction {
-            root,
-            kind: Action::Open,
-        };
-        let mut controls: Vec<Box<dyn Scene>> = vec![Box::new(bsn! {
-            @wide_button(icons::FILE, "Edit Scene Source")
-            open
-            TabIndex(0)
-            on(run_action)
-        })];
-        if let Some(member) = self.member {
-            let message = if member.source.is_some() {
-                "Edits to supported fields override this instance"
+        let mut controls: Vec<Box<dyn Scene>> = Vec::new();
+        if let Some(root) = self.source {
+            let open = InstanceAction {
+                root,
+                kind: Action::Open,
+            };
+            controls.push(Box::new(bsn! {
+                @wide_button(icons::FILE, "Edit Scene Source")
+                open
+                TabIndex(0)
+                on(run_action)
+            }));
+        }
+        if self.member.is_some() {
+            controls.push(Box::new(super::note(if self.root.is_some() {
+                "Edits override the values of the file for this link"
             } else {
                 "Linked asset contents are read-only"
-            };
-            controls.push(Box::new(super::note(message)));
+            })));
         }
+        let Some(root) = self.root else {
+            return controls;
+        };
         for (target, source_name, missing) in &self.entries {
             let component = target
                 .component
@@ -102,9 +113,11 @@ impl InstanceView {
                 "Override"
             };
             let caption = if self.member.is_none() {
-                let name = source_name
-                    .clone()
-                    .unwrap_or_else(|| format!("Entity {}", target.source));
+                let name = source_name.clone().unwrap_or_else(|| {
+                    target
+                        .file_id()
+                        .map_or_else(|| "Unnamed".into(), |id| format!("Entity {id}"))
+                });
                 format!("{status} · {name} · {component}{}", target.field)
             } else {
                 format!("{status} · {component}{}", target.field)
@@ -117,7 +130,9 @@ impl InstanceView {
                 root,
                 kind: Action::Apply(target.clone()),
             };
-            let disabled = missing.then_some(bsn! { InteractionDisabled });
+            // A model file cannot take the value.
+            let fixed = *missing || target.file_id().is_none();
+            let disabled = fixed.then_some(bsn! { InteractionDisabled });
             controls.push(Box::new(bsn! {
                 Node { flex_direction: FlexDirection::Column, row_gap: px(3) }
                 Children [

@@ -144,11 +144,10 @@ pub fn attach_overrides(
                     &mut target.field,
                 );
             }
-            if !entity
-                .components
-                .iter()
-                .any(|component| component.represents::<DynamicWorldRoot>())
-            {
+            if !entity.components.iter().any(|component| {
+                component.represents::<DynamicWorldRoot>()
+                    || component.represents::<WorldAssetRoot>()
+            }) {
                 return Err("Scene overrides require a linked scene root".into());
             }
             entity.components.push(Box::new(data));

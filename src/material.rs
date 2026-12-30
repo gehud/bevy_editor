@@ -24,10 +24,8 @@ pub(crate) fn assign(
     if world.get::<WorldAssetRoot>(model).is_some() {
         return assign_to_model(world, model, Some(entity), path);
     }
-    if member.is_some_and(|member| member.source.is_none()) {
-        return Err(
-            "The object is in a scene inside the linked scene. Open that one to change it.",
-        );
+    if member.is_some_and(|member| member.owner.is_none()) {
+        return Err("The object is in a scene that is not in the project's assets.");
     }
     if world
         .get::<MeshMaterial3d<StandardMaterial>>(entity)
@@ -126,6 +124,7 @@ mod tests {
                 InstanceMember {
                     root: model,
                     source: None,
+                    owner: None,
                 },
                 bevy::gltf::GltfMaterialName("Scales".into()),
                 MeshMaterial3d::<StandardMaterial>::default(),

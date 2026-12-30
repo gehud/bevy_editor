@@ -55,10 +55,10 @@ use crate::{
     ProjectRoot,
     editing::{EditorOnly, SceneContent, SceneFilter, Selection, belongs_to_scene},
     scene_edit::{
-        DeletedScene, RootOrder, SceneField, SceneHistory, cancel_previews,
-        quarantine_deleted_children,
+        DeletedScene, RootOrder, SceneField, SceneHistory, cancel_previews, change_overrides,
+        quarantine_deleted_children, step_history,
     },
-    scene_instance::InstanceOverrides,
+    scene_instance::{FieldOverride, InstanceOverrides},
 };
 
 pub struct SceneFilePlugin;
@@ -807,7 +807,7 @@ pub(crate) fn apply_override_to_source(
     world: &mut World,
     containing: u64,
     path: &Path,
-    entry: &crate::scene_instance::FieldOverride,
+    entry: &FieldOverride,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let path = path.canonicalize()?;
     let tabs = &world.resource::<SceneDocuments>().tabs;
@@ -822,8 +822,20 @@ pub(crate) fn apply_override_to_source(
         let entity = world
             .query_filtered::<(Entity, &SceneEntityKey), SceneFilter>()
             .iter(world)
-            .find_map(|(entity, key)| (key.0.to_bits() == entry.target.source).then_some(entity))
+            .find_map(|(entity, key)| {
+                (Some(key.0.to_bits()) == entry.target.file_id()).then_some(entity)
+            })
             .ok_or("The source entity no longer exists")?;
+        if let Some(target) = entry.target.from_inner_link() {
+            // The source scene has the inner link, and stores the value as its override.
+            let mut entry = entry.clone();
+            entry.target = target;
+            change_overrides(world, entity, |data| {
+                data.0.retain(|old| !old.target.is_inside(&entry.target));
+                data.0.push(entry);
+            });
+            return save_tab(world, &path).inspect_err(|_| step_history(world, false));
+        }
         let field = SceneField {
             entity,
             component: entry

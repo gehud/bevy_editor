@@ -492,6 +492,105 @@ mod tests {
         check(app.world(), inner, "project://b.png");
     }
 
+    fn set_place(world: &mut World, entity: Entity, x: f32) {
+        let field = SceneField {
+            entity,
+            component: TypeId::of::<Transform>(),
+            path: ".translation.x".into(),
+            map_keys: Vec::new(),
+        };
+        field.edit(world, Entity::PLACEHOLDER, true, |value| value.apply(&x));
+    }
+
+    fn place(world: &World, entity: Entity) -> f32 {
+        world.get::<Transform>(entity).unwrap().translation.x
+    }
+
+    #[test]
+    fn links_inside_links_and_models_can_be_overridden() {
+        use bevy::gltf::GltfSceneEntityKey;
+
+        let project = tempfile::tempdir().unwrap();
+        let (mut app, assets) = project_app(project.path());
+        app.register_type::<GltfSceneEntityKey>();
+        let (link, inner) = linked_kit(&mut app, &assets);
+        let world = app.world_mut();
+        set_place(world, inner, 2.0);
+        world.resource_mut::<Selection>().select(link);
+        let file = assets.join("outer.scn.ron");
+        extract_scene(world, &file, "project://outer.scn.ron".into()).unwrap();
+        let outer = world.resource::<Selection>().primary().unwrap();
+        let kit = |world: &mut World| {
+            let mut kits =
+                world.query_filtered::<(Entity, &InstanceMember), (With<Kit>, Without<super::super::DeletedScene>)>();
+            kits.iter(world)
+                .find(|(_, member)| member.owner == Some(outer))
+                .map(|(entity, _)| entity)
+        };
+        // The override in the outer scene applies to the link inside it.
+        wait_for(&mut app, |world| {
+            kit(world).is_some_and(|kit| place(world, kit) == 2.0)
+        });
+        let world = app.world_mut();
+        let nested = kit(world).unwrap();
+        set_place(world, nested, 5.0);
+        assert!(world.get::<InstanceOverrides>(outer).is_some());
+        let main = assets.join("main.scn.ron");
+        save_tab(world, &main).unwrap();
+        crate::scene_file::close_active_tab(world);
+        crate::scene_file::try_open_tab(world, &main).unwrap();
+        let find = |world: &mut World| {
+            world
+                .query_filtered::<(Entity, &InstanceMember), With<Kit>>()
+                .iter(world)
+                .next()
+                .and_then(|(entity, member)| Some((entity, member.owner?)))
+        };
+        wait_for(&mut app, |world| {
+            find(world).is_some_and(|(kit, _)| place(world, kit) == 5.0)
+        });
+        let world = app.world_mut();
+        let (nested, outer) = find(world).unwrap();
+        // Without it, the value of the inner override is back.
+        let data = world.get::<InstanceOverrides>(outer).unwrap().clone();
+        crate::scene_edit::change_overrides(world, outer, |data| data.0.clear());
+        assert_eq!(place(world, nested), 2.0);
+        step_history(world, false);
+        assert_eq!(place(world, nested), 5.0);
+
+        // Applied to the source, it is an override of the link in there.
+        let documents = world.resource::<crate::scene_file::SceneDocuments>();
+        let tab = documents.tabs[documents.active].id;
+        crate::scene_file::apply_override_to_source(world, tab, &file, &data.0[0]).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("5.0") && !text.contains("2.0"));
+
+        let mut model = World::new();
+        let node = GltfSceneEntityKey::Node(3);
+        model.spawn((Transform::from_xyz(1.0, 0.0, 0.0), node));
+        let handle: Handle<WorldAsset> = world
+            .resource::<AssetServer>()
+            .load("project://model.gltf#Scene0");
+        world
+            .resource_mut::<Assets<WorldAsset>>()
+            .insert(handle.id(), WorldAsset::new(model))
+            .unwrap();
+        let root = SceneEdit::spawn(world, None, (Transform::default(), WorldAssetRoot(handle)));
+        let root = root.unwrap();
+        wait_for(&mut app, |world| world.get::<Children>(root).is_some());
+        app.update();
+        let world = app.world_mut();
+        let part = world.get::<Children>(root).unwrap()[0];
+        set_place(world, part, 8.0);
+        assert_eq!(world.get::<InstanceOverrides>(root).unwrap().0.len(), 1);
+        crate::scene_edit::change_overrides(world, root, |data| data.0.clear());
+        assert_eq!(place(world, part), 1.0);
+        step_history(world, false);
+        assert_eq!(place(world, part), 8.0);
+        save_tab(world, &main).unwrap();
+        crate::scene_file::try_open_tab(world, &main).unwrap();
+    }
+
     fn named(world: &mut World, name: &str) -> Vec<Entity> {
         world
             .query_filtered::<(Entity, &Name), Without<super::super::DeletedScene>>()

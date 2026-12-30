@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize, de::DeserializeSeed};
 
 use crate::{
     field::{MapKey, clone_value, field_value, read_field, set_value, write_field},
+    instance::SourceEntity,
     project::PROJECT_ASSET_SOURCE,
 };
 
@@ -36,7 +37,12 @@ pub struct FieldOverride {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OverrideTarget {
-    pub source: u64,
+    /// The ID of the entity in the file of the linked scene, or 0 if `inside` has the whole path.
+    #[serde(default)]
+    source: u64,
+    /// Where the entity is in the links and models inside the scene, from the outside in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inside: Vec<SourceEntity>,
     pub component: String,
     pub field: String,
     value_type: String,
@@ -44,15 +50,31 @@ pub struct OverrideTarget {
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub struct InstanceMember {
+    /// The link or model that generated the entity.
     pub root: Entity,
-    pub source: Option<u64>,
+    /// What the entity is called in that file, if that stays the same when it loads again.
+    pub source: Option<SourceEntity>,
+    /// The outermost link, which stores the overrides. `None` if overrides are not possible.
+    pub owner: Option<Entity>,
 }
 
 #[derive(Component, Default, PartialEq, Eq)]
 pub struct OverrideProblems(pub Vec<OverrideTarget>);
 
 #[derive(Resource, Default)]
-struct AppliedOverrides(HashMap<(Entity, OverrideTarget), (Entity, String, bool)>);
+struct AppliedOverrides {
+    targets: HashMap<(Entity, Vec<SourceEntity>), Entity>,
+    /// By the entity and the type path of its component.
+    components: HashMap<(Entity, String), AppliedComponent>,
+}
+
+/// All overrides of a component. When one changes, all are applied again, so that those of outer
+/// scenes win.
+#[derive(Default)]
+struct AppliedComponent {
+    overrides: Vec<(Entity, FieldOverride)>,
+    applied: Vec<bool>,
+}
 
 /// Whether a value can be saved in an override. References to entities cannot, because the IDs of a
 /// linked scene have no meaning outside of it.
@@ -128,6 +150,31 @@ fn override_path<'a>(component: &dyn PartialReflect, path: &'a str) -> &'a str {
     path
 }
 
+/// Whether overrides can be stored on this link.
+pub fn can_override(entity: EntityRef) -> bool {
+    entity
+        .get::<DynamicWorldRoot>()
+        .is_some_and(is_project_link)
+        || entity
+            .get::<WorldAssetRoot>()
+            .is_some_and(|root| root.0.path().is_some())
+}
+
+/// The path of an entity from the outermost link to it.
+pub fn source_path(
+    get: impl Fn(Entity) -> Option<InstanceMember>,
+    entity: Entity,
+) -> Option<Vec<SourceEntity>> {
+    let mut path = Vec::new();
+    let mut entity = entity;
+    while let Some(member) = get(entity) {
+        path.push(member.source?);
+        entity = member.root;
+    }
+    path.reverse();
+    Some(path)
+}
+
 pub fn is_project_link(root: &DynamicWorldRoot) -> bool {
     root.0
         .path()
@@ -137,13 +184,17 @@ pub fn is_project_link(root: &DynamicWorldRoot) -> bool {
 /// The override that gives a field this value.
 pub fn make_override(
     world: &World,
-    member: InstanceMember,
     entity: Entity,
     component: TypeId,
     (map_keys, path): (&[MapKey], &str),
     value: &dyn Reflect,
 ) -> Option<FieldOverride> {
-    let source = member.source?;
+    let path_to = source_path(|entity| world.get(entity).copied(), entity)?;
+    let in_model = !matches!(path_to.last()?, SourceEntity::File(_));
+    // `ModelMaterials` does this for models.
+    if in_model && component == TypeId::of::<MeshMaterial3d<StandardMaterial>>() {
+        return None;
+    }
     let whole = read_field(world, entity, component, &[], "")?;
     let registry = world.resource::<AppTypeRegistry>().read();
     let start = map_keys.first().map_or(path, |key| key.path.as_str());
@@ -180,10 +231,10 @@ pub fn make_override(
     let component = registry.get(component)?.type_info().type_path().to_owned();
     Some(FieldOverride {
         target: OverrideTarget {
-            source,
             component,
             field: field.to_owned(),
             value_type: value.get_represented_type_info()?.type_path().to_owned(),
+            ..OverrideTarget::at(path_to)
         },
         source_name: world
             .get::<Name>(entity)
@@ -202,9 +253,48 @@ fn write_value(value: &dyn PartialReflect, registry: &TypeRegistry) -> Option<St
 }
 
 impl OverrideTarget {
+    fn at(mut path: Vec<SourceEntity>) -> Self {
+        let source = match path.first() {
+            Some(SourceEntity::File(id)) => *id,
+            _ => 0,
+        };
+        if source != 0 {
+            path.remove(0);
+        }
+        Self {
+            source,
+            inside: path,
+            component: String::new(),
+            field: String::new(),
+            value_type: String::new(),
+        }
+    }
+
+    /// The path to the entity, from the outside in.
+    pub fn path(&self) -> Vec<SourceEntity> {
+        let first = (self.source != 0).then_some(SourceEntity::File(self.source));
+        first.into_iter().chain(self.inside.clone()).collect()
+    }
+
+    /// The ID in the file of the outermost link, unless that is a model.
+    pub fn file_id(&self) -> Option<u64> {
+        (self.source != 0).then_some(self.source)
+    }
+
+    /// The same target for the link inside the outermost one. `None` if there is no other link.
+    pub fn from_inner_link(&self) -> Option<Self> {
+        (self.source != 0 && !self.inside.is_empty()).then(|| Self {
+            component: self.component.clone(),
+            field: self.field.clone(),
+            value_type: self.value_type.clone(),
+            ..Self::at(self.inside.clone())
+        })
+    }
+
     /// Whether this value is the other one or a part of it.
     pub fn is_inside(&self, other: &Self) -> bool {
         self.source == other.source
+            && self.inside == other.inside
             && self.component == other.component
             && self
                 .field
@@ -213,33 +303,58 @@ impl OverrideTarget {
     }
 }
 
-fn live_target(world: &World, root: Entity, source: u64) -> Option<Entity> {
-    let instance = world.get::<WorldInstance>(root)?;
-    let source = Entity::try_from_bits(source)?;
-    world
-        .resource::<WorldInstanceSpawner>()
-        .iter_instance_entity_mappings(**instance)
-        .find_map(|(key, entity)| {
-            (key == source && world.get_entity(entity).is_ok()).then_some(entity)
-        })
+/// The entity at this path. `Err(true)` if it may still appear, because not everything is loaded.
+fn live_target(world: &World, root: Entity, path: &[SourceEntity]) -> Result<Entity, bool> {
+    let spawner = world.resource::<WorldInstanceSpawner>();
+    let mut entity = root;
+    for wanted in path {
+        let instance = **world.get::<WorldInstance>(entity).ok_or(true)?;
+        entity = spawner
+            .iter_instance_entity_mappings(instance)
+            .filter(|&(_, entity)| world.get_entity(entity).is_ok())
+            .find(|&(source, entity)| SourceEntity::of(world, source, entity) == *wanted)
+            .map(|(_, entity)| entity)
+            .ok_or_else(|| !spawner.instance_is_ready(instance))?;
+    }
+    Ok(entity)
 }
 
+/// The value in the file that the entity comes from.
 fn source_value(world: &World, root: Entity, target: &OverrideTarget) -> Option<Box<dyn Reflect>> {
-    let asset = world.get::<DynamicWorldRoot>(root)?;
-    let scene = world.resource::<Assets<DynamicWorld>>().get(asset.id())?;
-    let entity = scene
-        .entities
-        .iter()
-        .find(|entry| entry.entity.to_bits() == target.source)?;
-    let component = entity
-        .components
-        .iter()
-        .find(|value| value.reflect_type_path() == target.component)?;
-    let value = field_value(component.as_partial_reflect(), &[], &target.field)?;
-    if value.get_represented_type_info()?.type_path() != target.value_type {
-        return None;
+    let path = target.path();
+    let (last, links) = path.split_last()?;
+    let link = live_target(world, root, links).ok()?;
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let read = |component: &dyn PartialReflect| {
+        let value = field_value(component, &[], &target.field)?;
+        let info = value.get_represented_type_info()?;
+        (info.type_path() == target.value_type)
+            .then(|| clone_value(value, &registry))
+            .flatten()
+    };
+    if let Some(asset) = world.get::<DynamicWorldRoot>(link) {
+        let scene = world.resource::<Assets<DynamicWorld>>().get(asset.id())?;
+        let entity = scene
+            .entities
+            .iter()
+            .find(|entry| SourceEntity::File(entry.entity.to_bits()) == *last)?;
+        let mut components = entity.components.iter();
+        let component = components.find(|value| value.reflect_type_path() == target.component)?;
+        read(component.as_partial_reflect())
+    } else {
+        let asset = world.get::<WorldAssetRoot>(link)?;
+        let model = &world
+            .resource::<Assets<WorldAsset>>()
+            .get(asset.id())?
+            .world;
+        let component = registry
+            .get_with_type_path(&target.component)?
+            .data::<ReflectComponent>()?;
+        let entity = model
+            .iter_entities()
+            .find(|entity| SourceEntity::of(model, entity.id(), entity.id()) == *last)?;
+        read(component.reflect(entity)?.as_partial_reflect())
     }
-    clone_value(value, &world.resource::<AppTypeRegistry>().read())
 }
 
 impl FieldOverride {
@@ -304,7 +419,10 @@ impl FieldOverride {
 }
 
 pub fn replace_overrides(world: &mut World, root: Entity, value: &InstanceOverrides) -> bool {
-    if world.get::<DynamicWorldRoot>(root).is_none() {
+    if !world
+        .get_entity(root)
+        .is_ok_and(|root| root.contains::<DynamicWorldRoot>() || root.contains::<WorldAssetRoot>())
+    {
         return false;
     }
     let previous = world
@@ -315,15 +433,15 @@ pub fn replace_overrides(world: &mut World, root: Entity, value: &InstanceOverri
         if value.0.iter().any(|other| other.target == entry.target) {
             continue;
         }
-        // Overrides of this value or of a part of it have to be applied again.
+        let Ok(entity) = live_target(world, root, &entry.target.path()) else {
+            continue;
+        };
+        // The other overrides of the component are applied again to the value of the file.
         if let Some(mut applied) = world.get_resource_mut::<AppliedOverrides>() {
-            applied.0.retain(|(other, target), _| {
-                *other != root
-                    || !(target.is_inside(&entry.target) || entry.target.is_inside(target))
-            });
+            let key = (entity, entry.target.component.clone());
+            applied.components.remove(&key);
         }
-        if let Some(entity) = live_target(world, root, entry.target.source)
-            && let Some(base) = source_value(world, root, &entry.target)
+        if let Some(base) = source_value(world, root, &entry.target)
             && let Some(component) = entry.component(world)
         {
             write_field(
@@ -343,40 +461,74 @@ pub fn replace_overrides(world: &mut World, root: Entity, value: &InstanceOverri
     } else {
         world.entity_mut(root).insert(value.clone());
     }
+    sync_overrides(world);
     true
 }
 
 pub fn sync_overrides(world: &mut World) {
     use bevy::ecs::{entity_disabling::Disabled, query::Allow};
-    let roots: Vec<_> = world
+    let mut roots: Vec<_> = world
         .query_filtered::<(Entity, &InstanceOverrides), Allow<Disabled>>()
         .iter(world)
-        .map(|(root, data)| (root, data.clone()))
+        .map(|(root, data)| {
+            let mut depth = 0;
+            let mut link = root;
+            while let Some(member) = world.get::<InstanceMember>(link) {
+                link = member.root;
+                depth += 1;
+            }
+            (depth, root, data.clone())
+        })
         .collect();
+    // Those of outer links come last and win.
+    roots.sort_by_key(|&(depth, root, _)| (std::cmp::Reverse(depth), root));
     let mut cache = world
         .remove_resource::<AppliedOverrides>()
         .unwrap_or_default();
     let mut next = AppliedOverrides::default();
-    for (root, data) in roots {
-        let mut problems = Vec::new();
-        let spawned = world.get::<WorldInstance>(root).is_some();
+    let mut problems: Vec<(Entity, Vec<OverrideTarget>)> = Vec::new();
+    for (_, root, data) in roots {
+        let mut missing = Vec::new();
         for entry in data.0 {
-            let Some(entity) = live_target(world, root, entry.target.source) else {
-                if spawned {
-                    problems.push(entry.target);
+            let key = (root, entry.target.path());
+            let known = next.targets.get(&key).or_else(|| cache.targets.get(&key));
+            let target = match known {
+                Some(&entity) if world.get_entity(entity).is_ok() => Ok(entity),
+                _ => live_target(world, root, &key.1),
+            };
+            match target {
+                Ok(entity) => {
+                    next.targets.insert(key, entity);
+                    next.components
+                        .entry((entity, entry.target.component.clone()))
+                        .or_default()
+                        .overrides
+                        .push((root, entry));
                 }
-                continue;
-            };
-            let key = (root, entry.target.clone());
-            let applied = match cache.0.remove(&key) {
-                Some((old, value, applied)) if old == entity && value == entry.value => applied,
-                _ => entry.apply(world, entity),
-            };
-            if !applied {
-                problems.push(entry.target);
+                Err(true) => {}
+                Err(false) => missing.push(entry.target),
             }
-            next.0.insert(key, (entity, entry.value, applied));
         }
+        problems.push((root, missing));
+    }
+    for (key, component) in &mut next.components {
+        component.applied = match cache.components.remove(key) {
+            Some(old) if old.overrides == component.overrides => old.applied,
+            _ => {
+                let overrides = component.overrides.iter();
+                overrides
+                    .map(|(_, entry)| entry.apply(world, key.0))
+                    .collect()
+            }
+        };
+        for ((root, entry), applied) in component.overrides.iter().zip(&component.applied) {
+            if !applied && let Some((_, list)) = problems.iter_mut().find(|(r, _)| r == root) {
+                list.push(entry.target.clone());
+            }
+        }
+    }
+    for (root, mut problems) in problems {
+        problems.sort_by(|a, b| (&a.component, &a.field).cmp(&(&b.component, &b.field)));
         if world
             .get::<OverrideProblems>(root)
             .is_none_or(|old| old.0 != problems)

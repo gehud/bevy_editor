@@ -96,6 +96,17 @@ impl SceneField {
         }
         let handle = handle.clone();
         drop(registry);
+        // The materials of a model are replaced by name, on the model.
+        if let Some(path) = &path
+            && self.component == TypeId::of::<MeshMaterial3d<StandardMaterial>>()
+            && let Some(member) = world.get::<crate::scene_instance::InstanceMember>(self.entity)
+            && world.get::<WorldAssetRoot>(member.root).is_some()
+        {
+            if let Err(error) = crate::material::assign(world, self.entity, path.clone()) {
+                crate::dialog::message(world, "Cannot assign the material", error);
+            }
+            return;
+        }
         let asset = path.map(|path| {
             let mut builder = world.resource::<AssetServer>().load_builder();
             if crate::asset_file::is_data_texture(world, &self) {
@@ -346,10 +357,10 @@ impl SceneField {
         let member = world
             .get::<crate::scene_instance::InstanceMember>(self.entity)
             .copied();
-        let entry = member.and_then(|member| {
+        let owner = member.and_then(|member| member.owner);
+        let entry = owner.and_then(|_| {
             crate::scene_instance::make_override(
                 world,
-                member,
                 self.entity,
                 self.component,
                 (&self.map_keys, &self.path),
@@ -371,8 +382,8 @@ impl SceneField {
         };
         if final_value {
             if !same(&*edit.before, &*edit.after) {
-                if let (Some(member), Some(entry)) = (member, entry) {
-                    super::change_overrides(world, member.root, |data| {
+                if let (Some(owner), Some(entry)) = (owner, entry) {
+                    super::change_overrides(world, owner, |data| {
                         data.0.retain(|old| !old.target.is_inside(&entry.target));
                         data.0.push(entry);
                     });

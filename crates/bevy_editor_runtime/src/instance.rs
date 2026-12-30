@@ -16,7 +16,7 @@ use bevy::{
 
 use crate::{
     field::clone_value,
-    overrides::{InstanceMember, is_project_link},
+    overrides::{InstanceMember, can_override},
 };
 
 /// The parent instance that actually generated this entity. An authored child of
@@ -72,7 +72,7 @@ pub fn stop_recursive_instances(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SourceEntity {
     File(u64),
     GltfScene(usize),
@@ -82,7 +82,7 @@ pub enum SourceEntity {
 }
 
 impl SourceEntity {
-    fn of(world: &World, source: Entity, entity: Entity) -> Self {
+    pub(crate) fn of(world: &World, source: Entity, entity: Entity) -> Self {
         use bevy::gltf::GltfSceneEntityKey;
         match world.get::<GltfSceneEntityKey>(entity) {
             Some(GltfSceneEntityKey::Scene(index)) => Self::GltfScene(*index),
@@ -235,25 +235,30 @@ pub fn find_reloaded_entities(world: &mut World) -> Option<EntityHashMap<Entity>
         })
         .collect();
 
-    for (&entity, (root, (_, source))) in &members {
-        let source = match source {
-            SourceEntity::File(source)
-                if !members.contains_key(root)
-                    && world
-                        .get::<DynamicWorldRoot>(*root)
-                        .is_some_and(is_project_link) =>
-            {
-                Some(*source)
+    // The entity IDs of a world asset are not those of a file.
+    let stable = |root: Entity, source: SourceEntity| {
+        !matches!(source, SourceEntity::File(_)) || world.get::<DynamicWorldRoot>(root).is_some()
+    };
+    let changed: Vec<_> = members
+        .iter()
+        .filter_map(|(&entity, &(root, (_, source)))| {
+            let mut known = stable(root, source);
+            let mut owner = root;
+            while let Some(&(parent, (_, source))) = members.get(&owner) {
+                known &= stable(parent, source);
+                owner = parent;
             }
-            _ => None,
-        };
-        let member = InstanceMember {
-            root: *root,
-            source,
-        };
-        if world.get::<InstanceMember>(entity) != Some(&member) {
-            world.entity_mut(entity).insert(member);
-        }
+            known &= world.get_entity(owner).is_ok_and(can_override);
+            let member = InstanceMember {
+                root,
+                source: stable(root, source).then_some(source),
+                owner: known.then_some(owner),
+            };
+            (world.get::<InstanceMember>(entity) != Some(&member)).then_some((entity, member))
+        })
+        .collect();
+    for (entity, member) in changed {
+        world.entity_mut(entity).insert(member);
     }
 
     let mut previous = world

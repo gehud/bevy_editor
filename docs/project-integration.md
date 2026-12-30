@@ -318,7 +318,8 @@ image was loaded for a color first, Bevy keeps that version until the program re
 ## Linked scenes
 
 Drag a scene file into a viewport to place a link to it. A link shows the contents of the file, and
-follows its changes. Values that you edit inside a link belong to that link only. Select the link to
+follows its changes. Values that you edit inside a link belong to that link only. This works for glTF
+models and for links inside links too, where the outermost scene wins. Select the link to
 see these overrides, to apply one to the file, or to revert it. Lists, maps and enums are overridden as
 a whole. Fields that refer to entities cannot be overridden.
 
