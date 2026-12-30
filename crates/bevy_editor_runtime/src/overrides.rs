@@ -3,6 +3,7 @@
 use std::{any::TypeId, collections::HashMap};
 
 use bevy::{
+    asset::{AssetPath, HandleDeserializeProcessor, HandleReference, ReflectHandle},
     prelude::*,
     reflect::serde::{TypedReflectDeserializer, TypedReflectSerializer},
     world_serialization::WorldInstance,
@@ -47,6 +48,11 @@ pub struct OverrideProblems(pub Vec<OverrideTarget>);
 #[derive(Resource, Default)]
 struct AppliedOverrides(HashMap<(Entity, OverrideTarget), (Entity, String, bool)>);
 
+/// Whether this is the type path of a `Handle<T>`.
+fn is_handle(type_path: &str) -> bool {
+    type_path.starts_with("bevy_asset::handle::Handle<")
+}
+
 pub fn supports_override(value: &dyn PartialReflect, path: &str) -> bool {
     !path.contains('[')
         && value.get_represented_type_info().is_some_and(|info| {
@@ -68,7 +74,7 @@ pub fn supports_override(value: &dyn PartialReflect, path: &str) -> bool {
                 TypeId::of::<isize>(),
                 TypeId::of::<usize>(),
             ];
-            allowed.contains(&info.type_id())
+            allowed.contains(&info.type_id()) || is_handle(info.type_path())
         })
 }
 
@@ -92,7 +98,20 @@ pub fn make_override(
     let registry = world.resource::<AppTypeRegistry>().read();
     let component = registry.get(component)?.type_info().type_path().to_owned();
     let value_type = value.get_represented_type_info()?.type_path().to_owned();
-    let value = ron::to_string(&TypedReflectSerializer::new(value, &registry)).ok()?;
+    let value = if is_handle(&value_type) {
+        let handle = registry
+            .get_type_data::<ReflectHandle>(value.as_any().type_id())?
+            .downcast_handle_untyped(value.as_any())?;
+        let reference = match (&handle, handle.path()) {
+            (_, Some(path)) => HandleReference::Path(path.clone()),
+            (UntypedHandle::Uuid { uuid, .. }, None) => HandleReference::Uuid(*uuid),
+            // An asset without a file cannot be saved.
+            (UntypedHandle::Strong(_), None) => return None,
+        };
+        ron::to_string(&reference).ok()?
+    } else {
+        ron::to_string(&TypedReflectSerializer::new(value, &registry)).ok()?
+    };
     Some(FieldOverride {
         target: OverrideTarget {
             source: member.source?,
@@ -147,13 +166,37 @@ impl FieldOverride {
         )
     }
 
+    /// The file or part of a file that this override assigns.
+    pub fn asset_path(&self) -> Option<AssetPath<'static>> {
+        if !is_handle(&self.target.value_type) {
+            return None;
+        }
+        match ron::from_str(&self.value).ok()? {
+            HandleReference::Path(path) => Some(path),
+            HandleReference::Uuid(_) => None,
+        }
+    }
+
+    pub fn set_asset_path(&mut self, path: AssetPath<'static>) -> Result<(), ron::Error> {
+        self.value = ron::to_string(&HandleReference::Path(path))?;
+        Ok(())
+    }
+
     pub fn value(&self, world: &World) -> Option<Box<dyn Reflect>> {
         let registry = world.resource::<AppTypeRegistry>().read();
         let registration = registry.get_with_type_path(&self.target.value_type)?;
         let mut de = ron::de::Deserializer::from_str(&self.value).ok()?;
-        let value = TypedReflectDeserializer::new(registration, &registry)
-            .deserialize(&mut de)
-            .ok()?;
+        let value = if is_handle(&self.target.value_type) {
+            let mut server = world.resource::<AssetServer>().clone();
+            let mut processor = HandleDeserializeProcessor {
+                load_from_path: &mut server,
+            };
+            TypedReflectDeserializer::with_processor(registration, &registry, &mut processor)
+                .deserialize(&mut de)
+        } else {
+            TypedReflectDeserializer::new(registration, &registry).deserialize(&mut de)
+        }
+        .ok()?;
         de.end().ok()?;
         if !supports_override(value.as_ref(), &self.target.field) {
             return None;

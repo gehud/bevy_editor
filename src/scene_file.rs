@@ -47,7 +47,7 @@ use bevy_editor_runtime::compat::{MissingComponents, serialize as serialize_scen
 use bevy_editor_runtime::scene::{
     INSTANCE_OVERRIDES_HEADER, INSTANCE_REFERENCES_HEADER, SCENE_KEY_CURSOR_HEADER, SCENE_VERSION,
     SCENE_VERSION_HEADER, SavedOverrides, attach_overrides, decode_with, instance_references,
-    saved_key_cursor, scene_header,
+    overrides_header, saved_key_cursor,
 };
 pub(crate) use bevy_editor_runtime::scene::{decode, register_scene_loader};
 
@@ -1241,6 +1241,14 @@ pub(crate) fn rewrite_asset_paths(
             }
         }
     }
+    let mut overrides = overrides_header(bytes)?.unwrap_or_default();
+    for entry in overrides.iter_mut().flat_map(|(_, data)| &mut data.0) {
+        if let Some(path) = entry.asset_path()
+            && let Some(path) = mapper.rewrite(&path)
+        {
+            entry.set_asset_path(path)?;
+        }
+    }
     if !mapper.has_replacement() {
         return Ok(None);
     }
@@ -1251,8 +1259,8 @@ pub(crate) fn rewrite_asset_paths(
             ron::to_string(&references)?
         );
     }
-    if let Some(data) = scene_header(bytes, INSTANCE_OVERRIDES_HEADER) {
-        let data = std::str::from_utf8(data)?;
+    if !overrides.is_empty() {
+        let data = ron::to_string(&overrides)?;
         text = format!("{INSTANCE_OVERRIDES_HEADER}{data}\n{text}");
     }
     if let Some(cursor) = saved_key_cursor(bytes)? {

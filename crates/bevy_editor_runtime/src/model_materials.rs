@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use bevy::{gltf::GltfMaterialName, prelude::*};
 
-/// Replaces materials of the model on this entity. The keys are the names of the materials in the
+/// Replaces materials of the model on this entity, or of the models in the linked scene on it. The
+/// outermost replacement applies. The keys are the names of the materials in the
 /// model file, so the replacements stay when the model is exported again.
 #[derive(Component, Reflect, Clone, Debug, Default, PartialEq)]
 #[reflect(Component, Default, Clone, PartialEq)]
@@ -54,13 +55,16 @@ fn replace_materials(
         return;
     }
     for (entity, (name, material, original)) in &parts {
-        let replacement = parents
-            .iter_ancestors(entity)
-            .find_map(|parent| models.get(parent).ok())
-            .and_then(|model| {
-                let name = material_name(name, material, original)?;
-                model.0.get(&name)
-            });
+        let replacement = if models.is_empty() {
+            None
+        } else {
+            material_name(name, material, original).and_then(|name| {
+                parents
+                    .iter_ancestors(entity)
+                    .filter_map(|parent| models.get(parent).ok()?.0.get(&name))
+                    .last()
+            })
+        };
         match (replacement, original) {
             (Some(new), _) if *new != material.0 => {
                 let mut part = commands.entity(entity);
@@ -114,6 +118,12 @@ mod tests {
         };
         assert_eq!(read(&mut app, red), new);
         assert_eq!(read(&mut app, blue), other);
+        // A replacement on a scene that contains the model comes first.
+        let outer = ModelMaterials([("Red".to_owned(), other.clone())].into());
+        let scene = app.world_mut().spawn(outer).add_child(model).id();
+        assert_eq!(read(&mut app, red), other);
+        app.world_mut().entity_mut(scene).remove::<ModelMaterials>();
+        assert_eq!(read(&mut app, red), new);
         // The model was exported again: its parts are new entities.
         let again = part(app.world_mut(), "Red", &old);
         assert_eq!(read(&mut app, again), new);

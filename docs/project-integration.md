@@ -264,6 +264,10 @@ Drag a material onto an object in a viewport or the Scene Tree to assign it. On 
 the model gets a `ModelMaterials` component, which replaces materials by the name they have in the
 model file. The replacements stay when you export the model again, as long as the names do.
 
+In a linked scene, an object's new material is saved as an override of the link. For a model in it,
+the link gets the `ModelMaterials` component, which then applies to every model in that scene with a
+material of that name.
+
 A file holds only the fields of Bevy's `StandardMaterial` that differ from the defaults:
 
 ```ron

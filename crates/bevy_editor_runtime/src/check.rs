@@ -19,6 +19,7 @@ use bevy::{
 use crate::{
     compat::{MissingComponents, PathCollector},
     material::is_material,
+    overrides::{FieldOverride, InstanceOverrides},
     project::{PROJECT_ASSET_SOURCE, ProjectSettings, register_asset_sources},
     scene::{attach_overrides, decode_with, register_scene_loader},
 };
@@ -70,6 +71,16 @@ fn check(world: &World, root: &Path, settings: &ProjectSettings, bytes: &[u8]) -
     if let Err(error) = attach_overrides(&mut scene, bytes, &registry.read()) {
         problems.push(error.to_string());
     }
+    let overrides = scene
+        .entities
+        .iter()
+        .flat_map(|entity| &entity.components)
+        .filter_map(|value| value.try_downcast_ref::<InstanceOverrides>());
+    paths.0.extend(
+        overrides
+            .flat_map(|data| &data.0)
+            .filter_map(FieldOverride::asset_path),
+    );
     for entity in &scene.entities {
         let name = entity
             .components

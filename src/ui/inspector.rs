@@ -1299,7 +1299,7 @@ fn field(
     let editable = cx.editable
         && (!cx.override_only || (cx.map_keys.is_empty() && supports_override(value, &path)));
     let structural = cx.editable && !cx.override_only;
-    if structural && let Some(asset) = AssetField::read(value, cx.registry) {
+    if editable && let Some(asset) = AssetField::read(value, cx.registry) {
         return choice_field(caption, bind(path, FieldKind::Asset), asset.label());
     }
 

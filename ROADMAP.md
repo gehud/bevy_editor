@@ -82,7 +82,7 @@ Measured on 2026-12-29 on Linux (Wayland, RTX 3050 laptop GPU, 144 Hz display).
 | Check | Result |
 | --- | --- |
 | Code size | 22,828 lines of Rust in `src`, `crates` and `examples` |
-| `cargo test --workspace` | 121 passed, 0 failed on 2026-12-30 |
+| `cargo test --workspace` | 122 passed, 0 failed on 2026-12-30 |
 | `cargo clippy --workspace --all-targets` | No warnings |
 | `cargo fmt --check` on the workspace crates | Clean |
 | Editor on the sample project | Starts and renders |
@@ -406,9 +406,8 @@ changing a value.
   windows do not receive dropped files yet, because the window library lacks it.
 - [x] Import audio, fonts and environment maps.
 - [x] Texture sampling settings, and mipmaps as a project setting.
-- [ ] Texture compression. It belongs to the export in M22, which processes assets anyway.
 - [x] Replace materials on glTF models, and keep the changes when the model is exported again.
-- [ ] Replace materials on objects inside a linked scene.
+- [x] Replace materials on objects inside a linked scene, and on models in it.
 - [x] Create, rename and move folders, and move several assets at once.
 - [x] Thumbnails for scenes, models and materials.
 - [x] Show where an asset is used, and report unused assets and broken references.
@@ -419,7 +418,10 @@ changing a value.
 - [x] Sky, environment lighting, fog and post-processing for a scene.
 
 **Done when** a glTF model can be imported with all its files, given a new textured material and
-placed in a lit scene, using only the editor.
+placed in a lit scene, using only the editor. Tests and screenshots cover each step, but nobody has
+gone through all of them by hand with mouse and file dialogs yet.
+
+Texture compression moved to [M22](#m22-projects-builds-and-export), which processes assets anyway.
 
 ### M19. Reusable scenes
 
@@ -479,7 +481,7 @@ door opens with a clip made in the editor.
 - [ ] Project settings as a proper form, with shortcuts recorded by pressing keys.
 - [ ] Export for Linux, Windows and macOS, then web and mobile. The runtime already accepts settings
   placed next to the game's executable.
-- [ ] Include only the assets the game uses, processed for release.
+- [ ] Include only the assets the game uses, processed for release, with compressed textures.
 - [ ] Export from the command line for CI.
 - [ ] Installable editor releases.
 - [ ] Show changed files from Git, and help with merging scenes.
