@@ -26,6 +26,7 @@ mod new_entity;
 pub(crate) mod panels;
 pub(crate) mod picker;
 pub(crate) mod project_menu;
+mod scene_icons;
 mod shortcuts;
 mod status_bar;
 mod style;
@@ -125,7 +126,10 @@ pub struct EditorUiPlugin;
 impl Plugin for EditorUiPlugin {
     fn build(&self, app: &mut App) {
         transform_gizmo::install(app);
-        app.register_viewport_tool("bevy.transform", |_| transform_gizmo::handles());
+        scene_icons::install(app);
+        // Icons come first, so that the gizmo stays on top of them.
+        app.register_viewport_tool("bevy.icons", |_| scene_icons::layer())
+            .register_viewport_tool("bevy.transform", |_| transform_gizmo::handles());
         crate::commands::register(
             &mut app
                 .world_mut()

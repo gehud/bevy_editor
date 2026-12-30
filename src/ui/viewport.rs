@@ -43,6 +43,9 @@ pub fn viewport_content(index: u8, overlays: Vec<Box<dyn Scene>>) -> impl Scene 
             ViewportSlot(index)
             on(super::drop_scene_asset)
             on(crate::scene_selection::pick_scene)
+            on(crate::scene_selection::start_area)
+            on(crate::scene_selection::drag_area)
+            on(crate::scene_selection::finish_area)
             Children [ @axis_gizmo() -- {overlays} ]
         ]
     }

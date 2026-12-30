@@ -4,12 +4,12 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::{
     asset::RenderAssetUsages,
-    camera::visibility::RenderLayers,
+    camera::{primitives::Aabb, visibility::RenderLayers},
     light::NotShadowCaster,
     mesh::{Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef},
     pbr::{MaterialPipeline, MaterialPipelineKey},
     picking::{
-        events::PointerClick,
+        events::{PointerClick, PointerDrag, PointerDragEnd, PointerDragStart},
         mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings, RayCastVisibility},
     },
     prelude::*,
@@ -44,7 +44,8 @@ pub(crate) struct SceneSelectionPlugin;
 
 impl Plugin for SceneSelectionPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(MaterialPlugin::<OutlineMaterial>::default())
+        app.init_resource::<AreaSelection>()
+            .add_plugins(MaterialPlugin::<OutlineMaterial>::default())
             .add_systems(Startup, setup_outline_material)
             .add_systems(
                 PostUpdate,
@@ -63,10 +64,14 @@ pub(crate) fn pick_scene(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     members: Query<&InstanceMember>,
+    area: Res<AreaSelection>,
+    mut last: Local<Option<Vec2>>,
     mut ray_cast: MeshRayCast,
     mut selection: ResMut<Selection>,
 ) {
-    if click.button != PointerButton::Primary
+    if area.active()
+        || keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
+        || click.button != PointerButton::Primary
         || click.original_event_target() != click.entity
         || mouse.any_pressed([MouseButton::Right, MouseButton::Middle])
     {
@@ -92,8 +97,31 @@ pub(crate) fn pick_scene(
         ray,
         &MeshRayCastSettings::default()
             .with_visibility(RayCastVisibility::Visible)
+            .never_early_exit()
             .with_filter(&filter),
     );
+    let instance_root = |entity| members.get(entity).ok().map(|member| member.root);
+    let position = click.pointer.position;
+    let same_place = last
+        .replace(position)
+        .is_some_and(|last| last.distance(position) < SAME_PLACE);
+    let hits: Vec<_> = hits.iter().map(|&(entity, _)| entity).collect();
+    // Clicking the same place again goes on to what is behind.
+    let hit = if same_place {
+        next_target(&hits, &selection, instance_root)
+    } else {
+        hits.first()
+            .map(|&entity| click_target(entity, &selection, instance_root))
+    };
+    apply_click(&mut selection, hit, &keys);
+}
+
+/// Changes the selection as a click on `hit` does, with Ctrl to toggle and Shift to add.
+pub(crate) fn apply_click(
+    selection: &mut Selection,
+    hit: Option<Entity>,
+    keys: &ButtonInput<KeyCode>,
+) {
     let toggle = keys.any_pressed([
         KeyCode::ControlLeft,
         KeyCode::ControlRight,
@@ -101,17 +129,207 @@ pub(crate) fn pick_scene(
         KeyCode::SuperRight,
     ]);
     let add = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let hit = hits.first().map(|&(entity, _)| {
-        click_target(entity, &selection, |entity| {
-            members.get(entity).ok().map(|member| member.root)
-        })
-    });
     match hit {
         Some(entity) if toggle => selection.toggle(entity),
         Some(entity) if add => selection.add(entity),
         Some(entity) => selection.select(entity),
         None if !toggle && !add => selection.clear(),
         None => {}
+    }
+}
+
+/// How far the pointer may move between clicks that cycle through overlapping objects.
+const SAME_PLACE: f32 = 4.0;
+
+/// The object after the selected one, from front to back. A linked scene comes before its part.
+fn next_target(
+    hits: &[Entity],
+    selection: &Selection,
+    instance_root: impl Fn(Entity) -> Option<Entity>,
+) -> Option<Entity> {
+    let mut targets = Vec::new();
+    for &hit in hits {
+        let mut root = hit;
+        while let Some(parent) = instance_root(root) {
+            root = parent;
+        }
+        for target in [root, hit] {
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+        }
+    }
+    let next = selection
+        .primary()
+        .and_then(|primary| targets.iter().position(|&target| target == primary))
+        .map_or(0, |index| (index + 1) % targets.len());
+    targets.get(next).copied()
+}
+
+/// A rectangle dragged in a viewport to select what is inside.
+#[derive(Resource, Default)]
+pub(crate) struct AreaSelection(Option<Area>);
+
+struct Area {
+    viewport: Entity,
+    start: Vec2,
+    /// The node that shows the rectangle.
+    node: Option<Entity>,
+}
+
+impl AreaSelection {
+    fn active(&self) -> bool {
+        self.0.as_ref().is_some_and(|area| area.node.is_some())
+    }
+}
+
+/// Distance the pointer has to move before a press becomes an area.
+const AREA_THRESHOLD: f32 = 5.0;
+
+pub(crate) fn start_area(
+    drag: On<PointerDragStart>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut area: ResMut<AreaSelection>,
+) {
+    let on_viewport = drag.original_event_target() == drag.entity;
+    if on_viewport
+        && drag.button == PointerButton::Primary
+        && !keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
+    {
+        area.0 = Some(Area {
+            viewport: drag.entity,
+            start: drag.pointer.position,
+            node: None,
+        });
+    }
+}
+
+pub(crate) fn drag_area(
+    drag: On<PointerDrag>,
+    mut area: ResMut<AreaSelection>,
+    mut nodes: Query<&mut Node>,
+    mut commands: Commands,
+) {
+    let Some(area) = area
+        .0
+        .as_mut()
+        .filter(|area| area.viewport == drag.entity && drag.button == PointerButton::Primary)
+    else {
+        return;
+    };
+    let end = drag.pointer.position;
+    if area.node.is_none() && end.distance(area.start) < AREA_THRESHOLD {
+        return;
+    }
+    let rect = Rect::from_corners(area.start, end);
+    if let Some(mut node) = area.node.and_then(|node| nodes.get_mut(node).ok()) {
+        node.left = px(rect.min.x);
+        node.top = px(rect.min.y);
+        node.width = px(rect.width());
+        node.height = px(rect.height());
+        return;
+    }
+    let node = commands.spawn((
+        Name::new("Area Selection"),
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(rect.min.x),
+            top: px(rect.min.y),
+            width: px(rect.width()),
+            height: px(rect.height()),
+            border: UiRect::all(px(1)),
+            ..default()
+        },
+        BackgroundColor(editor_colors::ACCENT.with_alpha(0.15)),
+        BorderColor::all(editor_colors::ACCENT),
+        GlobalZIndex(90),
+        Pickable::IGNORE,
+    ));
+    area.node = Some(node.id());
+}
+
+type AreaTargets<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static GlobalTransform,
+        Option<&'static Aabb>,
+        Option<&'static InheritedVisibility>,
+        Has<Children>,
+    ),
+    (SceneFilter, Without<Node>),
+>;
+
+#[expect(clippy::too_many_arguments, reason = "a Bevy observer")]
+pub(crate) fn finish_area(
+    drag: On<PointerDragEnd>,
+    viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
+    targets: AreaTargets,
+    members: Query<&InstanceMember>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut area: ResMut<AreaSelection>,
+    mut selection: ResMut<Selection>,
+    mut commands: Commands,
+) {
+    if drag.button != PointerButton::Primary {
+        return;
+    }
+    let Some(area) = area.0.take_if(|area| area.viewport == drag.entity) else {
+        return;
+    };
+    let Some(node) = area.node else {
+        return;
+    };
+    commands.entity(node).despawn();
+    let Some((camera, view, origin, ratio)) =
+        viewports
+            .get(drag.entity)
+            .ok()
+            .and_then(|(viewport, node, transform)| {
+                let (camera, view) = cameras.get(viewport.camera?).ok()?;
+                let size = node.size() * node.inverse_scale_factor();
+                let origin = transform.translation * node.inverse_scale_factor() - size / 2.0;
+                Some((camera, view, origin, size / camera.logical_viewport_size()?))
+            })
+    else {
+        return;
+    };
+    let rect = Rect::from_corners(area.start - origin, drag.pointer.position - origin);
+    let mut found = Vec::new();
+    for (entity, transform, bounds, visible, has_children) in &targets {
+        // Groups are not visible themselves.
+        if visible.is_some_and(|visible| !visible.get()) || (bounds.is_none() && has_children) {
+            continue;
+        }
+        let center = bounds.map_or(Vec3::ZERO, |bounds| bounds.center.into());
+        let inside = camera
+            .world_to_viewport(view, transform.transform_point(center))
+            .is_ok_and(|point| rect.contains(point * ratio));
+        if inside {
+            let mut target = entity;
+            while let Ok(member) = members.get(target) {
+                target = member.root;
+            }
+            if !found.contains(&target) {
+                found.push(target);
+            }
+        }
+    }
+    let keep = keys.any_pressed([
+        KeyCode::ShiftLeft,
+        KeyCode::ShiftRight,
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::SuperLeft,
+        KeyCode::SuperRight,
+    ]);
+    if !keep {
+        selection.clear();
+    }
+    for entity in found {
+        selection.add(entity);
     }
 }
 
@@ -359,6 +577,17 @@ mod tests {
         selection.select(other);
         assert_eq!(click_target(part, &selection, instance_root), root);
         assert_eq!(click_target(other, &selection, instance_root), other);
+
+        // Repeated clicks at one place: instance, part, what is behind, and around again.
+        let hits = [part, other];
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            let next = next_target(&hits, &selection, instance_root).unwrap();
+            selection.select(next);
+            order.push(next);
+        }
+        assert_eq!(order, [root, part, other, root]);
+        assert_eq!(next_target(&[], &selection, instance_root), None);
     }
 
     #[test]

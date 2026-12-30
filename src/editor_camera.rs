@@ -8,6 +8,7 @@
 //! | Shift (while flying)        | Move faster                                    |
 //! | Scroll (while flying)       | Change flying speed                            |
 //! | Hold middle mouse button    | Pan                                            |
+//! | Alt + left mouse button     | Orbit around the selection                     |
 //! | Scroll                      | Dolly in perspective, zoom in orthographic    |
 //! | F                           | Frame the selected entities                    |
 //!
@@ -76,7 +77,15 @@ impl Plugin for EditorCameraPlugin {
                 Update,
                 (
                     attach_viewport_cameras,
-                    (begin_end_navigation, fly, pan, dolly, frame_selection).chain(),
+                    (
+                        begin_end_navigation,
+                        fly,
+                        pan,
+                        orbit,
+                        dolly,
+                        frame_selection,
+                    )
+                        .chain(),
                 ),
             )
             // After layout, so a viewport that just became visible renders in the same frame
@@ -197,6 +206,7 @@ fn resume_perspective(transform: &mut Transform, fly: &FlyCamera, projection: &m
 enum NavigationMode {
     Fly,
     Pan,
+    Orbit,
 }
 
 impl NavigationMode {
@@ -204,6 +214,7 @@ impl NavigationMode {
         match self {
             NavigationMode::Fly => MouseButton::Right,
             NavigationMode::Pan => MouseButton::Middle,
+            NavigationMode::Orbit => MouseButton::Left,
         }
     }
 }
@@ -426,6 +437,7 @@ pub fn viewport_ray(
 /// is released.
 fn begin_end_navigation(
     mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
     mut navigation: ResMut<Navigation>,
@@ -438,6 +450,10 @@ fn begin_end_navigation(
                 NavigationMode::Fly
             } else if mouse.just_pressed(MouseButton::Middle) {
                 NavigationMode::Pan
+            } else if mouse.just_pressed(MouseButton::Left)
+                && keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
+            {
+                NavigationMode::Orbit
             } else {
                 return;
             };
@@ -537,6 +553,50 @@ fn pan(
     };
     let offset = transform.left() * motion.delta.x * step + transform.up() * motion.delta.y * step;
     transform.translation += offset;
+}
+
+/// Turns around the selection, or around the point in the middle of the view.
+fn orbit(
+    motion: Res<AccumulatedMouseMotion>,
+    navigation: Res<Navigation>,
+    selection: Res<Selection>,
+    targets: Query<&GlobalTransform, SceneFilter>,
+    mut cameras: Query<(&mut Transform, &mut FlyCamera)>,
+) {
+    let Some((NavigationMode::Orbit, camera)) = navigation.active else {
+        return;
+    };
+    let Ok((mut transform, mut fly)) = cameras.get_mut(camera) else {
+        return;
+    };
+    if motion.delta == Vec2::ZERO {
+        return;
+    }
+    let mut centers = selection
+        .entities()
+        .iter()
+        .filter_map(|&entity| targets.get(entity).ok())
+        .map(GlobalTransform::translation)
+        .peekable();
+    let pivot = if centers.peek().is_some() {
+        let (sum, count) = centers.fold((Vec3::ZERO, 0.0), |(sum, count), center| {
+            (sum + center, count + 1.0)
+        });
+        sum / count
+    } else {
+        transform.translation + transform.forward() * fly.orbit_distance
+    };
+    orbit_by(&mut transform, &mut fly, pivot, motion.delta);
+}
+
+/// The pivot keeps its place on the screen.
+fn orbit_by(transform: &mut Transform, fly: &mut FlyCamera, pivot: Vec3, pixels: Vec2) {
+    fly.yaw -= pixels.x * LOOK_SENSITIVITY * 2.0;
+    fly.pitch = (fly.pitch - pixels.y * LOOK_SENSITIVITY * 2.0).clamp(-MAX_PITCH, MAX_PITCH);
+    let rotation = fly.rotation();
+    let offset = transform.rotation.inverse() * (transform.translation - pivot);
+    transform.translation = pivot + rotation * offset;
+    transform.rotation = rotation;
 }
 
 /// Scroll dollies a perspective camera or adjusts the scale of an orthographic view.
@@ -806,5 +866,20 @@ mod tests {
         assert!(transform.right().dot(Vec3::X) > 0.999);
         assert!(transform.translation.x.abs() < 1e-3 && transform.translation.z.abs() < 1e-2);
         assert!(transform.translation.y > 0.0);
+    }
+
+    #[test]
+    fn orbiting_keeps_the_pivot_in_place_on_the_screen() {
+        let pivot = Vec3::new(1.0, 2.0, 3.0);
+        let mut transform = Transform::from_xyz(5.0, 6.0, 9.0).looking_at(Vec3::ZERO, Vec3::Y);
+        let mut fly = FlyCamera::from_transform(&transform);
+        let seen =
+            |transform: &Transform| transform.rotation.inverse() * (pivot - transform.translation);
+        let before = seen(&transform);
+        orbit_by(&mut transform, &mut fly, pivot, Vec2::new(120.0, -45.0));
+        assert!(seen(&transform).abs_diff_eq(before, 1e-4));
+        assert!(transform.right().y.abs() < 1e-5, "the horizon stays level");
+        orbit_by(&mut transform, &mut fly, pivot, Vec2::new(0.0, 1e6));
+        assert!(transform.is_finite());
     }
 }
