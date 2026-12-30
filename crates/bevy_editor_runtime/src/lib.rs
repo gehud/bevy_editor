@@ -39,6 +39,10 @@ pub mod project;
 pub mod scene;
 #[doc(hidden)]
 pub mod session;
+#[doc(hidden)]
+pub mod sprites;
+#[doc(hidden)]
+pub mod tilemap;
 
 use std::path::Path;
 
@@ -53,6 +57,8 @@ pub use game::PROJECT_ENV;
 pub use game::{GameUpdate, configure_game};
 pub use model_materials::ModelMaterials;
 pub use project::ProjectRoot;
+pub use sprites::{Playback, SheetGrid, SpriteAnimation, SpriteAnimationTime, SpriteSheet};
+pub use tilemap::Tilemap;
 
 /// Runs the game in `root`: the runtime first, then the project's `shared` and `runtime` plugins.
 ///

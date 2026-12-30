@@ -452,7 +452,7 @@ This works, and a test covers it.
 
 - [x] 2D viewport with sprite selection, pixel grid, depth ordering and snapping.
 - [ ] Sprite sheets, nine-slice sprites and frame animation.
-- [ ] Tilemap painting. Bevy's `TilemapChunk` can draw the result.
+- [x] Tilemap painting with Bevy's `TilemapChunk`.
 - [ ] Draw game UI on a canvas at chosen screen sizes. It is saved and editable today, but visible
   only during Play.
 - [ ] Select, move and resize UI nodes, with help for flex and grid layouts.

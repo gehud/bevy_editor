@@ -15,6 +15,11 @@ use crate::{
 };
 
 pub const PROJECT_ENV: &str = "BEVY_EDITOR_GAME_PROJECT";
+/// Set this environment variable to a `.png` path to have the game save a picture of its window
+/// after two seconds and exit.
+const SCREENSHOT_ENV: &str = "BEVY_EDITOR_GAME_SCREENSHOT";
+/// The width and height of the window for the picture, such as `1280x720`.
+const SCREENSHOT_SIZE_ENV: &str = "BEVY_EDITOR_GAME_SCREENSHOT_SIZE";
 
 #[derive(Resource)]
 pub(crate) struct SceneLoadFailed;
@@ -33,6 +38,43 @@ fn run_game_update(world: &mut World) {
         .is_some_and(session::Pause::skips_frame);
     if !paused && !world.contains_resource::<SceneLoadFailed>() {
         world.run_schedule(GameUpdate);
+    }
+}
+
+fn take_screenshot(
+    time: Res<Time<Real>>,
+    mut windows: Query<&mut Window>,
+    mut state: Local<u8>,
+    mut commands: Commands,
+    mut exit: MessageWriter<AppExit>,
+) {
+    use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+
+    let Some(path) = env::var_os(SCREENSHOT_ENV) else {
+        return;
+    };
+    match *state {
+        0 => {
+            let size = env::var(SCREENSHOT_SIZE_ENV).unwrap_or_default();
+            if let Some((width, height)) = size.split_once('x')
+                && let (Ok(width), Ok(height)) = (width.parse(), height.parse())
+            {
+                for mut window in &mut windows {
+                    window.resolution.set(width, height);
+                }
+            }
+            *state = 1;
+        }
+        1 if time.elapsed_secs() > 2.0 => {
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk(std::path::PathBuf::from(path)));
+            *state = 2;
+        }
+        2 if time.elapsed_secs() > 3.0 => {
+            exit.write(AppExit::Success);
+        }
+        _ => {}
     }
 }
 
@@ -73,6 +115,9 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
         crate::mipmaps::add_systems(app);
     }
     crate::environment::add_systems::<()>(app);
+    crate::sprites::add_systems(app);
+    crate::tilemap::add_systems(app);
+    app.add_systems(GameUpdate, crate::sprites::play_sprites);
     app.add_systems(Startup, crate::primitives::register);
     app.register_type::<animation::TransformClip>()
         .add_systems(GameUpdate, animation::play_scene_clips)
@@ -83,6 +128,9 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
         .insert_after(SpawnScene, RunGameUpdate);
     if env::var_os(session::SESSION_ENV).is_some() {
         session::connect(app);
+    }
+    if env::var_os(SCREENSHOT_ENV).is_some() {
+        app.add_systems(Update, take_screenshot);
     }
     app.add_systems(PostStartup, move |world: &mut World| {
         if let Err(error) = scene::load_game_scene(world, &scene) {

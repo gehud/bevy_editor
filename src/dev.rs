@@ -10,8 +10,8 @@ use bevy::{
 pub const SCREENSHOT_ENV: &str = "BEVY_EDITOR_SCREENSHOT";
 
 /// Commands to run before the screenshot, by ID and separated by commas. `asset:<path>` selects
-/// an asset, `mark:<path>` marks an entry of the Assets panel, `select:<name>` selects an object, and
-/// `assign:<path>` gives the selected object a material. `press:<x>:<y>`, `move:<x>:<y>` and
+/// an asset, `mark:<path>` marks an entry of the Assets panel, `open:<file>` opens a scene,
+/// `panel:<id>` shows a panel, `select:<name>` selects an object, and `assign:<path>` gives the selected object a material. `press:<x>:<y>`, `move:<x>:<y>` and
 /// `release:<x>:<y>` use the left mouse button at a place in the window, and `right:<x>:<y>` clicks
 /// the right one.
 const COMMANDS_ENV: &str = "BEVY_EDITOR_SCREENSHOT_COMMANDS";
@@ -58,6 +58,10 @@ fn capture_screenshot(
                 use_pointer(world, action, place);
             } else if let Some(path) = id.strip_prefix("asset:") {
                 crate::ui::show_asset(world, path.to_owned().into());
+            } else if let Some(path) = id.strip_prefix("open:") {
+                crate::scene_file::open_tab(world, std::path::Path::new(path));
+            } else if let Some(panel) = id.strip_prefix("panel:") {
+                crate::ui::show_panel(world, panel);
             } else if let Some(name) = id.strip_prefix("select:") {
                 let mut names = world.query::<(Entity, &Name)>();
                 let found = names.iter(world).find(|(_, found)| found.as_str() == name);

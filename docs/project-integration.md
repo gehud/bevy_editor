@@ -352,6 +352,24 @@ can be clicked and dragged directly. Transparent pixels of a sprite do not count
 objects move to multiples of the step in the toolbar, which the grid shows too. **]** and **[** move the
 selected objects in front of or behind the next one, by changing their Z position.
 
+### Sprite sheets and frame animation
+
+Add a `SpriteSheet` component to a sprite or a UI image to show one frame of an image with several. Its
+grid has columns, rows, a margin and a spacing. The **Tiles** panel shows the image. **Slice into pixels**
+fills in the grid for frames of a common size, and a click chooses the frame. `SpriteAnimation` plays a
+range of frames. Click the first one and Shift+click the last one. **View → Preview Sprite Animations**
+plays them in the editor. In a game they stand still while the editor pauses it, and game code can change
+`frame`, `first`, `last` and `playing`.
+
+### Tilemaps
+
+**Add Entity → 2D → Tilemap** makes a `Tilemap`. Choose its image in the Inspector and slice it in the
+Tiles panel. Then press **B**, pick a tile and paint in a 2D view. There are brushes to paint, erase, draw
+rectangles, fill areas and pick a tile from the map. Each stroke is one step of undo, and Escape cancels
+one. A scene file stores one line of text for each row, so changes to a map can be compared and merged.
+Use one tilemap for each layer, with different Z positions. In game code, `Tilemap::cell_at`, `tile` and
+`set_tile` answer what is at a place and change it.
+
 ## Sky, fog and post-processing
 
 **Add Entity → Environment** adds an entity with a `SceneEnvironment` component. It gives every 3D

@@ -125,7 +125,7 @@ pub(crate) fn pick_scene(
     mut selection: ResMut<Selection>,
 ) {
     if area.active()
-        || tools.moved()
+        || tools.is_pointer_used()
         || keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
         || click.button != PointerButton::Primary
         || click.original_event_target() != click.entity
@@ -232,6 +232,7 @@ pub(crate) fn start_area(
     if on_viewport
         && drag.button == PointerButton::Primary
         && !keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
+        && !tools.is_pointer_used()
         && !(tools.drags_objects(&keys)
             && !picker.grab(drag.entity, drag.pointer.position).is_empty())
     {

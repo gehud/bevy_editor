@@ -48,6 +48,8 @@ pub fn viewport_content(index: u8, overlays: Vec<Box<dyn Scene>>) -> impl Scene 
             on(super::drop_image)
             on(transform_gizmo::begin_body_drag)
             on(transform_gizmo::drag_handle)
+            on(super::tiles::begin_stroke)
+            on(super::tiles::continue_stroke)
             on(crate::scene_selection::pick_scene)
             on(crate::scene_selection::start_area)
             on(crate::scene_selection::drag_area)

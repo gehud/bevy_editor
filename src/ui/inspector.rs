@@ -37,6 +37,7 @@ use bevy::{
     platform::collections::HashSet,
     prelude::*,
     reflect::{ReflectRef, TypeRegistry},
+    sprite_render::{TilemapChunk, TilemapChunkMaterial, TilemapChunkTileData},
     text::EditableText,
     ui::{Checked, InteractionDisabled, UiGlobalTransform},
     ui_widgets::{Activate, Button, ScrollArea, ValueChange},
@@ -345,6 +346,17 @@ pub(super) fn sync_inspector(
                 ]
                 .contains(&id)
             }) {
+                continue;
+            }
+            let from_tilemap = [
+                TypeId::of::<TilemapChunk>(),
+                TypeId::of::<TilemapChunkTileData>(),
+                TypeId::of::<Mesh2d>(),
+                TypeId::of::<MeshMaterial2d<TilemapChunkMaterial>>(),
+            ];
+            if entity.contains::<bevy_editor_runtime::Tilemap>()
+                && info.type_id().is_some_and(|id| from_tilemap.contains(&id))
+            {
                 continue;
             }
             // Internal components of the engine that cannot be shown either.

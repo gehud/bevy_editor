@@ -277,6 +277,7 @@ pub(crate) fn show_panel(world: &mut World, id: &str) {
     let Some(panel) = panels.ids().find(|panel| panels.get(*panel).id == id) else {
         return;
     };
+    let assets = panels.ids().find(|panel| panels.get(*panel).id == "assets");
     let mut dock = world.resource_mut::<DockLayout>();
     if let Some(leaf) = dock.leaf_of(panel) {
         if let super::dock::DockNode::Leaf { tabs, .. } = dock.node(leaf)
@@ -285,7 +286,9 @@ pub(crate) fn show_panel(world: &mut World, id: &str) {
             dock.activate(leaf, index);
         }
     } else {
-        let leaf = dock.first_leaf();
+        // Most of these panels are wide.
+        let leaf = assets.and_then(|assets| dock.leaf_of(assets));
+        let leaf = leaf.unwrap_or_else(|| dock.first_leaf());
         dock.add_panel(panel, leaf);
     }
 }

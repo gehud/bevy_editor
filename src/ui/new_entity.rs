@@ -1,7 +1,7 @@
 //! **Add Entity**: lights, cameras, shapes, 2D and UI entities with sensible defaults.
 
 use bevy::prelude::*;
-use bevy_editor_runtime::{SceneEnvironment, primitives};
+use bevy_editor_runtime::{SceneEnvironment, SpriteAnimation, SpriteSheet, Tilemap, primitives};
 
 use crate::{editing::Selection, scene_edit::SceneEdit};
 
@@ -72,6 +72,13 @@ pub(crate) const PRESETS: &[Preset] = presets! {
         Sprite::from_color(Color::WHITE, Vec2::splat(100.0)),
         Transform::default(),
     );
+    "2D", "Animated Sprite" => (
+        Sprite::default(),
+        SpriteSheet::default(),
+        SpriteAnimation::default(),
+        Transform::default(),
+    );
+    "2D", "Tilemap" => Tilemap::default();
     "2D", "Text 2D" => (Text2d::new("Text"), Transform::default());
     "UI", "UI Node" => Node { width: px(200), height: px(100), ..default() };
     "UI", "UI Text" => Text::new("Text");

@@ -36,6 +36,7 @@ mod scene_icons;
 mod shortcuts;
 mod status_bar;
 mod style;
+mod tiles;
 mod title_bar;
 mod transform_gizmo;
 mod view_menu;
@@ -79,6 +80,7 @@ pub(crate) use project_menu::{
 };
 pub(crate) use shortcuts::open as open_shortcuts;
 pub(crate) use style::colors as editor_colors;
+pub(crate) use tiles::{paint_tiles, toggle_animation_preview};
 pub(crate) use transform_gizmo::{Tool, Tools, set_tool, toggle_local_axes, toggle_snapping};
 pub(crate) use view_menu::toggle_wireframe;
 pub(crate) use viewport::add_viewport;
@@ -263,6 +265,9 @@ impl Plugin for EditorUiPlugin {
         inspector::register_extensions(app);
         app.register_editor_panel("bevy.history", "History", history::content);
         animation::register(app);
+        tiles::register(app);
+        bevy_editor_runtime::sprites::add_systems(app);
+        bevy_editor_runtime::tilemap::add_systems(app);
         app.add_plugins((FeathersPlugins, bevy_ui_svg::SvgPlugin, dock::DockPlugin))
             .add_plugins(asset_browser::AssetBrowserPlugin)
             .insert_resource(UiTheme(editor_theme()))

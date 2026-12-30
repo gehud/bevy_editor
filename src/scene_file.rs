@@ -1116,15 +1116,38 @@ pub(crate) fn discard_derived_scene_components(
 /// Sprites and tilemaps bake their render geometry after loading. Their authored
 /// components are the source of truth, while ordinary Mesh2d entities keep their handles.
 pub(crate) fn strip_generated_2d_render_data(world: &World, scene: &mut DynamicWorld) {
-    use bevy::sprite_render::{TilemapChunk, TilemapChunkMaterial};
+    use bevy::{
+        reflect::ReflectMut,
+        sprite_render::{TilemapChunk, TilemapChunkMaterial, TilemapChunkTileData},
+    };
 
     for entry in &mut scene.entities {
+        if (world.get::<bevy_editor_runtime::SpriteSheet>(entry.entity)).is_some() {
+            // The part of the image to show comes from the sheet's frame.
+            for component in &mut entry.components {
+                if (component.represents::<Sprite>() || component.represents::<ImageNode>())
+                    && let ReflectMut::Struct(fields) = component.reflect_mut()
+                    && let Some(rect) = fields.field_mut("rect")
+                {
+                    rect.apply(&None::<Rect>);
+                }
+            }
+        }
         if world.get::<Sprite>(entry.entity).is_some() {
             entry.components.retain(|component| {
                 !component.represents::<Mesh2d>()
                     && !component.represents::<MeshMaterial2d<SpriteMeshMaterial>>()
             });
         } else if world.get::<TilemapChunk>(entry.entity).is_some() {
+            let painted = world
+                .get::<bevy_editor_runtime::Tilemap>(entry.entity)
+                .is_some();
+            if painted {
+                entry.components.retain(|component| {
+                    !component.represents::<TilemapChunk>()
+                        && !component.represents::<TilemapChunkTileData>()
+                });
+            }
             entry.components.retain(|component| {
                 !component.represents::<Mesh2d>()
                     && !component.represents::<MeshMaterial2d<TilemapChunkMaterial>>()

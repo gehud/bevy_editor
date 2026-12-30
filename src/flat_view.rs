@@ -54,7 +54,7 @@ impl Plugin for FlatViewPlugin {
 }
 
 #[derive(Default, Reflect, GizmoConfigGroup)]
-struct FlatGizmos;
+pub(crate) struct FlatGizmos;
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 struct FlatGridMaterial {

@@ -46,6 +46,8 @@ pub fn register_scene_loader(app: &mut App) {
     crate::material::register(app);
     crate::model_materials::register(app);
     app.register_type::<crate::environment::SceneEnvironment>();
+    crate::sprites::register(app);
+    crate::tilemap::register(app);
     register_ui_camera_mapping(app);
 }
 

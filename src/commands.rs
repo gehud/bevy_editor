@@ -176,7 +176,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 65] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 67] = [
         (
             "File",
             "bevy.new-scene",
@@ -325,6 +325,20 @@ pub(crate) fn register(extensions: &mut Extensions) {
             "Scale Tool",
             Some(key(KeyR)),
             |world| ui::set_tool(world, Tool::Scale),
+        ),
+        (
+            "View",
+            "bevy.tool-paint",
+            "Paint Tiles",
+            Some(key(KeyB)),
+            ui::paint_tiles,
+        ),
+        (
+            "View",
+            "bevy.preview-animations",
+            "Play Sprite Animations",
+            None,
+            ui::toggle_animation_preview,
         ),
         (
             "View",

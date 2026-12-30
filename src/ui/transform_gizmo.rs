@@ -55,6 +55,8 @@ pub(crate) enum Tool {
     Move,
     Rotate,
     Scale,
+    /// Paints the selected tilemap, see [`super::tiles`].
+    Paint,
 }
 
 #[derive(Resource)]
@@ -107,18 +109,23 @@ impl Tools {
             ])
     }
 
-    /// Whether the pointer is moving an object by its body.
-    pub(crate) fn moved(&self) -> bool {
-        self.drag
-            .as_ref()
-            .is_some_and(|drag| drag.body == Some(true))
+    pub(crate) fn is(&self, tool: Tool) -> bool {
+        self.tool == tool
+    }
+
+    /// Whether the pointer does something else than selecting.
+    pub(crate) fn is_pointer_used(&self) -> bool {
+        self.tool == Tool::Paint
+            || self
+                .drag
+                .as_ref()
+                .is_some_and(|drag| drag.body == Some(true))
     }
 
     fn step(&self, flat: bool) -> f32 {
         match self.tool {
-            Tool::Select | Tool::Move if flat => self.flat_step,
-            Tool::Select => self.move_step,
-            Tool::Move => self.move_step,
+            Tool::Select | Tool::Move | Tool::Paint if flat => self.flat_step,
+            Tool::Select | Tool::Move | Tool::Paint => self.move_step,
             Tool::Rotate => self.rotate_step,
             Tool::Scale => self.scale_step,
         }
@@ -313,8 +320,8 @@ fn change_snap_step(
         .get(event.source)
         .is_ok_and(|step| is_flat(step, &viewports, &flat));
     match tools.tool {
-        Tool::Select | Tool::Move if flat => tools.flat_step = event.value,
-        Tool::Select | Tool::Move => tools.move_step = event.value,
+        Tool::Select | Tool::Move | Tool::Paint if flat => tools.flat_step = event.value,
+        Tool::Select | Tool::Move | Tool::Paint => tools.move_step = event.value,
         Tool::Rotate => tools.rotate_step = event.value,
         Tool::Scale => tools.scale_step = event.value,
     }
@@ -738,7 +745,7 @@ fn begin_drag(
     let (pivot, basis) = gizmo_frame(&tools, &selection, &targets, global);
     let axis = basis * AXES[handle.axis % 3];
     let kind = match handle.tool {
-        Tool::Select => return,
+        Tool::Select | Tool::Paint => return,
         Tool::Move if PLANES.contains(&handle.axis) => {
             let Some(ray) = viewport_ray(pointer, viewport, node, transform, &cameras) else {
                 return;
