@@ -233,6 +233,32 @@ The sample editor plugin registers **Sample Tools** and a custom **Health** edit
 **Restore full health** button edits the selected entity through scene history.
 [Sample editor plugin](../examples/sample_project/src/editor.rs)
 
+## Materials
+
+**New Material…** in the Assets panel creates a `.mat.ron` file. Select it to edit it in the
+Inspector. Every change shows in the viewports and is saved at once, and undo works while the
+material is shown. To start from a material of a model, select that material and use **New Material
+from This…**.
+
+Drag a material onto an object in a viewport or the Scene Tree to assign it. On a part of a model,
+the model gets a `ModelMaterials` component, which replaces materials by the name they have in the
+model file. The replacements stay when you export the model again, as long as the names do.
+
+A file holds only the fields of Bevy's `StandardMaterial` that differ from the defaults:
+
+```ron
+// bevy_editor_material_version 1
+(
+    base_color_texture: Some(Path("project://textures/brick.png")),
+    normal_map_texture: Some(Path("project://textures/brick-normal.png")),
+    perceptual_roughness: 0.9,
+)
+```
+
+Games that start through `bevy_editor_runtime::run` can load these files as `StandardMaterial`.
+Textures that hold numbers, such as normal maps, are loaded without sRGB conversion. If the same
+image was loaded for a color first, Bevy keeps that version until the program restarts.
+
 ## Game UI, sprites and transform clips
 
 Scene documents include game UI nodes, sprites and entities with no transform. Loaded

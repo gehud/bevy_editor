@@ -20,7 +20,7 @@ All of this has to stay responsive with 10,000 entities in a scene.
 
 ## Status at a glance
 
-Fourteen milestones are complete and ten are pending. Milestone numbers never change, so
+Fifteen milestones are complete and nine are pending. Milestone numbers never change, so
 they can be used in issues and commits.
 
 ### Completed
@@ -38,6 +38,7 @@ they can be used in issues and commits.
 | [M9 Project setup and Play](#m9-project-setup-and-play) | 5 |
 | [M10 Extension API](#m10-extension-api) | 1 |
 | [M11 Transform clips](#m11-transform-clips) | 1 |
+| [M12 Stabilize the baseline](#m12-stabilize-the-baseline) | In the others |
 | [M13 Split the runtime from the editor](#m13-split-the-runtime-from-the-editor) | 0 |
 | [M14 Large scenes](#m14-large-scenes) | 1 |
 | [M15 Rust iteration and scene compatibility](#m15-rust-iteration-and-scene-compatibility) | 5 |
@@ -49,10 +50,9 @@ listed as tasks in the pending milestones.
 
 | Milestone | Size | Needs | Suggested version |
 | --- | --- | --- | --- |
-| [M12 Stabilize the baseline](#m12-stabilize-the-baseline) (in progress) | M | | 0.2 |
-| [M16 Everyday scene editing](#m16-everyday-scene-editing) (in progress) | L | M12 | 0.3 |
+| [M16 Everyday scene editing](#m16-everyday-scene-editing) (in progress) | L | | 0.3 |
 | [M17 Play, inspect and debug](#m17-play-inspect-and-debug) (in progress) | L | M13 | 0.3 |
-| [M18 Assets and materials](#m18-assets-and-materials) | XL | M16 | 0.4 |
+| [M18 Assets and materials](#m18-assets-and-materials) (in progress) | XL | M16 | 0.4 |
 | [M19 Reusable scenes](#m19-reusable-scenes) | L | M15, D1 | 0.5 |
 | [M20 2D and UI](#m20-2d-and-ui) | XL | M16 | 0.6 |
 | [M21 Animation](#m21-animation) | XL | M16 | 0.7 |
@@ -72,7 +72,6 @@ them on.
 
 ### Why this order
 
-- **M12 first.** Known defects make everything else hard to judge.
 - **M18 to M21 are the largest block and can be reordered.** Decision D4 settles which comes
   first.
 
@@ -83,12 +82,12 @@ Measured on 2026-12-29 on Linux (Wayland, RTX 3050 laptop GPU, 144 Hz display).
 | Check | Result |
 | --- | --- |
 | Code size | 22,828 lines of Rust in `src`, `crates` and `examples` |
-| `cargo test --workspace` | 107 passed, 0 failed on 2026-12-30 |
+| `cargo test --workspace` | 112 passed, 0 failed on 2026-12-30 |
 | `cargo clippy --workspace --all-targets` | No warnings |
 | `cargo fmt --check` on the workspace crates | Clean |
 | Editor on the sample project | Starts and renders |
 | Sample game | Ran for 12 seconds without errors |
-| Windows and macOS | Not tested, although the code has branches for both |
+| Windows and macOS | Tests pass in CI. Not tried by hand |
 
 The completed list comes from reading the code and running the tests. Not every feature was tried
 by hand.
@@ -304,14 +303,14 @@ Project hygiene:
 - [x] MIT or Apache-2.0 license, and a list of credits.
 - [x] License notice for the interface icons, which are from Lucide.
 - [x] README with a screenshot, setup steps and supported platforms.
-- [ ] CI for formatting, clippy, tests and builds on Linux, Windows and macOS. The
-  [workflow](.github/workflows/ci.yml) runs, but has not passed on every platform yet.
+- [x] [CI](.github/workflows/ci.yml) for formatting, clippy, tests and builds on Linux, Windows and
+  macOS. It passed on all three on 2026-12-30.
 - [x] `Cargo.lock` is committed, so that builds are repeatable.
 - [x] Tests for the Scene Tree, Inspector, Play and project settings.
 - [x] A [screenshot test](examples/sample_project/tests/editor_screenshot.rs) of the whole window.
   It needs a display, so CI does not run it.
 
-**Done when** this list is empty and CI passes on all three platforms.
+Complete since 2026-12-30.
 
 ## Phase 2: Daily tool
 
@@ -400,12 +399,15 @@ changing a value.
 
 **Goal:** go from imported files to a finished-looking scene without other tools or code.
 
-- [ ] Create, edit, preview and save materials, and assign them by dragging. Bevy 0.20 has no file
-  format for standard materials, so one has to be chosen first.
-- [ ] Import several files or folders at once, including by dropping them on the window.
-- [ ] Import audio, fonts and environment maps. The dialog offers images and glTF only.
+- [x] Create, edit, preview and save materials, and assign them by dragging. Bevy 0.20 has no file
+  format for standard materials, so they are saved as
+  [`.mat.ron`](docs/project-integration.md#materials) files.
+- [x] Import several files or folders at once, including by dropping them on the window. Wayland
+  windows do not receive dropped files yet, because the window library lacks it.
+- [x] Import audio, fonts and environment maps.
 - [ ] Texture sampling, mipmap and compression settings.
-- [ ] Replace materials on glTF models, and keep the changes when the model is exported again.
+- [x] Replace materials on glTF models, and keep the changes when the model is exported again.
+- [ ] Replace materials on objects inside a linked scene.
 - [ ] Create, rename and move folders, and move several assets at once.
 - [ ] Thumbnails for scenes, models and materials.
 - [ ] Show where an asset is used, and report unused assets and broken references.

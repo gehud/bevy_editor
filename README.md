@@ -11,7 +11,8 @@ early stage. Keep your scenes under version control.
 
 - Edits 3D scenes in Bevy's `.scn.ron` format, with undo, crash recovery and several scenes open.
 - Shows and edits any reflected component, including the ones from your game.
-- Imports images and glTF models, and updates references when you move or rename an asset.
+- Imports files and folders, and updates references when you move or rename an asset.
+- Creates and edits materials with a live preview.
 - Reuses scenes inside other scenes, with overrides for each instance.
 - Runs the game in its own process with **Play**.
 - Can be extended with your own panels, commands, component editors and viewport tools.
@@ -42,7 +43,7 @@ editor for the controls.
 | Platform | State |
 | --- | --- |
 | Linux | Developed and tested here, on Wayland |
-| Windows, macOS | Supported by the code, not yet tested by hand |
+| Windows, macOS | Tests pass in CI, not yet tried by hand |
 
 ## Develop
 
