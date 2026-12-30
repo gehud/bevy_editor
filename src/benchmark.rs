@@ -26,9 +26,17 @@ enum Phase {
     Scroll,
     Select,
     Drag,
+    /// The `many` folder of the project's assets.
+    Assets,
 }
 
-const PHASES: [Phase; 4] = [Phase::Idle, Phase::Scroll, Phase::Select, Phase::Drag];
+const PHASES: [Phase; 5] = [
+    Phase::Idle,
+    Phase::Scroll,
+    Phase::Select,
+    Phase::Drag,
+    Phase::Assets,
+];
 
 pub(crate) struct BenchmarkPlugin;
 
@@ -101,6 +109,11 @@ fn run(world: &mut World, mut progress: Local<Progress>) {
 fn drive(world: &mut World, phase: Phase, frame: usize) {
     match phase {
         Phase::Idle => {}
+        Phase::Assets => {
+            if world.contains_resource::<crate::ProjectRoot>() {
+                crate::ui::show_project_assets(world);
+            }
+        }
         Phase::Scroll => {
             let mut areas = world
                 .query_filtered::<(&ComputedNode, &mut ScrollPosition), (With<SceneTreeRows>, With<ScrollArea>)>();

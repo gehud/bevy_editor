@@ -20,7 +20,7 @@ All of this has to stay responsive with 10,000 entities in a scene.
 
 ## Status at a glance
 
-Twelve milestones are complete and twelve are pending. Milestone numbers never change, so
+Thirteen milestones are complete and eleven are pending. Milestone numbers never change, so
 they can be used in issues and commits.
 
 ### Completed
@@ -28,7 +28,7 @@ they can be used in issues and commits.
 | Milestone | Automated tests |
 | --- | ---: |
 | [M1 Editor shell and docking](#m1-editor-shell-and-docking) | 12 |
-| [M2 Scene documents](#m2-scene-documents) | 15 |
+| [M2 Scene documents](#m2-scene-documents) | 16 |
 | [M3 Editing and undo](#m3-editing-and-undo) | 22 |
 | [M4 Scene Tree](#m4-scene-tree) | 1 |
 | [M5 3D viewport](#m5-3d-viewport) | 8 |
@@ -39,6 +39,7 @@ they can be used in issues and commits.
 | [M10 Extension API](#m10-extension-api) | 2 |
 | [M11 Transform clips](#m11-transform-clips) | 1 |
 | [M13 Split the runtime from the editor](#m13-split-the-runtime-from-the-editor) | 0 |
+| [M14 Large scenes](#m14-large-scenes) | 3 |
 
 "Complete" means the listed features exist from the UI down to saved files. Missing parts are
 listed as tasks in the pending milestones.
@@ -48,7 +49,6 @@ listed as tasks in the pending milestones.
 | Milestone | Size | Needs | Suggested version |
 | --- | --- | --- | --- |
 | [M12 Stabilize the baseline](#m12-stabilize-the-baseline) (in progress) | M | | 0.2 |
-| [M14 Large scenes](#m14-large-scenes) | L | M12 | 0.2 |
 | [M15 Rust iteration and scene compatibility](#m15-rust-iteration-and-scene-compatibility) | L | M13 | 0.2 |
 | [M16 Everyday scene editing](#m16-everyday-scene-editing) | L | M12, D2 | 0.3 |
 | [M17 Play, inspect and debug](#m17-play-inspect-and-debug) | L | M13, D2 | 0.3 |
@@ -73,8 +73,6 @@ them on.
 ### Why this order
 
 - **M12 first.** Known defects make everything else hard to judge.
-- **M14 is a measured problem.** The editor drops to 13 frames per second at about 10,000
-  entities.
 - **M15 protects users' work.** Today, renaming a component stops every scene that uses it from
   opening.
 - **D2 before Phase 2.** Bevy is already building an inspector, docking and shared commands, which
@@ -89,7 +87,7 @@ Measured on 2026-12-29 on Linux (Wayland, RTX 3050 laptop GPU, 144 Hz display).
 | Check | Result |
 | --- | --- |
 | Code size | 22,828 lines of Rust in `src`, `crates` and `examples` |
-| `cargo test --workspace` | 79 passed, 0 failed |
+| `cargo test --workspace` | 83 passed, 0 failed |
 | `cargo clippy --workspace --all-targets` | No warnings |
 | `cargo fmt --check` on the workspace crates | Clean |
 | Editor on the sample project | Starts and renders |
@@ -99,18 +97,18 @@ Measured on 2026-12-29 on Linux (Wayland, RTX 3050 laptop GPU, 144 Hz display).
 The completed list comes from reading the code and running the tests. Not every feature was tried
 by hand.
 
-Frame time of an idle editor, from one five-second sample per row in the default development
-profile:
+Frame times with 9,921 entities and the default layout, from the benchmark described in
+[M14](#m14-large-scenes). It ran on 2026-12-30 in the default development profile, before and after
+the Scene Tree stopped creating every row:
 
-| Scene | Layout | Frame time |
-| --- | --- | --- |
-| 621 entities | Default, with the Scene Tree and three viewports | At the 144 Hz refresh rate |
-| 9,921 entities | Default | 76 ms (13 fps) |
-| 9,921 entities | One viewport instead of three | 75 ms (13 fps) |
-| 9,921 entities | Scene Tree closed | 27 ms (37 fps) |
+| Use | Before, median | After, median | After, worst |
+| --- | ---: | ---: | ---: |
+| Idle | 150 ms | 4 ms | 6 ms |
+| Scrolling the Scene Tree | 185 ms | 5 ms | 18 ms |
+| Selecting entities | 166 ms, worst 1,555 ms | 7 ms | 52 ms |
+| Dragging an entity | 180 ms | 5 ms | 13 ms |
 
-The Scene Tree takes about two thirds of the frame. The number of viewports makes no visible
-difference. To repeat the large case, run `LARGE_SCENE_ROOTS=320 cargo run --example large_scene`.
+An idle editor uses about 0.1 CPU cores, down from 1.4.
 
 ## Completed milestones
 
@@ -246,6 +244,19 @@ Code: [animation.rs](crates/bevy_editor_runtime/src/animation.rs), [animation.rs
 Code: [bevy_editor_runtime](crates/bevy_editor_runtime/src/lib.rs), [assets.rs](src/assets.rs),
 [main.rs](examples/sample_project/src/main.rs)
 
+### M14. Large scenes
+
+- [x] The Scene Tree creates only the rows in view, and replaces only rows that changed.
+- [x] An idle editor draws two frames a second instead of redrawing constantly.
+- [x] Messages, questions and file pickers do not freeze the window.
+- [x] Checking linked scenes reads each unchanged file once.
+- [x] Undo keeps 1,000 steps for each scene.
+- [x] The Assets panel shows 200 entries of a folder at a time.
+- [x] A benchmark: `BEVY_EDITOR_BENCHMARK=1 LARGE_SCENE_ROOTS=320 cargo run --example large_scene`.
+
+Code: [hierarchy.rs](src/ui/hierarchy.rs), [redraw.rs](src/redraw.rs), [dialog.rs](src/dialog.rs),
+[benchmark.rs](src/benchmark.rs)
+
 ## Phase 1: Foundation
 
 ### M12. Stabilize the baseline
@@ -293,25 +304,6 @@ Project hygiene:
   It needs a display, so CI does not run it.
 
 **Done when** this list is empty and CI passes on all three platforms.
-
-### M14. Large scenes
-
-**Goal:** 10,000 entities at 60 frames per second. See the [baseline](#baseline).
-
-- [ ] Create only the Scene Tree rows that are visible. The list view in Bevy 0.20 creates every
-  row, so this needs its own code.
-- [ ] Update changed rows instead of rebuilding the tree.
-- [ ] Find what uses the other 27 ms. First suspects: the rows of a closed tree still exist while
-  hidden, and linked scenes and overrides are checked every frame.
-- [ ] Redraw only when something changes. The idle editor redraws constantly and used about two CPU
-  cores with 621 entities.
-- [ ] Move linked-scene checks off the main thread, and stop file dialogs from blocking the window.
-- [ ] Limit the memory used by undo history.
-- [ ] Check the asset browser and Console with large projects.
-- [ ] Add a repeatable benchmark based on [large_scene.rs](examples/large_scene.rs).
-
-**Done when** the 9,921-entity scene holds 60 fps on the baseline machine while scrolling,
-selecting and dragging, and an idle editor uses almost no CPU.
 
 ### M15. Rust iteration and scene compatibility
 
@@ -387,7 +379,7 @@ shortcuts, and every object in it can be selected in the viewport.
   components, resources and diagnostics, and can connect to a separate running game. It is on
   Bevy's main branch and planned for 0.21, but is not part of 0.20.
 - [ ] Console with separate entries, levels, filters, search, clear and copy. It is one block of
-  text today.
+  text today, laid out again for each new line.
 - [ ] Pause, single step and time scale. Bevy's inspector has controls for all three.
 - [ ] Play the open scene, not only the startup scene.
 - [ ] Live entity tree and Inspector for the running game. If Bevy's inspector does not fit, the

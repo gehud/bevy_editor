@@ -4,7 +4,7 @@ mod catalog;
 mod inspection;
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::Path,
 };
 
@@ -18,7 +18,7 @@ use bevy::{
 };
 
 pub(super) use self::catalog::Catalog;
-use self::catalog::{Entry, EntryKind, Folder, refresh_catalog};
+use self::catalog::{Entry, EntryKind, Folder, Source, refresh_catalog};
 pub(super) use self::inspection::AssetDetails;
 pub(crate) use self::inspection::register_asset_inspection_source;
 use self::inspection::{DetailsLoader, TILE_THUMBNAIL};
@@ -71,6 +71,10 @@ pub(super) fn compatible_assets(
     });
     (paths, pending)
 }
+
+/// Entries shown for a folder before **Show more** is pressed. This also limits how many files
+/// are loaded to inspect them.
+const PAGE: usize = 200;
 
 pub(super) struct AssetBrowserPlugin;
 
@@ -160,11 +164,17 @@ pub(super) struct AssetBrowserState {
     expanded: BTreeSet<Folder>,
     expanded_files: HashSet<AssetPath<'static>>,
     filter: String,
+    /// How many entries to show, for folders where the user asked for more.
+    limits: BTreeMap<Folder, usize>,
 }
 
 impl AssetBrowserState {
     pub(super) fn shows_column(&self, column: AssetColumn) -> bool {
         self.hidden_column != Some(column)
+    }
+
+    fn limit(&self, folder: &Folder) -> usize {
+        self.limits.get(folder).copied().unwrap_or(PAGE)
     }
 
     pub(super) fn can_toggle_column(&self, column: AssetColumn) -> bool {
@@ -298,6 +308,7 @@ fn read_filter(
             let filter = text.value().to_string().trim().to_lowercase();
             if state.filter != filter {
                 state.filter = filter;
+                state.limits.clear();
             }
         }
     }
@@ -318,6 +329,40 @@ fn open_folder(
     } else {
         state.folder = folder.clone();
         state.expand_path(folder.clone());
+        state.limits.clear();
+    }
+}
+
+#[derive(Component, Clone)]
+struct ShowMore(Folder);
+
+/// The button after the last shown entry of a long folder.
+fn more_button(folder: &Folder, hidden: usize, indent: f32) -> Box<dyn Scene> {
+    let action = ShowMore(folder.clone());
+    let title = format!("Show more ({hidden} hidden)");
+    Box::new(bsn! {
+        Button
+        TabIndex(0)
+        action
+        Node {
+            height: px(24),
+            flex_shrink: 0.0,
+            margin: UiRect::left(px(indent)),
+            padding: UiRect::horizontal(px(8)),
+            align_items: AlignItems::Center,
+            border_radius: BorderRadius::all(px(4)),
+        }
+        BackgroundColor(colors::ITEM_BG)
+        HoverBackground { normal: colors::ITEM_BG, hover: colors::ITEM_BG_ACTIVE }
+        on(show_more)
+        Children [ @label(title, ink::E6) Pickable::IGNORE ]
+    })
+}
+
+fn show_more(event: On<Activate>, buttons: Query<&ShowMore>, mut state: ResMut<AssetBrowserState>) {
+    if let Ok(ShowMore(folder)) = buttons.get(event.entity) {
+        let limit = state.limit(folder) + PAGE;
+        state.limits.insert(folder.clone(), limit);
     }
 }
 
@@ -508,7 +553,15 @@ fn tree_rows(
             return;
         }
     };
-    for entry in entries {
+    let parent = folder;
+    let limit = state.limit(parent);
+    let mut shown = 0;
+    for (position, entry) in entries.iter().enumerate() {
+        if shown == limit {
+            let hidden = entries.len() - position;
+            scenes.push(more_button(parent, hidden, depth as f32 * 16.0 + 6.0));
+            break;
+        }
         let folder = entry.folder();
         let matches = !filtering || entry.name.to_lowercase().contains(&state.filter);
         if !matches && folder.is_none() {
@@ -542,6 +595,8 @@ fn tree_rows(
         }
         if !matches && scenes.len() == index + 1 {
             scenes.pop();
+        } else {
+            shown += 1;
         }
     }
 }
@@ -658,10 +713,14 @@ fn folder_tiles(
             return;
         }
     };
-    for entry in entries {
-        if !state.filter.is_empty() && !entry.name.to_lowercase().contains(&state.filter) {
-            continue;
-        }
+    let entries: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            state.filter.is_empty() || entry.name.to_lowercase().contains(&state.filter)
+        })
+        .collect();
+    let limit = state.limit(&state.folder);
+    for &entry in entries.iter().take(limit) {
         let file = entry.asset_path();
         let details = file.and_then(|path| inspections.get(path));
         let thumbnail = details
@@ -699,6 +758,20 @@ fn folder_tiles(
             scenes.push(Box::new(root));
         }
     }
+    if entries.len() > limit {
+        scenes.push(more_button(&state.folder, entries.len() - limit, 0.0));
+    }
+}
+
+/// Opens the `many` folder of the project's assets, for the benchmark.
+pub(crate) fn show_project_assets(world: &mut World) {
+    let folder = Folder::Asset(Source::Project, "many".into());
+    if world.resource::<AssetBrowserState>().folder == folder {
+        return;
+    }
+    let mut state = world.resource_mut::<AssetBrowserState>();
+    state.expand_path(folder.clone());
+    state.folder = folder;
 }
 
 fn folder_button(folder: Folder, toggle: bool) -> impl Scene {

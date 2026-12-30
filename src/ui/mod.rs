@@ -49,7 +49,7 @@ use crate::{scene_edit::RootOrder, scene_file::handle_window_close, scene_instan
 use hierarchy::SceneTreeState;
 use style::colors;
 
-pub(crate) use asset_browser::register_asset_inspection_source;
+pub(crate) use asset_browser::{register_asset_inspection_source, show_project_assets};
 pub(crate) use hierarchy::SceneTreeRows;
 pub(crate) use project_menu::EditorRoot;
 pub(crate) use style::colors as editor_colors;
