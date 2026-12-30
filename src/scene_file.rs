@@ -1377,7 +1377,7 @@ mod tests {
         }
 
         let project = tempfile::tempdir().unwrap();
-        let assets = project.path().join("assets");
+        let assets = project.path().canonicalize().unwrap().join("assets");
         fs::create_dir_all(assets.join("moved")).unwrap();
         let source = assets.join("source.scn.ron");
         let containing = assets.join("containing.scn.ron");
@@ -1878,7 +1878,7 @@ mod tests {
         struct GeneratedTarget(#[entities] Entity);
 
         let project = tempfile::tempdir().unwrap();
-        let assets = project.path().join("assets");
+        let assets = project.path().canonicalize().unwrap().join("assets");
         fs::create_dir(&assets).unwrap();
         let mut app = App::new();
         crate::project::register_asset_source(&mut app, project.path());
