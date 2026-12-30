@@ -6,12 +6,16 @@ use serde::Serialize;
 
 pub(crate) use bevy_editor_runtime::project::*;
 
+pub(crate) fn settings_text(value: &impl Serialize) -> ProjectResult<String> {
+    Ok(ron::ser::to_string_pretty(value, Default::default())?)
+}
+
 pub(crate) fn save_settings(path: &Path, value: &impl Serialize) -> ProjectResult<()> {
     use std::io::Write;
     let parent = path.parent().ok_or("Settings path has no parent")?;
     fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(ron::ser::to_string_pretty(value, Default::default())?.as_bytes())?;
+    file.write_all(settings_text(value)?.as_bytes())?;
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())

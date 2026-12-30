@@ -19,7 +19,7 @@ use bevy_editor_runtime::material::{self, is_material};
 
 use crate::{
     ProjectRoot,
-    project::{PROJECT_ASSET_SOURCE, ProjectSettings},
+    project::{PROJECT_ASSET_SOURCE, PROJECT_FILE, ProjectSettings, settings_text},
     scene_file::{SceneDocuments, rewrite_asset_paths},
 };
 
@@ -27,14 +27,33 @@ type Error = Box<dyn std::error::Error>;
 
 pub(crate) struct AssetPathChange {
     paths: HashMap<Uuid, AssetPath<'static>>,
-    source: PathBuf,
-    destination: Option<PathBuf>,
+    /// Where files go, both relative to the assets folder. `None` means that the file is deleted.
+    moves: BTreeMap<PathBuf, Option<PathBuf>>,
     matched: bool,
+    replaced: bool,
     /// Every path that was looked at.
     seen: Vec<AssetPath<'static>>,
 }
 
 impl AssetPathChange {
+    fn new(moves: BTreeMap<PathBuf, Option<PathBuf>>) -> Self {
+        Self {
+            paths: HashMap::new(),
+            moves,
+            matched: false,
+            replaced: false,
+            seen: Vec::new(),
+        }
+    }
+
+    /// Prepares for the next file.
+    fn reset(&mut self) {
+        self.paths.clear();
+        self.seen.clear();
+        self.matched = false;
+        self.replaced = false;
+    }
+
     /// Index through Bevy's handle deserializer without starting loads for paths
     /// that may only exist after commit. Restore the paths to Bevy's serialized
     /// handle references using the temporary UUIDs allocated during decoding.
@@ -48,23 +67,25 @@ impl AssetPathChange {
     }
 
     pub(crate) fn may_be_in(&self, bytes: &[u8]) -> bool {
-        may_mention(bytes, &self.source)
+        // Without moves this only looks for paths, so any text may have one.
+        self.moves.is_empty() || self.moves.keys().any(|source| may_mention(bytes, source))
     }
 
     pub(crate) fn has_replacement(&self) -> bool {
-        self.matched && self.destination.is_some()
+        self.replaced
     }
+
     pub(crate) fn rewrite(&mut self, path: &AssetPath<'static>) -> Option<AssetPath<'static>> {
         self.seen.push(path.clone());
         // The default source is the project's asset folder too.
-        if !matches!(path.source().as_str(), None | Some(PROJECT_ASSET_SOURCE))
-            || path.path() != self.source
-        {
+        if !matches!(path.source().as_str(), None | Some(PROJECT_ASSET_SOURCE)) {
             return None;
         }
+        let destination = self.moves.get(path.path())?;
         self.matched = true;
-        let mut new = AssetPath::from_path_buf(self.destination.clone()?)
-            .with_source(path.source().clone_owned());
+        let mut new =
+            AssetPath::from_path_buf(destination.clone()?).with_source(path.source().clone_owned());
+        self.replaced = true;
         if let Some(label) = path.label() {
             new = new.with_label(label.to_owned());
         }
@@ -295,16 +316,29 @@ fn may_mention(bytes: &[u8], source: &Path) -> bool {
     part.is_empty() || contains(part.as_bytes()) || contains(br"\u") || contains(br"\x")
 }
 
+/// A checked move or deletion of files and folders, ready to be applied.
 pub(crate) struct AssetChange {
+    /// Files whose contents change.
     files: Vec<StagedChange>,
+    /// Files that move, or are deleted, as they are.
+    renames: Vec<(PathBuf, Option<PathBuf>)>,
+    /// Folders to create, parents first.
+    new_folders: Vec<PathBuf>,
+    /// Folders to remove, parents first.
+    old_folders: Vec<PathBuf>,
+    moves: BTreeMap<PathBuf, Option<PathBuf>>,
+    root: PathBuf,
     project: PathBuf,
     tabs: Vec<DocumentState>,
+    /// Scenes, materials and settings that refer to the assets.
     pub(crate) documents: Vec<PathBuf>,
     pub(crate) models: Vec<PathBuf>,
-    /// Files that could not be parsed, but do not mention the asset.
+    /// Files that could not be parsed, but do not mention the assets.
     pub(crate) unreadable: Vec<PathBuf>,
     pub(crate) open_tabs: Vec<u64>,
     reload: BTreeSet<String>,
+    /// Whether deleted assets are still referred to.
+    pub(crate) blocked: bool,
 }
 
 #[derive(PartialEq)]
@@ -354,198 +388,262 @@ impl AssetChangeContext {
         })
     }
 
+    /// Checks a move of files and folders to new paths, or their deletion where the new path is
+    /// `None`. All paths are relative to the assets folder.
     pub(crate) fn prepare(
         self,
-        source: &Path,
-        destination: Option<&Path>,
+        changes: &[(PathBuf, Option<PathBuf>)],
     ) -> Result<AssetChange, Error> {
         let root = self.root;
-        let from = asset_file(&root, source)?;
-        let to = destination
-            .map(|path| asset_file(&root, path))
-            .transpose()?;
-        let data = read_regular(&from)?.ok_or("The source file disappeared")?;
-        if let Some(to) = &to
-            && (read_regular(to)?.is_some() || read_regular(&sidecar(to))?.is_some())
-        {
-            return Err("An asset or metadata file already exists at the destination".into());
-        }
-        if destination.is_some_and(|to| {
-            source.extension() != to.extension()
-                || is_scene(source) != is_scene(to)
-                || is_material(source) != is_material(to)
-        }) {
-            return Err("Keep the asset's file extension when moving it".into());
-        }
+        let project = self.project.0.canonicalize()?;
+        let Expanded {
+            moves,
+            mut renames,
+            new_folders,
+            old_folders,
+        } = expand(&root, changes)?;
+        let deleting = moves.values().any(Option::is_none);
+        let moving = |path: &Path| moves.get(path.strip_prefix(&root).ok()?);
+        let asset =
+            |path: PathBuf| AssetPath::from_path_buf(path).with_source(PROJECT_ASSET_SOURCE);
 
         let tabs = &self.tabs;
         let mut documents = Vec::new();
         let mut unreadable = Vec::new();
+        // Destinations and updates are written before any old file is removed.
         let mut files = Vec::new();
+        let mut removed = Vec::new();
+        let mut reload = BTreeSet::new();
         let mut paths = BTreeSet::new();
-        collect_files(&self.project.0.canonicalize()?, &mut paths, |path| {
+        collect_files(&project, &mut paths, |path| {
             is_scene(path) || is_material(path)
         })?;
         paths.extend(tabs.iter().filter_map(|tab| tab.path.clone()));
-        let mut reload = BTreeSet::new();
-        let mut mapper = AssetPathChange {
-            paths: HashMap::new(),
-            source: source.into(),
-            destination: destination.map(Path::to_owned),
-            matched: false,
-            seen: Vec::new(),
-        };
-
-        let mut moved_data = data.clone();
+        collect_files(&root, &mut paths, gltf::is_model)?;
+        let mut models = Vec::new();
+        let mut mapper = AssetPathChange::new(moves.clone());
+        let mut rewritten_files = BTreeSet::new();
         for path in paths {
-            if path == from && to.is_none() {
+            let target = moving(&path);
+            if target == Some(&None) {
                 continue;
             }
             let original = read_regular(&path)?.ok_or("A file disappeared during indexing")?;
-            mapper.matched = false;
-            mapper.paths.clear();
-            mapper.seen.clear();
-            let result = if is_material(&path) {
+            mapper.reset();
+            let is_model = gltf::is_model(&path);
+            let result = if is_model {
+                let old = path.strip_prefix(&root)?.to_owned();
+                let new = target.cloned().flatten().unwrap_or_else(|| old.clone());
+                gltf::rewrite(&original, &asset(old), &asset(new), &mut mapper)
+            } else if is_material(&path) {
                 rewrite_material(&self.registry, &original, &mut mapper)
             } else {
                 rewrite_asset_paths(&self.registry, &original, &mut mapper)
             };
             let rewritten = match result {
                 Ok(rewritten) => rewritten,
-                Err(error) if may_mention(&original, source) => {
-                    return Err(format!("Could not index {}: {error}", path.display()).into());
-                }
-                Err(_) => {
-                    mapper.matched = false;
-                    unreadable.push(path.clone());
-                    None
-                }
-            };
-            if mapper.matched || path == from {
-                documents.push(path.clone());
-            }
-            if mapper.matched
-                && let Some(bytes) = rewritten
-            {
-                if path == from {
-                    moved_data = bytes;
-                } else {
-                    if let Ok(relative) = path.strip_prefix(&root) {
-                        reload.insert(
-                            AssetPath::from_path_buf(relative.to_owned())
-                                .with_source(PROJECT_ASSET_SOURCE)
-                                .to_string(),
-                        );
-                    }
-                    files.push(FileChange {
-                        path,
-                        before: Some(original),
-                        after: Some(bytes),
-                    });
-                }
-            }
-        }
-        let mut model_paths = BTreeSet::new();
-        collect_files(&root, &mut model_paths, gltf::is_model)?;
-        let mut models = Vec::new();
-        for path in model_paths {
-            if path == from && to.is_none() {
-                continue;
-            }
-            let relative = path.strip_prefix(&root)?;
-            let asset =
-                AssetPath::from_path_buf(relative.to_owned()).with_source(PROJECT_ASSET_SOURCE);
-            let new_asset = if path == from {
-                AssetPath::from_path_buf(destination.unwrap().to_owned())
-                    .with_source(PROJECT_ASSET_SOURCE)
-            } else {
-                asset.clone()
-            };
-            let original = read_regular(&path)?.ok_or("A model disappeared during indexing")?;
-            mapper.matched = false;
-            let rewritten = match gltf::rewrite(&original, &asset, &new_asset, &mut mapper) {
-                Ok(rewritten) => rewritten,
                 // A moved model needs its own relative paths updated.
-                Err(error) if path == from || may_mention(&original, source) => {
+                Err(error) if (is_model && target.is_some()) || mapper.may_be_in(&original) => {
                     return Err(format!("Could not index {}: {error}", path.display()).into());
                 }
                 Err(_) => {
-                    mapper.matched = false;
-                    unreadable.push(path.clone());
-                    None
+                    unreadable.push(path);
+                    continue;
                 }
             };
-            if mapper.matched {
-                models.push(path.clone());
+            if mapper.matched && (deleting || rewritten.is_some()) {
+                let list = if is_model {
+                    &mut models
+                } else {
+                    &mut documents
+                };
+                list.push(path.clone());
             }
-            if let Some(bytes) = rewritten {
-                if path == from {
-                    moved_data = bytes;
-                } else if destination.is_some() {
-                    reload.insert(asset.to_string());
-                    files.push(FileChange {
-                        path,
-                        before: Some(original),
-                        after: Some(bytes),
-                    });
-                }
-            }
-        }
-        let open_tabs = tabs
-            .iter()
-            .filter_map(|tab| {
-                tab.path
-                    .as_ref()
-                    .filter(|path| documents.contains(path) || **path == from)
-                    .map(|_| tab.id)
-            })
-            .collect();
-        // Stage destinations and document updates before removing the old asset.
-        if let Some(to) = &to {
-            files.push(FileChange {
-                path: to.clone(),
-                before: None,
-                after: Some(moved_data),
-            });
-        }
-        if let Some(meta) = read_regular(&sidecar(&from))? {
-            if let Some(to) = &to {
+            let Some(bytes) = rewritten else {
+                continue;
+            };
+            if let Some(Some(target)) = target {
+                rewritten_files.insert(path.clone());
                 files.push(FileChange {
-                    path: sidecar(to),
+                    path: root.join(target),
                     before: None,
-                    after: Some(meta.clone()),
+                    after: Some(bytes),
+                });
+                removed.push(FileChange {
+                    path,
+                    before: Some(original),
+                    after: None,
+                });
+            } else {
+                if let Ok(relative) = path.strip_prefix(&root) {
+                    reload.insert(asset(relative.to_owned()).to_string());
+                }
+                files.push(FileChange {
+                    path,
+                    before: Some(original),
+                    after: Some(bytes),
                 });
             }
-            files.push(FileChange {
-                path: sidecar(&from),
-                before: Some(meta),
-                after: None,
-            });
         }
-        files.push(FileChange {
-            path: from,
-            before: Some(data),
-            after: None,
-        });
-        let files = if destination.is_none() && (!documents.is_empty() || !models.is_empty()) {
+
+        let mut settings = ProjectSettings::load(&project).map_err(|error| error as Error)?;
+        if let Some(startup) = &settings.startup_scene
+            && let Some(target) = moving(&project.join(startup))
+        {
+            let path = project.join(PROJECT_FILE);
+            documents.push(path.clone());
+            if let Some(target) = target
+                && let Ok(target) = root.join(target).strip_prefix(&project)
+            {
+                let parts: Vec<_> = target.iter().map(|part| part.to_string_lossy()).collect();
+                settings.startup_scene = Some(parts.join("/").into());
+                let text = settings_text(&settings).map_err(|error| error as Error)?;
+                files.push(FileChange {
+                    before: read_regular(&path)?,
+                    after: Some(text.into_bytes()),
+                    path,
+                });
+            }
+        }
+
+        renames.retain(|(from, _)| !rewritten_files.contains(from));
+        files.extend(removed);
+        let open_tabs = tabs
+            .iter()
+            .filter(|tab| {
+                tab.path
+                    .as_ref()
+                    .is_some_and(|path| documents.contains(path) || moving(path).is_some())
+            })
+            .map(|tab| tab.id)
+            .collect();
+        let blocked = deleting && (!documents.is_empty() || !models.is_empty());
+        let files = if blocked {
             Vec::new()
         } else {
             stage_changes(files)?
         };
         Ok(AssetChange {
             files,
+            renames,
+            new_folders,
+            old_folders,
+            moves,
+            root,
+            project: self.project.0,
+            tabs: self.tabs,
             documents,
             models,
             unreadable,
             open_tabs,
             reload,
-            project: self.project.0,
-            tabs: self.tabs,
+            blocked,
         })
     }
 }
 
+/// The files that a change of files and folders affects.
+#[derive(Default)]
+struct Expanded {
+    /// Assets by their paths relative to the assets folder.
+    moves: BTreeMap<PathBuf, Option<PathBuf>>,
+    /// All files, with their settings files, by their full paths.
+    renames: Vec<(PathBuf, Option<PathBuf>)>,
+    new_folders: Vec<PathBuf>,
+    old_folders: Vec<PathBuf>,
+}
+
+fn expand(root: &Path, changes: &[(PathBuf, Option<PathBuf>)]) -> Result<Expanded, Error> {
+    let mut all = Expanded::default();
+    let mut targets = BTreeSet::new();
+    for (source, destination) in changes {
+        // A folder includes what is in it.
+        if changes
+            .iter()
+            .any(|(other, _)| other != source && source.starts_with(other))
+        {
+            continue;
+        }
+        let from = asset_file(root, source)?;
+        let to = destination
+            .as_ref()
+            .map(|path| asset_file(root, path))
+            .transpose()?;
+        if let Some(to) = &to {
+            let exists = |path: &Path| fs::symlink_metadata(path).is_ok();
+            if exists(to) || exists(&sidecar(to)) || !targets.insert(to.clone()) {
+                return Err(format!("{} already exists", to.display()).into());
+            }
+        }
+        let kind = fs::symlink_metadata(&from)
+            .map_err(|error| format!("{}: {error}", source.display()))?;
+        if kind.is_dir() {
+            if to.as_ref().is_some_and(|to| to.starts_with(&from)) {
+                return Err(format!("{} cannot be moved into itself", source.display()).into());
+            }
+            expand_folder(root, source, destination.as_deref(), &mut all)?;
+        } else if kind.is_file() {
+            if destination.as_ref().is_some_and(|to| {
+                source.extension() != to.extension()
+                    || is_scene(source) != is_scene(to)
+                    || is_material(source) != is_material(to)
+            }) {
+                return Err("Keep the asset's file extension".into());
+            }
+            all.moves.insert(source.clone(), destination.clone());
+            if fs::symlink_metadata(sidecar(&from)).is_ok() {
+                all.renames
+                    .push((sidecar(&from), to.as_deref().map(sidecar)));
+            }
+            all.renames.push((from, to));
+        } else {
+            return Err(format!("{} is not a regular file", source.display()).into());
+        }
+    }
+    Ok(all)
+}
+
+fn expand_folder(
+    root: &Path,
+    source: &Path,
+    destination: Option<&Path>,
+    all: &mut Expanded,
+) -> Result<(), Error> {
+    all.old_folders.push(root.join(source));
+    all.new_folders
+        .extend(destination.map(|path| root.join(path)));
+    for entry in fs::read_dir(root.join(source))? {
+        let entry = entry?;
+        let from = source.join(entry.file_name());
+        let to = destination.map(|path| path.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            expand_folder(root, &from, to.as_deref(), all)?;
+        } else if kind.is_file() {
+            let full = (root.join(&from), to.as_ref().map(|to| root.join(to)));
+            all.renames.push(full);
+            if from.extension().is_none_or(|ext| ext != "meta") {
+                asset_file(root, &from)?;
+                all.moves.insert(from, to);
+            }
+        } else {
+            return Err(format!("{} is not a regular file", from.display()).into());
+        }
+    }
+    Ok(())
+}
+
 impl AssetChange {
+    /// Where a file goes, by its full path. `Some(None)` means that it is deleted.
+    pub(crate) fn target(&self, path: &Path) -> Option<Option<PathBuf>> {
+        let target = self.moves.get(path.strip_prefix(&self.root).ok()?)?;
+        Some(target.as_ref().map(|target| self.root.join(target)))
+    }
+
+    pub(crate) fn file_count(&self) -> usize {
+        self.moves.len()
+    }
+
     pub(crate) fn commit(self, world: &World) -> Result<(), Error> {
         if document_state(world) != self.tabs
             || world
@@ -556,10 +654,31 @@ impl AssetChange {
                 "Open scene documents changed during indexing. Retry the asset operation.".into(),
             );
         }
-        if self.files.is_empty() {
+        if self.blocked {
             return Err("The project asset still has references".into());
         }
-        commit_files(self.files)?;
+        let mut created: Vec<&Path> = Vec::new();
+        let result = self
+            .new_folders
+            .iter()
+            .try_for_each(|folder| {
+                fs::create_dir(folder)?;
+                created.push(folder);
+                Ok(())
+            })
+            .and_then(|()| commit_files(self.files, &self.renames, &self.root));
+        if let Err(error) = result {
+            for folder in created.into_iter().rev() {
+                let _ = fs::remove_dir(folder);
+            }
+            return Err(error);
+        }
+        for folder in self.old_folders.iter().rev() {
+            // Something may have been added to the folder since it was read.
+            if let Err(error) = fs::remove_dir(folder) {
+                warn!("Could not remove {}: {error}", folder.display());
+            }
+        }
         let server = world.resource::<AssetServer>();
         for path in self.reload {
             server.reload(AssetPath::parse(&path).without_label().into_owned());
@@ -618,13 +737,7 @@ impl AssetUses {
                 .cloned(),
         );
         for file in sources {
-            let mut mapper = AssetPathChange {
-                paths: HashMap::new(),
-                source: PathBuf::new(),
-                destination: None,
-                matched: false,
-                seen: Vec::new(),
-            };
+            let mut mapper = AssetPathChange::new(BTreeMap::new());
             let bytes = fs::read(&file)?;
             let result = if gltf::is_model(&file) {
                 let path = AssetPath::from_path_buf(file.strip_prefix(&uses.root)?.to_owned())
@@ -749,8 +862,11 @@ struct FileChange {
 fn stage(path: &Path, bytes: Option<&[u8]>) -> io::Result<Option<tempfile::NamedTempFile>> {
     bytes
         .map(|bytes| {
+            // The folder of a moved file may not exist yet.
             let parent = path
-                .parent()
+                .ancestors()
+                .skip(1)
+                .find(|folder| folder.is_dir())
                 .ok_or_else(|| io::Error::other("Missing asset folder"))?;
             let mut file = tempfile::Builder::new()
                 .prefix(".bevy-editor-asset-")
@@ -805,8 +921,15 @@ fn stage_changes(changes: Vec<FileChange>) -> Result<Vec<StagedChange>, Error> {
     Ok(ready)
 }
 
-fn commit_files(ready: Vec<StagedChange>) -> Result<(), Error> {
-    let mut applied: Vec<(FileChange, Option<tempfile::NamedTempFile>)> = Vec::new();
+type Applied = Vec<(FileChange, Option<tempfile::NamedTempFile>)>;
+
+/// Writes the changed files, then moves the others. If a step fails, everything is put back.
+fn commit_files(
+    ready: Vec<StagedChange>,
+    renames: &[(PathBuf, Option<PathBuf>)],
+    root: &Path,
+) -> Result<(), Error> {
+    let mut applied = Applied::new();
     for StagedChange {
         change,
         backup,
@@ -823,33 +946,81 @@ fn commit_files(ready: Vec<StagedChange>) -> Result<(), Error> {
             replace(&change.path, replacement, change.before.is_some()).map_err(|(error, _)| error)
         })();
         if let Err(error) = result {
-            let mut failures = Vec::new();
-            for (change, backup) in applied.into_iter().rev() {
-                let restored = match read_regular(&change.path) {
-                    Ok(current) if current == change.after => {
-                        replace(&change.path, backup, change.after.is_some())
-                    }
-                    Ok(_) => Err((io::Error::other("File changed during rollback"), backup)),
-                    Err(error) => Err((error, backup)),
-                };
-                if let Err((error, backup)) = restored {
-                    let mut problem = format!("{}: {error}", change.path.display());
-                    if let Some(backup) = backup
-                        && let Ok((_, path)) = backup.keep()
-                    {
-                        problem.push_str(&format!(" (original saved at {})", path.display()));
-                    }
-                    failures.push(problem);
-                }
-            }
-            if failures.is_empty() {
-                return Err(error.into());
-            }
-            return Err(format!("{error}. Rollback failed for {}", failures.join(", ")).into());
+            return Err(failure(error, restore(applied)));
         }
         applied.push((change, backup));
     }
+
+    // Deleted files wait here until everything else has worked.
+    let trash = match tempfile::Builder::new()
+        .prefix(".bevy-editor-asset-")
+        .tempdir_in(root)
+    {
+        Ok(trash) => trash,
+        Err(error) => return Err(failure(error, restore(applied))),
+    };
+    let mut moved = Vec::new();
+    for (index, (from, to)) in renames.iter().enumerate() {
+        let to = to
+            .clone()
+            .unwrap_or_else(|| trash.path().join(index.to_string()));
+        if let Err(error) = rename(from, &to) {
+            let error = io::Error::other(format!("{}: {error}", from.display()));
+            let mut failures = Vec::new();
+            for (from, to) in moved.into_iter().rev() {
+                if let Err(error) = rename(to, from) {
+                    failures.push(format!("{}: {error}", Path::display(from)));
+                }
+            }
+            if !failures.is_empty() {
+                let kept = trash.keep();
+                failures.push(format!("deleted files are in {}", kept.display()));
+            }
+            failures.extend(restore(applied));
+            return Err(failure(error, failures));
+        }
+        moved.push((from, to));
+    }
     Ok(())
+}
+
+/// Moves a file, and refuses to replace another one.
+fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+    if fs::symlink_metadata(&to).is_ok() {
+        return Err(io::Error::other("The destination already exists"));
+    }
+    fs::rename(from, to)
+}
+
+fn failure(error: io::Error, failures: Vec<String>) -> Error {
+    if failures.is_empty() {
+        return error.into();
+    }
+    format!("{error}. Rollback failed for {}", failures.join(", ")).into()
+}
+
+/// Undoes written changes, and returns what could not be undone.
+fn restore(applied: Applied) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (change, backup) in applied.into_iter().rev() {
+        let restored = match read_regular(&change.path) {
+            Ok(current) if current == change.after => {
+                replace(&change.path, backup, change.after.is_some())
+            }
+            Ok(_) => Err((io::Error::other("File changed during rollback"), backup)),
+            Err(error) => Err((error, backup)),
+        };
+        if let Err((error, backup)) = restored {
+            let mut problem = format!("{}: {error}", change.path.display());
+            if let Some(backup) = backup
+                && let Ok((_, path)) = backup.keep()
+            {
+                problem.push_str(&format!(" (original saved at {})", path.display()));
+            }
+            failures.push(problem);
+        }
+    }
+    failures
 }
 
 #[cfg(test)]
@@ -903,10 +1074,7 @@ mod tests {
 
         let operation = AssetChangeContext::capture(world)
             .unwrap()
-            .prepare(
-                Path::new("models/model.gltf"),
-                Some(Path::new("new/model.gltf")),
-            )
+            .prepare(&[("models/model.gltf".into(), Some("new/model.gltf".into()))])
             .unwrap();
         assert_eq!(operation.documents, [document.canonicalize().unwrap()]);
         operation.commit(world).unwrap();
@@ -932,7 +1100,7 @@ mod tests {
 
         let deletion = AssetChangeContext::capture(world)
             .unwrap()
-            .prepare(Path::new("models/mesh.bin"), None)
+            .prepare(&[("models/mesh.bin".into(), None)])
             .unwrap();
         assert_eq!(deletion.models, [destination.canonicalize().unwrap()]);
         assert!(deletion.commit(world).is_err());
@@ -961,7 +1129,7 @@ mod tests {
         let prepare = |from: &str, to: Option<&str>| {
             AssetChangeContext::capture(world)
                 .unwrap()
-                .prepare(Path::new(from), to.map(Path::new))
+                .prepare(&[(from.into(), to.map(PathBuf::from))])
         };
         let deletion = prepare("old.png", None).unwrap();
         assert!(deletion.commit(world).is_err());
@@ -1002,13 +1170,8 @@ mod tests {
 
     #[test]
     fn moves_update_paths_with_and_without_the_project_source() {
-        let mut change = AssetPathChange {
-            paths: HashMap::new(),
-            source: "a.png".into(),
-            destination: Some("b/c.png".into()),
-            matched: false,
-            seen: Vec::new(),
-        };
+        let moves = [("a.png".into(), Some("b/c.png".into()))];
+        let mut change = AssetPathChange::new(moves.into());
         let mut rewrite = |path: &str| {
             let path = AssetPath::parse(path).into_owned();
             change.rewrite(&path).map(|path| path.to_string())
@@ -1109,7 +1272,7 @@ mod tests {
         let prepare = |path: &str| {
             AssetChangeContext::capture(world)
                 .unwrap()
-                .prepare(Path::new(path), None)
+                .prepare(&[(path.into(), None)])
         };
         assert!(prepare("used.png").is_err());
         let deletion = prepare("free.png").unwrap();
@@ -1146,9 +1309,112 @@ mod tests {
         ];
         let staged = stage_changes(changes).unwrap();
         fs::write(&source, b"external edit").unwrap();
-        assert!(commit_files(staged).is_err());
+        assert!(commit_files(staged, &[], directory.path()).is_err());
         assert!(!destination.exists());
         assert_eq!(fs::read(document).unwrap(), b"old reference");
         assert_eq!(fs::read(source).unwrap(), b"external edit");
+    }
+
+    #[test]
+    fn folders_move_with_everything_that_refers_to_them() {
+        let project = tempfile::tempdir().unwrap();
+        let assets = project.path().join("assets");
+        let write = |path: &str, text: &str| {
+            let path = assets.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let read = |path: &str| fs::read_to_string(assets.join(path)).unwrap();
+        let empty = r#"(resources: {}, entities: {})"#;
+        write("old/ship.gltf", r#"{"images":[{"uri":"tex/hull.png"}]}"#);
+        write("old/tex/hull.png", "hull");
+        write("old/tex/hull.png.meta", "settings");
+        write("old/start.scn.ron", empty);
+        write("spare.png", "spare");
+        fs::create_dir(assets.join("old/empty")).unwrap();
+        fs::create_dir(assets.join("parts")).unwrap();
+        let wall = r#"(base_color_texture: Some(Path("project://old/tex/hull.png")))"#;
+        write("wall.mat.ron", wall);
+        write("wreck.gltf", r#"{"images":[{"uri":"old/tex/hull.png"}]}"#);
+        let settings = project.path().join(PROJECT_FILE);
+        fs::write(
+            &settings,
+            r#"(startup_scene: Some("assets/old/start.scn.ron"))"#,
+        )
+        .unwrap();
+
+        let mut app = App::new();
+        crate::project::register_asset_source(&mut app, project.path());
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+        ))
+        .init_asset::<Image>()
+        .init_asset::<StandardMaterial>()
+        .register_asset_reflect::<Image>()
+        .register_asset_reflect::<StandardMaterial>()
+        .init_resource::<SceneDocuments>()
+        .insert_resource(ProjectRoot(project.path().into()));
+        let world = app.world();
+        let prepare = |changes: &[(&str, Option<&str>)]| {
+            let changes: Vec<_> = changes
+                .iter()
+                .map(|(from, to)| (PathBuf::from(from), to.map(PathBuf::from)))
+                .collect();
+            AssetChangeContext::capture(world)
+                .unwrap()
+                .prepare(&changes)
+        };
+        assert!(prepare(&[("old", Some("old/tex/old"))]).is_err());
+        assert!(prepare(&[("old", Some("parts"))]).is_err());
+        assert!(
+            prepare(&[
+                ("spare.png", Some("x.png")),
+                ("old/tex/hull.png", Some("x.png"))
+            ])
+            .is_err()
+        );
+        assert!(prepare(&[("old", None)]).unwrap().commit(world).is_err());
+
+        // A failure at the last step puts everything back.
+        let plan =
+            prepare(&[("old", Some("new")), ("spare.png", Some("parts/spare.png"))]).unwrap();
+        write("parts/spare.png", "in the way");
+        assert!(plan.commit(world).is_err());
+        assert_eq!(read("wall.mat.ron"), wall);
+        assert_eq!(read("old/tex/hull.png"), "hull");
+        assert!(!assets.join("new").exists());
+        fs::remove_file(assets.join("parts/spare.png")).unwrap();
+
+        let plan = prepare(&[
+            ("old", Some("new")),
+            // Already part of the folder.
+            ("old/tex/hull.png", Some("hull.png")),
+            ("spare.png", Some("parts/spare.png")),
+        ])
+        .unwrap();
+        assert_eq!(plan.file_count(), 4);
+        plan.commit(world).unwrap();
+        assert!(!assets.join("old").exists() && assets.join("new/empty").is_dir());
+        assert_eq!(read("new/tex/hull.png.meta"), "settings");
+        assert_eq!(read("parts/spare.png"), "spare");
+        // Files that moved together keep their relative paths.
+        assert_eq!(
+            read("new/ship.gltf"),
+            r#"{"images":[{"uri":"tex/hull.png"}]}"#
+        );
+        assert!(read("wall.mat.ron").contains("project://new/tex/hull.png"));
+        assert!(read("wreck.gltf").contains("new/tex/hull.png"));
+        let startup = ProjectSettings::load(project.path()).unwrap().startup_scene;
+        assert_eq!(startup, Some("assets/new/start.scn.ron".into()));
+
+        prepare(&[("parts", None)]).unwrap().commit(world).unwrap();
+        assert!(!assets.join("parts").exists());
+        let left = fs::read_dir(&assets).unwrap().flatten();
+        assert!(
+            left.map(|entry| entry.file_name())
+                .all(|name| !name.to_string_lossy().starts_with('.'))
+        );
     }
 }

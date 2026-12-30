@@ -176,7 +176,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 57] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 59] = [
         (
             "File",
             "bevy.new-scene",
@@ -530,17 +530,31 @@ pub(crate) fn register(extensions: &mut Extensions) {
         ),
         (
             "Project",
-            "bevy.move-asset",
-            "Move or Rename Selected Asset…",
+            "bevy.new-asset-folder",
+            "New Folder…",
             None,
-            ui::move_selected_asset,
+            ui::new_folder,
+        ),
+        (
+            "Project",
+            "bevy.rename-asset",
+            "Rename Selected Asset…",
+            None,
+            ui::rename_asset,
+        ),
+        (
+            "Project",
+            "bevy.move-asset",
+            "Move Selected Assets…",
+            None,
+            ui::move_assets,
         ),
         (
             "Project",
             "bevy.delete-asset",
-            "Delete Selected Asset…",
+            "Delete Selected Assets…",
             None,
-            ui::delete_selected_asset,
+            ui::delete_assets,
         ),
         (
             "Help",

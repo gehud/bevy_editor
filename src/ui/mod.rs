@@ -15,6 +15,7 @@
 
 mod animation;
 mod asset_browser;
+mod asset_files;
 mod asset_uses;
 mod axis_gizmo;
 mod console_panel;
@@ -60,6 +61,7 @@ use hierarchy::SceneTreeState;
 use style::colors;
 
 pub(crate) use asset_browser::{register_asset_inspection_source, show_project_assets};
+pub(crate) use asset_files::{delete_assets, mark, move_assets, new_folder, rename_asset};
 pub(crate) use asset_uses::{find_uses, report_assets};
 pub(crate) use context_menu::open_for_selection as open_context_menu;
 pub(crate) use help::show_about;
@@ -67,10 +69,7 @@ pub(crate) use hierarchy::SceneTreeRows;
 pub(crate) use hierarchy::{
     delete_selection, rename_selection, select_all, toggle_selected_visibility,
 };
-pub(crate) use inspector::{
-    delete_selected_asset, import_files, import_folder, move_selected_asset, new_material,
-    pick_component, show_asset,
-};
+pub(crate) use inspector::{import_files, import_folder, new_material, pick_component, show_asset};
 pub(crate) use new_entity::{PRESETS, pick_new_entity};
 pub(crate) use project_menu::{
     EditorRoot, check_scenes, open_project_settings, reset_dock, show_console, show_panel,
@@ -220,6 +219,7 @@ impl Plugin for EditorUiPlugin {
             .init_resource::<inspector::InspectorState>()
             .init_resource::<inspector::AssetSelection>()
             .init_resource::<inspector::ImportQueue>()
+            .init_resource::<asset_files::MarkedAssets>()
             .add_systems(
                 Startup,
                 (
@@ -257,7 +257,11 @@ impl Plugin for EditorUiPlugin {
                         live_panel::refresh_values,
                     )
                         .chain(),
-                    (asset_uses::update, crate::dialog::update),
+                    (
+                        asset_uses::update,
+                        crate::dialog::update,
+                        crate::dialog::init_prompt,
+                    ),
                     (
                         status_bar::update_project_label,
                         status_bar::update_branch,
@@ -276,10 +280,11 @@ impl Plugin for EditorUiPlugin {
                     (
                         inspector::cancel_lost_field_preview,
                         inspector::read_inspector_filter,
-                        inspector::finish_asset_change,
+                        asset_files::finish,
                         inspector::import_dropped_files,
                         inspector::finish_source_import,
                         inspector::sync_import_settings,
+                        (asset_files::follow_selection, asset_files::show_marks).chain(),
                         (inspector::sync_material_fields, crate::material::sync).chain(),
                         inspector::refresh_asset_preview,
                         inspector::render_preview_models,

@@ -1457,10 +1457,7 @@ mod tests {
         let world = app.world_mut();
         let plan = AssetChangeContext::capture(world)
             .unwrap()
-            .prepare(
-                Path::new("source.scn.ron"),
-                Some(Path::new("moved/new.scn.ron")),
-            )
+            .prepare(&[("source.scn.ron".into(), Some("moved/new.scn.ron".into()))])
             .unwrap();
         assert!(plan.documents.contains(&containing));
         plan.commit(world).unwrap();

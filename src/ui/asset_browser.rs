@@ -5,7 +5,7 @@ mod inspection;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use bevy::{
@@ -25,6 +25,10 @@ pub(crate) use self::inspection::register_asset_inspection_source;
 use self::inspection::{DetailsLoader, TILE_THUMBNAIL};
 pub(super) use self::inspection::{Inspections, inspection_request, reload_asset_inspection};
 use super::{
+    asset_files::{
+        BrowserItem, FolderTarget, MarkedAssets, drop_on_folder, empty_space_menu, folder_menu,
+        mark_item, selects_more,
+    },
     icons,
     inspector::{
         AssetTarget, activate_asset, asset_menu, create_scene_asset, import_source,
@@ -34,6 +38,7 @@ use super::{
     widgets::{search_field, wide_button},
 };
 use crate::{
+    project::PROJECT_ASSET_SOURCE,
     scene_file::open_tab,
     scene_instance::{SceneAsset, scene_asset_file},
 };
@@ -102,9 +107,11 @@ impl Plugin for AssetBrowserPlugin {
     }
 }
 
+type DraggedEntry = Or<(With<AssetTarget>, With<BrowserItem>)>;
+
 /// Inspection and catalog results arrive asynchronously. Keep the pressed source
 /// entity alive until picking has delivered its drop.
-fn browser_can_rebuild(state: Res<PointerState>, assets: Query<(), With<AssetTarget>>) -> bool {
+fn browser_can_rebuild(state: Res<PointerState>, assets: Query<(), DraggedEntry>) -> bool {
     !state.pointer_buttons.values().any(|button| {
         button
             .pressing
@@ -133,7 +140,8 @@ fn scene_drag_preview() -> impl Scene {
 
 fn update_scene_drag_preview(
     state: Res<PointerState>,
-    assets: Query<&AssetTarget>,
+    assets: Query<(Option<&AssetTarget>, Option<&BrowserItem>)>,
+    marks: Res<MarkedAssets>,
     preview: Single<(&mut Node, &mut Text), With<SceneDragPreview>>,
 ) {
     let (mut node, mut text) = preview.into_inner();
@@ -142,18 +150,16 @@ fn update_scene_drag_preview(
         .iter()
         .filter(|((_, button), _)| *button == PointerButton::Primary)
         .flat_map(|(_, button)| &button.dragging)
-        .find_map(|(e, drag)| Some((assets.get(*e).ok()?, drag.latest_pos)));
-    if let Some((asset, position)) = drag {
+        .find_map(|(e, drag)| {
+            let (asset, item) = assets.get(*e).ok()?;
+            Some((marks.drag_name(asset, item)?, drag.latest_pos))
+        });
+    if let Some((name, position)) = drag {
         node.display = Display::Flex;
         node.left = px(position.x + 12.);
         node.top = px(position.y + 12.);
-        let path = &asset.0;
-        let name = path
-            .label()
-            .or_else(|| path.path().file_name()?.to_str())
-            .unwrap_or_default();
         if text.0 != name {
-            name.clone_into(&mut text.0);
+            text.0 = name;
         }
     } else if node.display != Display::None {
         node.display = Display::None;
@@ -298,6 +304,7 @@ pub(super) fn asset_browser_content() -> impl Scene {
                 --
                 active_folder
                 Name::new("Assets Active Folder")
+                on(empty_space_menu)
                 ScrollArea
                 Node {
                     flex_grow: 1.0,
@@ -339,8 +346,12 @@ fn read_filter(
 fn open_folder(
     event: On<Activate>,
     actions: Query<&OpenFolder>,
+    keys: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<AssetBrowserState>,
 ) {
+    if selects_more(Some(&keys)) {
+        return;
+    }
     let Ok(OpenFolder { folder, toggle }) = actions.get(event.entity) else {
         return;
     };
@@ -391,8 +402,12 @@ fn show_more(event: On<Activate>, buttons: Query<&ShowMore>, mut state: ResMut<A
 fn toggle_file(
     event: On<Activate>,
     files: Query<&ToggleFile>,
+    keys: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<AssetBrowserState>,
 ) {
+    if selects_more(Some(&keys)) {
+        return;
+    }
     let Ok(ToggleFile(path)) = files.get(event.entity) else {
         return;
     };
@@ -790,7 +805,11 @@ fn folder_tiles(
 
 /// Opens the `many` folder of the project's assets, for the benchmark.
 pub(crate) fn show_project_assets(world: &mut World) {
-    let folder = Folder::Asset(Source::Project, "many".into());
+    show_project_folder(world, Path::new("many"));
+}
+
+pub(super) fn show_project_folder(world: &mut World, path: &Path) {
+    let folder = Folder::Asset(Source::Project, path.to_owned());
     if world.resource::<AssetBrowserState>().folder == folder {
         return;
     }
@@ -800,6 +819,10 @@ pub(crate) fn show_project_assets(world: &mut World) {
 }
 
 fn folder_button(folder: Folder, toggle: bool) -> impl Scene {
+    let target = project_folder_path(&folder).map(|path| {
+        let target = FolderTarget(path);
+        bsn! { target on(drop_on_folder) }
+    });
     let action = OpenFolder { folder, toggle };
     bsn! {
         Button
@@ -808,10 +831,41 @@ fn folder_button(folder: Folder, toggle: bool) -> impl Scene {
         BackgroundColor(Color::NONE)
         HoverBackground { normal: Color::NONE, hover: colors::ITEM_BG }
         on(open_folder)
+        @{target}
     }
 }
 
+fn project_folder_path(folder: &Folder) -> Option<PathBuf> {
+    match folder {
+        Folder::Asset(Source::Project, path) => Some(path.clone()),
+        _ => None,
+    }
+}
+
+/// The file or folder of the project that an entry stands for.
+fn browser_item(entry: &Entry) -> Option<BrowserItem> {
+    let (path, folder) = match &entry.kind {
+        EntryKind::Folder(folder) => (project_folder_path(folder)?, true),
+        EntryKind::File(path) if path.source().as_str() == Some(PROJECT_ASSET_SOURCE) => {
+            (path.path().to_owned(), false)
+        }
+        EntryKind::File(_) => return None,
+    };
+    // The assets folder itself stays where it is.
+    (path != Path::new("")).then_some(BrowserItem { path, folder })
+}
+
 fn entry_button(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
+    let button = entry_action(entry, expandable)?;
+    let Some(item) = browser_item(entry) else {
+        return Some(button);
+    };
+    Some(Box::new(
+        bsn! { @{button} item on(mark_item) on(folder_menu) },
+    ))
+}
+
+fn entry_action(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
     match &entry.kind {
         EntryKind::Folder(folder) => Some(Box::new(folder_button(folder.clone(), false))),
         EntryKind::File(path)

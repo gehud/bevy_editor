@@ -123,12 +123,12 @@ pub(crate) fn report_assets(world: &mut World) {
         }
         let mut text = match missing.len() {
             0 => "All references in scenes, materials and models work.".to_owned(),
-            count => format!("{count} broken references:\n{}", list(&missing)),
+            count => format!("Broken references ({count}):\n{}", list(&missing)),
         };
         text.push_str(&match unused.len() {
             0 => "\n\nEvery asset is used.".to_owned(),
             count => format!(
-                "\n\n{count} assets are not used by any scene, material or model:\n{}\n\n\
+                "\n\nAssets that no scene, material or model uses ({count}):\n{}\n\n\
                  Code can still load them by their path, so check before you delete them.",
                 list(&unused)
             ),

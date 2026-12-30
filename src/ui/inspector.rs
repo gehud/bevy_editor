@@ -81,12 +81,10 @@ pub(super) use model_preview::render_preview_models;
 pub(super) use import::selected_project_asset;
 pub(super) use import::{
     AssetSelection, AssetTarget, ImportQueue, activate_asset, asset_menu, create_scene_asset,
-    finish_asset_change, finish_source_import, import_dropped_files, import_source,
-    refresh_asset_preview, select_asset, sync_import_settings,
+    finish_source_import, import_dropped_files, import_source, project_assets_folder,
+    refresh_asset_preview, replace_shown_asset, select_asset, sync_import_settings,
 };
-pub(crate) use import::{
-    delete_selected_asset, import_files, import_folder, move_selected_asset, show_asset,
-};
+pub(crate) use import::{import_files, import_folder, show_asset};
 pub(crate) use material::new_material;
 pub(super) use material::{new_material_button, sync_material_fields};
 

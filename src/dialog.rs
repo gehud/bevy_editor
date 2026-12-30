@@ -7,10 +7,12 @@
 use std::{collections::VecDeque, path::PathBuf};
 
 use bevy::{
+    feathers::controls::{FeathersTextInput, FeathersTextInputContainer},
     input::keyboard::{Key, KeyboardInput},
     input_focus::{AutoFocus, FocusedInput, InputFocus, tab_navigation::TabGroup},
     prelude::*,
     tasks::{IoTaskPool, Task, futures::check_ready},
+    text::{EditableText, TextEdit},
     ui_widgets::{Activate, ScrollArea},
 };
 use rfd::AsyncFileDialog;
@@ -26,6 +28,7 @@ type Then<T> = Box<dyn FnOnce(&mut World, Option<T>) + Send + Sync>;
 pub(crate) struct Dialogs {
     waiting: VecDeque<Request>,
     question: Option<Then<usize>>,
+    prompt: Option<Then<String>>,
     file: Option<(FileTask, Then<Vec<PathBuf>>)>,
     /// The node that covers the editor.
     layer: Option<Entity>,
@@ -37,6 +40,12 @@ enum Request {
         text: String,
         buttons: Vec<String>,
         then: Then<usize>,
+    },
+    Prompt {
+        title: String,
+        value: String,
+        button: String,
+        then: Then<String>,
     },
     File {
         picker: AsyncFileDialog,
@@ -79,6 +88,28 @@ pub(crate) fn ask(
         then: Box::new(then),
     };
     request(world, question);
+}
+
+/// Asks for a short text, which starts as `value`. Nothing happens if the user cancels or leaves it
+/// empty.
+pub(crate) fn prompt(
+    world: &mut World,
+    title: &str,
+    value: impl Into<String>,
+    button: &str,
+    then: impl FnOnce(&mut World, String) + Send + Sync + 'static,
+) {
+    let prompt = Request::Prompt {
+        title: title.into(),
+        value: value.into(),
+        button: button.into(),
+        then: Box::new(|world, value| {
+            if let Some(value) = value.filter(|value| !value.is_empty()) {
+                then(world, value);
+            }
+        }),
+    };
+    request(world, prompt);
 }
 
 /// Runs `then` with an existing file. Nothing happens if the user cancels.
@@ -137,7 +168,11 @@ pub(crate) fn is_open(dialogs: Option<Res<Dialogs>>) -> bool {
 
 impl Dialogs {
     pub fn is_busy(&self) -> bool {
-        !self.waiting.is_empty() || self.question.is_some() || self.file.is_some()
+        !self.waiting.is_empty() || self.is_showing()
+    }
+
+    fn is_showing(&self) -> bool {
+        self.question.is_some() || self.prompt.is_some() || self.file.is_some()
     }
 }
 
@@ -152,7 +187,7 @@ pub(crate) fn update(world: &mut World) {
         then(world, paths);
         return;
     }
-    if dialogs.question.is_some() || dialogs.file.is_some() || dialogs.waiting.is_empty() {
+    if dialogs.is_showing() || dialogs.waiting.is_empty() {
         return;
     }
     let Ok(root) = world
@@ -174,6 +209,19 @@ pub(crate) fn update(world: &mut World) {
                 .commands()
                 .spawn(ChildOf(root))
                 .apply_scene(question_scene(title, text, buttons))
+                .id()
+        }
+        Request::Prompt {
+            title,
+            value,
+            button,
+            then,
+        } => {
+            dialogs.prompt = Some(then);
+            world
+                .commands()
+                .spawn(ChildOf(root))
+                .apply_scene(prompt_scene(title, value, button))
                 .id()
         }
         Request::File { picker, kind, then } => {
@@ -214,6 +262,23 @@ pub(crate) fn answer(world: &mut World, choice: Option<usize>) {
         close_layer(world);
         then(world, choice);
     }
+}
+
+fn answer_prompt(world: &mut World, value: Option<String>) {
+    if let Some(then) = world.resource_mut::<Dialogs>().prompt.take() {
+        close_layer(world);
+        then(world, value);
+    }
+}
+
+/// Types an answer into the next prompt, without any UI.
+#[cfg(test)]
+pub(crate) fn answer_prompt_with(world: &mut World, value: &str) {
+    let request = world.resource_mut::<Dialogs>().waiting.pop_front();
+    let Some(Request::Prompt { then, .. }) = request else {
+        panic!("no prompt is waiting");
+    };
+    then(world, Some(value.into()));
 }
 
 /// Answers the next question by the text of its button, without any UI.
@@ -270,6 +335,92 @@ fn question_scene(title: String, text: String, buttons: Vec<String>) -> impl Sce
         ]
     })];
     dialog_layer(content)
+}
+
+/// The text field of a prompt, with the text it starts with.
+#[derive(Component, Clone, Default)]
+pub(crate) struct PromptField(String);
+
+fn prompt_scene(title: String, value: String, button: String) -> impl Scene {
+    let field = PromptField(value);
+    let content: Vec<Box<dyn Scene>> = vec![Box::new(bsn! {
+        TabGroup { modal: true }
+        Node {
+            width: px(400),
+            max_width: percent(95),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(12),
+            padding: UiRect::all(px(18)),
+            border_radius: BorderRadius::all(px(8)),
+        }
+        BackgroundColor(editor_colors::PANE_BG)
+        on(prompt_keys)
+        Children [
+            @dialog_title(title)
+            --
+            @FeathersTextInputContainer
+            Node { height: px(28), padding: UiRect::horizontal(px(8)), flex_grow: 0.0 }
+            Children [
+                @FeathersTextInput
+                field
+                AutoFocus
+            ]
+            --
+            Node { column_gap: px(8), justify_content: JustifyContent::End, flex_shrink: 0.0 }
+            Children [
+                @dialog_button(button)
+                on(accept_prompt)
+                --
+                @dialog_button("Cancel".to_owned())
+                on(cancel_prompt)
+            ]
+        ]
+    })];
+    dialog_layer(content)
+}
+
+/// Fills the text field and selects its text.
+pub(crate) fn init_prompt(
+    mut fields: Query<(&PromptField, &mut EditableText), Added<PromptField>>,
+) {
+    for (field, mut text) in &mut fields {
+        text.editor_mut().set_text(&field.0);
+        text.queue_edit(TextEdit::SelectAll);
+    }
+}
+
+fn accept(world: &mut World) {
+    let mut fields = world.query_filtered::<&EditableText, With<PromptField>>();
+    let value = fields
+        .iter(world)
+        .next()
+        .map(|text| text.value().to_string());
+    answer_prompt(world, value.map(|value| value.trim().to_owned()));
+}
+
+fn accept_prompt(_: On<Activate>, mut commands: Commands) {
+    commands.queue(accept);
+}
+
+fn cancel_prompt(_: On<Activate>, mut commands: Commands) {
+    commands.queue(|world: &mut World| answer_prompt(world, None));
+}
+
+fn prompt_keys(
+    mut key: On<FocusedInput<KeyboardInput>>,
+    fields: Query<(), With<PromptField>>,
+    mut commands: Commands,
+) {
+    if !key.input.state.is_pressed() {
+        return;
+    }
+    match key.input.logical_key {
+        Key::Escape => commands.queue(|world: &mut World| answer_prompt(world, None)),
+        // On a button, Enter presses the button.
+        Key::Enter if fields.contains(key.focused_entity) => commands.queue(accept),
+        _ => return,
+    }
+    key.propagate(false);
 }
 
 fn press_button(event: On<Activate>, buttons: Query<&DialogButton>, mut commands: Commands) {

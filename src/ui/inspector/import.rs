@@ -39,6 +39,7 @@ use crate::{
         asset_browser::{
             AssetBrowserState, AssetDetails, inspection_request, reload_asset_inspection,
         },
+        asset_files::selects_more,
         icons,
         style::{colors, icon_sq, ink, label},
         widgets::{PopupMenu, wide_button},
@@ -49,7 +50,7 @@ use crate::{
 pub(in crate::ui) struct AssetSelection(Option<(AssetPath<'static>, Tick)>);
 
 impl AssetSelection {
-    pub(super) fn path(&self) -> Option<&AssetPath<'static>> {
+    pub(in crate::ui) fn path(&self) -> Option<&AssetPath<'static>> {
         self.0.as_ref().map(|(path, _)| path)
     }
 
@@ -66,9 +67,11 @@ pub(in crate::ui) fn select_asset(
     event: On<PointerClick>,
     assets: Query<&AssetTarget>,
     entities: Res<Selection>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
     mut selection: ResMut<AssetSelection>,
 ) {
     if event.button == PointerButton::Primary
+        && !selects_more(keys.as_deref())
         && let Ok(target) = assets.get(event.entity)
     {
         selection.0 = Some((target.0.clone(), entities.last_changed()));
@@ -79,9 +82,12 @@ pub(in crate::ui) fn activate_asset(
     event: On<Activate>,
     assets: Query<&AssetTarget>,
     entities: Res<Selection>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
     mut selection: ResMut<AssetSelection>,
 ) {
-    if let Ok(target) = assets.get(event.entity) {
+    if !selects_more(keys.as_deref())
+        && let Ok(target) = assets.get(event.entity)
+    {
         selection.0 = Some((target.0.clone(), entities.last_changed()));
     }
 }
@@ -516,22 +522,7 @@ pub(in crate::ui) fn sync_import_settings(
             );
         }
         if path.source().as_str() == Some(PROJECT_ASSET_SOURCE) {
-            let move_file = FileOperation::Move;
-            let delete_file = FileOperation::Delete;
-            scenes.extend([
-                Box::new(bsn! {
-                    @wide_button(icons::FILE, "Move / Rename…")
-                    move_file
-                    TabIndex(0)
-                    on(asset_operation)
-                }) as Box<dyn Scene>,
-                Box::new(bsn! {
-                    @wide_button(icons::FILE, "Delete Asset…")
-                    delete_file
-                    TabIndex(0)
-                    on(asset_operation)
-                }),
-            ]);
+            scenes.extend(crate::ui::asset_files::buttons());
         }
         if super::material::is_editable(path) {
             scenes.push(Box::new(super::material::content(path)));
@@ -843,39 +834,10 @@ fn apply_settings(
     };
 }
 
-#[derive(Component, Clone, Copy)]
-enum FileOperation {
-    Move,
-    Delete,
-}
-
-fn asset_operation(event: On<Activate>, actions: Query<&FileOperation>, mut commands: Commands) {
-    if let Ok(&action) = actions.get(event.entity) {
-        commands.queue(move |world: &mut World| change_selected_asset(world, action));
-    }
-}
-
-pub(crate) fn move_selected_asset(world: &mut World) {
-    change_selected_asset(world, FileOperation::Move);
-}
-
-pub(crate) fn delete_selected_asset(world: &mut World) {
-    change_selected_asset(world, FileOperation::Delete);
-}
-
 /// The selected file of the project, relative to its assets folder.
 pub(in crate::ui) fn selected_project_asset(world: &World) -> Option<PathBuf> {
     let path = world.resource::<AssetSelection>().path()?;
     (path.source().as_str() == Some(PROJECT_ASSET_SOURCE)).then(|| path.path().to_owned())
-}
-
-fn change_selected_asset(world: &mut World, action: FileOperation) {
-    let Some(path) = selected_project_asset(world) else {
-        return asset_change_error(world, "Select a file of the project first.".into());
-    };
-    if let Err(error) = change_asset(world, &path, action) {
-        asset_change_error(world, error.to_string());
-    }
 }
 
 /// Selects the asset under the pointer and opens its menu.
@@ -899,212 +861,25 @@ pub(in crate::ui) fn asset_menu(
     });
 }
 
+/// Shows another asset, or nothing, in place of the shown one.
+pub(in crate::ui) fn replace_shown_asset(world: &mut World, path: Option<PathBuf>) {
+    let path = path.map(|path| AssetPath::from_path_buf(path).with_source(PROJECT_ASSET_SOURCE));
+    match path {
+        Some(path) => show_asset(world, path),
+        None => world.resource_mut::<AssetSelection>().0 = None,
+    }
+}
+
 /// Shows an asset in the Inspector.
 pub(crate) fn show_asset(world: &mut World, path: AssetPath<'static>) {
     let tick = world.resource_ref::<Selection>().last_changed();
     world.resource_mut::<AssetSelection>().set(path, tick);
 }
 
-fn change_asset(
-    world: &mut World,
-    source: &Path,
-    action: FileOperation,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::project_assets::asset_root;
-    if world.contains_resource::<PendingAssetChange>() {
-        return Err("An asset operation is already indexing project references".into());
-    }
-    let root = asset_root(
-        world.resource::<ProjectRoot>(),
-        world.get_resource::<ProjectSettings>(),
-    )?;
-    let source = source.to_owned();
-    match action {
-        FileOperation::Move => {
-            let picker = rfd::AsyncFileDialog::new()
-                .set_title("Move or rename project asset")
-                .set_directory(root.join(source.parent().unwrap_or(Path::new(""))))
-                .set_file_name(source.file_name().unwrap_or_default().to_string_lossy());
-            crate::dialog::save_file(world, picker, move |world, destination| {
-                let Some(destination) = destination else {
-                    return;
-                };
-                let result = crate::project_assets::relative_to(&root, &destination)
-                    .and_then(|path| index_asset_change(world, root.clone(), source, Some(path)));
-                if let Err(error) = result {
-                    asset_change_error(world, error.to_string());
-                }
-            });
-            Ok(())
-        }
-        FileOperation::Delete => index_asset_change(world, root, source, None),
-    }
-}
-
-fn index_asset_change(
-    world: &mut World,
-    root: PathBuf,
-    source: PathBuf,
-    destination: Option<PathBuf>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::project_assets::AssetChangeContext;
-    let context = AssetChangeContext::capture(world)?;
-    let task = IoTaskPool::get().spawn(async move {
-        let plan = context
-            .prepare(&source, destination.as_deref())
-            .map_err(|error| error.to_string())?;
-        Ok((plan, root, source, destination))
-    });
-    world.insert_resource(PendingAssetChange(task));
-    Ok(())
-}
-
-type AssetChangeResult = Result<
-    (
-        crate::project_assets::AssetChange,
-        PathBuf,
-        PathBuf,
-        Option<PathBuf>,
-    ),
-    String,
->;
-
-#[derive(Resource)]
-struct PendingAssetChange(Task<AssetChangeResult>);
-
-pub(in crate::ui) fn finish_asset_change(world: &mut World) {
-    let Some(result) = world
-        .get_resource_mut::<PendingAssetChange>()
-        .and_then(|mut pending| check_ready(&mut pending.0))
-    else {
-        return;
-    };
-    world.remove_resource::<PendingAssetChange>();
-    match result {
-        Ok((plan, root, source, destination)) => {
-            confirm_asset_change(world, plan, root, source, destination);
-        }
-        Err(error) => asset_change_error(world, error),
-    }
-}
-
-fn asset_change_error(world: &mut World, error: String) {
-    crate::dialog::message(world, "Could not change project asset", error);
-}
-
-fn confirm_asset_change(
-    world: &mut World,
-    plan: crate::project_assets::AssetChange,
-    root: PathBuf,
-    source: PathBuf,
-    destination: Option<PathBuf>,
-) {
-    let mut message = match &destination {
-        Some(path) => format!("Move {} to {}?", source.display(), path.display()),
-        None => format!("Permanently delete {}?", source.display()),
-    };
-    if !plan.documents.is_empty() {
-        message.push_str("\n\nAffected scenes and materials:");
-        for path in &plan.documents {
-            message.push_str(&format!("\n{}", path.display()));
-        }
-    }
-    if !plan.models.is_empty() {
-        message.push_str("\n\nAffected glTF models:");
-        for path in &plan.models {
-            message.push_str(&format!("\n{}", path.display()));
-        }
-    }
-    if !plan.unreadable.is_empty() {
-        message.push_str(
-            "\n\nThese files could not be read. They do not mention the asset and stay unchanged:",
-        );
-        for path in &plan.unreadable {
-            message.push_str(&format!("\n{}", path.display()));
-        }
-    }
-    if destination.is_none() && (!plan.documents.is_empty() || !plan.models.is_empty()) {
-        message.push_str("\n\nRemove these asset references before deleting the file.");
-        crate::dialog::message(world, "Asset is referenced", message);
-        return;
-    }
-    if !plan.open_tabs.is_empty() {
-        message.push_str("\n\nAffected open scenes will reload with a fresh undo history.");
-    }
-    let action = if destination.is_some() {
-        "Move"
-    } else {
-        "Delete"
-    };
-    crate::dialog::ask(
-        world,
-        "Project asset change",
-        message,
-        &[action, "Cancel"],
-        move |world, choice| {
-            if choice == Some(0)
-                && let Err(error) = apply_asset_change(world, plan, &root, &source, destination)
-            {
-                asset_change_error(world, error.to_string());
-            }
-        },
-    );
-}
-
-fn apply_asset_change(
-    world: &mut World,
-    plan: crate::project_assets::AssetChange,
-    root: &Path,
-    source: &Path,
-    destination: Option<PathBuf>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::scene_file::{SceneDocuments, close_tab, open_tab, select_tab};
-
-    let active_id = {
-        let docs = world.resource::<SceneDocuments>();
-        docs.tabs[docs.active].id
-    };
-    let tabs: Vec<_> = world
-        .resource::<SceneDocuments>()
-        .tabs
-        .iter()
-        .filter_map(|tab| {
-            if !plan.open_tabs.contains(&tab.id) {
-                return None;
-            }
-            let mut path = tab.path.clone()?;
-            if path == root.join(source) {
-                path = root.join(destination.as_ref()?);
-            }
-            Some((tab.id, path))
-        })
-        .collect();
-    let close = plan.open_tabs.clone();
-    plan.commit(world)?;
-    for id in close {
-        close_tab(world, id);
-    }
-    for (_, path) in tabs
-        .iter()
-        .filter(|(id, _)| *id != active_id)
-        .chain(tabs.iter().filter(|(id, _)| *id == active_id))
-    {
-        open_tab(world, path);
-    }
-    select_tab(world, active_id);
-    let selected = destination.map(|path| {
-        let tick = world.resource_ref::<Selection>().last_changed();
-        (
-            AssetPath::from_path_buf(path).with_source(PROJECT_ASSET_SOURCE),
-            tick,
-        )
-    });
-    world.resource_mut::<AssetSelection>().0 = selected;
-    Ok(())
-}
-
 /// The assets folder of the project, which is created if it is missing.
-pub(super) fn project_assets_folder(world: &World) -> Result<PathBuf, Box<dyn std::error::Error>> {
+pub(in crate::ui) fn project_assets_folder(
+    world: &World,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let project = world
         .get_resource::<ProjectRoot>()
         .ok_or("No project is open")?;

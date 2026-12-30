@@ -30,8 +30,26 @@ const SCENE: &[&str] = &["bevy.add-entity", "bevy.paste", "bevy.select-all"];
 
 pub(super) const ASSET: &[&str] = &[
     "bevy.find-asset-uses",
+    "bevy.rename-asset",
     "bevy.move-asset",
     "bevy.delete-asset",
+    "bevy.new-asset-folder",
+];
+
+pub(super) const ASSET_FOLDER: &[&str] = &[
+    "bevy.new-asset-folder",
+    "bevy.rename-asset",
+    "bevy.move-asset",
+    "bevy.delete-asset",
+];
+
+/// For the empty space of the Assets panel.
+pub(super) const ASSETS: &[&str] = &[
+    "bevy.new-asset-folder",
+    "bevy.new-material",
+    "bevy.import",
+    "bevy.import-folder",
+    "bevy.report-assets",
 ];
 
 type MenuState<'w, 's> = SystemState<(

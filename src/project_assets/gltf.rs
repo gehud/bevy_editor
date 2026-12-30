@@ -82,12 +82,11 @@ pub(super) fn rewrite(
             let target = old_model.resolve_embed_str(&decoded)?;
             let replacement = change.rewrite(&target);
             let explicit_source = decoded.contains("://");
-            if replacement.is_none()
-                && (old_model.path().parent() == new_model.path().parent() || explicit_source)
-            {
+            let target = replacement.as_ref().unwrap_or(&target);
+            // Files that move together keep their relative paths.
+            if new_model.resolve_embed_str(&decoded)? == *target {
                 continue;
             }
-            let target = replacement.as_ref().unwrap_or(&target);
             if explicit_source || target.source() != new_model.source() {
                 *uri = target.to_string().into();
             } else {
