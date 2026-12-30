@@ -10,6 +10,8 @@ use super::transform_gizmo::{self, GizmoOption, Tool, tool_button};
 use crate::ui::icons;
 
 use super::{
+    dock::{DockLayout, DropZone, PanelId},
+    panels::{Panels, VIEWPORTS},
     style::{colors, hex, icon, icon_sq, ink},
     widgets::vertical_divider,
 };
@@ -28,7 +30,7 @@ pub fn viewport_content(index: u8, overlays: Vec<Box<dyn Scene>>) -> impl Scene 
             flex_direction: FlexDirection::Column,
         }
         Children [
-            @viewport_toolbar()
+            @viewport_toolbar(index)
             --
             // The 3D view; the axis gizmo sits in its top-right corner.
             Node {
@@ -51,7 +53,7 @@ pub fn viewport_content(index: u8, overlays: Vec<Box<dyn Scene>>) -> impl Scene 
     }
 }
 
-fn viewport_toolbar() -> impl Scene {
+fn viewport_toolbar(index: u8) -> impl Scene {
     bsn! {
         Node {
             height: px(30),
@@ -88,8 +90,33 @@ fn viewport_toolbar() -> impl Scene {
                 --
                 @transform_gizmo::gizmo_option(GizmoOption::Pivot, "Primary")
             ]
+            --
+            @super::view_menu::button(index)
         ]
     }
+}
+
+/// Opens another viewport beside the largest one.
+pub(crate) fn add_viewport(world: &mut World) {
+    let panels = world.resource::<Panels>();
+    let layout = world.resource::<DockLayout>();
+    let is_viewport = |panel: &PanelId| panels.get(*panel).id == "viewport";
+    let Some(panel) = panels
+        .ids()
+        .filter(is_viewport)
+        .find(|panel| layout.leaf_of(*panel).is_none())
+    else {
+        let text = format!("All {VIEWPORTS} viewports are open.");
+        return crate::dialog::message(world, "New Viewport", text);
+    };
+    let beside = panels
+        .ids()
+        .filter(is_viewport)
+        .find_map(|panel| layout.leaf_of(panel))
+        .unwrap_or_else(|| layout.first_leaf());
+    let mut layout = world.resource_mut::<DockLayout>();
+    layout.add_panel(panel, beside);
+    layout.move_panel(panel, beside, DropZone::Right);
 }
 
 // Stable handles let a saved demo scene reference these assets across editor sessions.

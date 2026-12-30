@@ -4,7 +4,7 @@
 //! it under whichever camera is rendering, so it never runs out in any viewport.
 
 use bevy::{
-    camera::visibility::NoFrustumCulling,
+    camera::visibility::{NoFrustumCulling, RenderLayers},
     light::NotShadowCaster,
     mesh::MeshVertexBufferLayoutRef,
     pbr::{MaterialPipeline, MaterialPipelineKey},
@@ -18,6 +18,9 @@ use bevy::{
 use crate::editing::EditorOnly;
 
 const SHADER: &str = "embedded://bevy_editor/shaders/infinite_grid.wesl";
+
+/// Viewports that show the grid render this layer.
+pub(crate) const GRID_LAYER: usize = 62;
 
 pub struct InfiniteGridPlugin;
 
@@ -106,6 +109,7 @@ fn spawn_grid(
         Transform::default(),
         // The shader moves the quad to the camera, so its bounds on the CPU mean nothing.
         NoFrustumCulling,
+        RenderLayers::layer(GRID_LAYER),
         NotShadowCaster,
         EditorOnly,
     ));

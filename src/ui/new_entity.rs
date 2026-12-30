@@ -9,9 +9,12 @@ use super::{hierarchy::SceneTreeState, picker};
 
 type Spawn = fn(&mut World, Option<Entity>, Name) -> Result<Entity, &'static str>;
 
-struct Preset {
+pub(crate) struct Preset {
     group: &'static str,
-    name: &'static str,
+    pub name: &'static str,
+    /// The command that adds it.
+    pub id: &'static str,
+    pub run: fn(&mut World),
     spawn: Spawn,
 }
 
@@ -20,6 +23,8 @@ macro_rules! presets {
         &[$(Preset {
             group: $group,
             name: $name,
+            id: concat!("bevy.add.", $name),
+            run: |world| add_named(world, $name),
             spawn: |world, parent, name| SceneEdit::spawn(world, parent, (name, $bundle)),
         }),*]
     };
@@ -39,7 +44,7 @@ fn looking_at_origin(x: f32, y: f32, z: f32) -> Transform {
     Transform::from_xyz(x, y, z).looking_at(Vec3::ZERO, Vec3::Y)
 }
 
-const PRESETS: &[Preset] = presets! {
+pub(crate) const PRESETS: &[Preset] = presets! {
     "General", "Empty" => (Transform::default(), Visibility::default());
     "3D shape", "Cube" => shape(primitives::CUBE, 0.5);
     "3D shape", "Sphere" => shape(primitives::SPHERE, 0.5);
@@ -80,6 +85,12 @@ pub(crate) fn pick_new_entity(world: &mut World) {
     picker::open(world, "Add an entity", items, |world, index| {
         add(world, &PRESETS[index]);
     });
+}
+
+fn add_named(world: &mut World, name: &str) {
+    if let Some(preset) = PRESETS.iter().find(|preset| preset.name == name) {
+        add(world, preset);
+    }
 }
 
 fn add(world: &mut World, preset: &Preset) {

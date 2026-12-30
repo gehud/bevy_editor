@@ -337,6 +337,13 @@ pub(super) fn sync_inspector(
             }) {
                 continue;
             }
+            // Internal components of the engine that cannot be shown either.
+            let reflected = info
+                .type_id()
+                .is_some_and(|id| registry.get_type_data::<ReflectComponent>(id).is_some());
+            if !reflected && info.name().to_string().starts_with("bevy_") {
+                continue;
+            }
             let title = card_title(info, &registry);
             if title.to_lowercase().contains(&state.filter) {
                 cards.push((id, info, title));

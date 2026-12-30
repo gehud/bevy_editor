@@ -11,6 +11,9 @@ use super::{
     hierarchy, inspector, viewport,
 };
 
+/// Viewports that can be open at once.
+pub(crate) const VIEWPORTS: u8 = 8;
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PanelKey {
     kind: String,
@@ -49,7 +52,7 @@ fn register_builtin_panels_into(extensions: &mut Extensions) {
         title: "Scene Tree".into(),
         scene: Arc::new(|_| Box::new(hierarchy::scene_tree_content())),
     });
-    for index in 0..3u8 {
+    for index in 0..VIEWPORTS {
         extensions.register_panel(PanelRegistration {
             id: "viewport",
             instance: u32::from(index),

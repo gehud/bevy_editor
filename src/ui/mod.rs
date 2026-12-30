@@ -34,6 +34,7 @@ mod status_bar;
 mod style;
 mod title_bar;
 mod transform_gizmo;
+mod view_menu;
 mod viewport;
 mod widgets;
 mod window_frame;
@@ -63,13 +64,15 @@ pub(crate) use hierarchy::{
     delete_selection, rename_selection, select_all, toggle_selected_visibility,
 };
 pub(crate) use inspector::{delete_selected_asset, move_selected_asset, pick_component};
-pub(crate) use new_entity::pick_new_entity;
+pub(crate) use new_entity::{PRESETS, pick_new_entity};
 pub(crate) use project_menu::{
     EditorRoot, check_scenes, open_project_settings, reset_dock, show_console, show_panel,
 };
 pub(crate) use shortcuts::open as open_shortcuts;
 pub(crate) use style::colors as editor_colors;
 pub(crate) use transform_gizmo::{Tool, set_tool, toggle_local_axes, toggle_snapping};
+pub(crate) use view_menu::toggle_wireframe;
+pub(crate) use viewport::add_viewport;
 pub use viewport::{ViewportSlot, register_demo_assets, spawn_demo_scene};
 pub(crate) use widgets::{DialogButton, dialog_button, dialog_layer, dialog_text, dialog_title};
 
@@ -130,6 +133,28 @@ impl Plugin for EditorUiPlugin {
     fn build(&self, app: &mut App) {
         transform_gizmo::install(app);
         scene_icons::install(app);
+        app.insert_resource(bevy::pbr::wireframe::WireframeConfig {
+            default_color: Color::srgb(0.05, 0.05, 0.08),
+            ..default()
+        })
+        .add_plugins(bevy::pbr::wireframe::WireframePlugin::default())
+        .register_viewport_tool("bevy.camera-preview", |index| {
+            if index == 0 {
+                view_menu::preview()
+            } else {
+                Vec::new()
+            }
+        })
+        .add_systems(
+            Update,
+            (view_menu::update_labels, view_menu::exclude_helpers),
+        )
+        .add_systems(
+            PostUpdate,
+            (view_menu::follow_scene_cameras, view_menu::update_preview)
+                .before(bevy::transform::TransformSystems::Propagate)
+                .before(bevy::ui::UiSystems::Prepare),
+        );
         // Icons come first, so that the gizmo stays on top of them.
         app.register_viewport_tool("bevy.icons", |_| scene_icons::layer())
             .register_viewport_tool("bevy.transform", |_| transform_gizmo::handles());

@@ -13,6 +13,7 @@ use bevy::{
 
 use crate::{
     editing::{SceneFilter, Selection},
+    editor_camera::ViewSettings,
     scene_instance::InstanceMember,
 };
 
@@ -83,9 +84,11 @@ type IconData = (
     Has<Children>,
 );
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 fn place_icons(
     layers: Query<(Entity, &ChildOf, Option<&Children>), With<IconLayer>>,
     viewports: Query<(&ViewportNode, &ComputedNode)>,
+    views: Query<&ViewSettings>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     entities: Query<IconData, Iconic>,
     mut shown: Query<(
@@ -105,7 +108,12 @@ fn place_icons(
                 .and_then(|(viewport, node)| {
                     let (camera, view) = cameras.get(viewport.camera?).ok()?;
                     let size = node.size() * node.inverse_scale_factor();
-                    (camera.is_active && size.min_element() > 0.0).then_some((camera, view, size))
+                    let shown = views
+                        .get(viewport.camera?)
+                        .is_ok_and(|view| view.icons && view.through.is_none());
+                    // Without icons, a size of zero removes all of them.
+                    let size = if shown { size } else { Vec2::ZERO };
+                    camera.is_active.then_some((camera, view, size))
                 })
         else {
             continue;

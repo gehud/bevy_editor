@@ -302,8 +302,7 @@ Protecting work:
 Project hygiene:
 
 - [x] MIT or Apache-2.0 license, and a list of credits.
-- [ ] Confirm where the interface icons come from and under which license. They come from the Figma
-  design, and their names match the Lucide set.
+- [x] License notice for the interface icons, which are from Lucide.
 - [x] README with a screenshot, setup steps and supported platforms.
 - [ ] CI for formatting, clippy, tests and builds on Linux, Windows and macOS. The
   [workflow](.github/workflows/ci.yml) runs, but has not passed on every platform yet.
@@ -338,8 +337,9 @@ Viewport:
 - [x] Orbit around the selection with Alt and the left mouse button.
 - [x] Two-axis and uniform-scale handles.
 - [ ] Snapping to surfaces and vertices.
-- [ ] Any number of viewports, each with camera settings and view modes such as wireframe.
-- [ ] Preview through the selected camera.
+- [x] Up to eight viewports, each with its own extra light, grid and icon settings. Wireframe applies
+  to all of them.
+- [x] A small preview of the selected camera, and viewports that look through a scene camera.
 
 Scene Tree:
 

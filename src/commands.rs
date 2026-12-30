@@ -176,7 +176,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 45] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 47] = [
         (
             "File",
             "bevy.new-scene",
@@ -443,6 +443,20 @@ pub(crate) fn register(extensions: &mut Extensions) {
         ),
         (
             "View",
+            "bevy.new-viewport",
+            "New Viewport",
+            None,
+            ui::add_viewport,
+        ),
+        (
+            "View",
+            "bevy.toggle-wireframe",
+            "Toggle Wireframe",
+            Some(key(KeyZ)),
+            ui::toggle_wireframe,
+        ),
+        (
+            "View",
             "bevy.show-history",
             "Show Undo History",
             None,
@@ -489,6 +503,16 @@ pub(crate) fn register(extensions: &mut Extensions) {
                 "bevy.save-scene" | "bevy.save-scene-as" | "bevy.command-palette" | "bevy.play"
             ),
             run,
+        });
+    }
+    for preset in ui::PRESETS {
+        extensions.add_command(EditorCommand {
+            id: preset.id,
+            title: format!("Add {}", preset.name),
+            menu: None,
+            default: None,
+            while_typing: false,
+            run: preset.run,
         });
     }
 }

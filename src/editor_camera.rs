@@ -35,6 +35,7 @@ use bevy::{
 
 use crate::{
     editing::{EditorOnly, SceneFilter, Selection},
+    grid::GRID_LAYER,
     scene_selection::OUTLINE_LAYER,
     ui::ViewportSlot,
 };
@@ -77,6 +78,7 @@ impl Plugin for EditorCameraPlugin {
                 Update,
                 (
                     attach_viewport_cameras,
+                    apply_view_settings,
                     (
                         begin_end_navigation,
                         fly,
@@ -110,6 +112,56 @@ impl Plugin for EditorCameraPlugin {
 /// A camera owned by the editor (one per viewport), as opposed to a camera in the edited scene.
 #[derive(Component)]
 pub struct EditorCamera;
+
+/// How a viewport shows the scene.
+#[derive(Component, Clone)]
+pub(crate) struct ViewSettings {
+    /// Light from all sides, for scenes without lights.
+    pub bright: bool,
+    pub grid: bool,
+    pub icons: bool,
+    /// The scene camera that the viewport looks through.
+    pub through: Option<Entity>,
+    /// The view to return to afterwards.
+    pub free: Option<(Transform, Projection)>,
+}
+
+impl Default for ViewSettings {
+    fn default() -> Self {
+        Self {
+            bright: false,
+            grid: true,
+            icons: true,
+            through: None,
+            free: None,
+        }
+    }
+}
+
+fn is_free(views: &Query<&ViewSettings>, camera: Entity) -> bool {
+    views.get(camera).is_ok_and(|view| view.through.is_none())
+}
+
+fn apply_view_settings(
+    mut views: Query<(Entity, &ViewSettings, &mut RenderLayers), Changed<ViewSettings>>,
+    mut commands: Commands,
+) {
+    for (camera, settings, mut layers) in &mut views {
+        let mut shown = RenderLayers::default().with(OUTLINE_LAYER);
+        if settings.grid {
+            shown = shown.with(GRID_LAYER);
+        }
+        layers.set_if_neq(shown);
+        if settings.bright {
+            commands.entity(camera).insert(AmbientLight {
+                brightness: 1500.0,
+                ..default()
+            });
+        } else {
+            commands.entity(camera).remove::<AmbientLight>();
+        }
+    }
+}
 
 /// Orientation and speed of an editor camera. Yaw and pitch are kept here, rather than
 /// derived from the transform each frame, so looking around never accumulates roll.
@@ -245,6 +297,12 @@ pub(crate) struct SavedCamera {
     speed: f32,
     orbit_distance: f32,
     orthographic_height: Option<f32>,
+    #[serde(default)]
+    bright: bool,
+    #[serde(default)]
+    no_grid: bool,
+    #[serde(default)]
+    no_icons: bool,
 }
 
 #[derive(Component)]
@@ -294,9 +352,20 @@ impl SavedCamera {
 
 pub(crate) fn capture_cameras(world: &mut World) -> Vec<(u8, SavedCamera)> {
     world
-        .query::<(&CameraSlot, &Transform, &FlyCamera, &Projection)>()
+        .query::<(
+            &CameraSlot,
+            &Transform,
+            &FlyCamera,
+            &Projection,
+            &ViewSettings,
+        )>()
         .iter(world)
-        .map(|(slot, transform, fly, projection)| {
+        .map(|(slot, transform, fly, projection, view)| {
+            // Looking through a scene camera is temporary.
+            let (transform, projection) = view
+                .free
+                .as_ref()
+                .map_or((transform, projection), |(place, lens)| (place, lens));
             (
                 slot.0,
                 SavedCamera {
@@ -310,6 +379,9 @@ pub(crate) fn capture_cameras(world: &mut World) -> Vec<(u8, SavedCamera)> {
                         Projection::Orthographic(projection) => Some(projection.scale),
                         _ => None,
                     },
+                    bright: view.bright,
+                    no_grid: !view.grid,
+                    no_icons: !view.icons,
                 },
             )
         })
@@ -337,12 +409,20 @@ fn attach_viewport_cameras(
                     Projection::default(),
                 )
             });
+        let view = workspace
+            .camera(slot.0)
+            .map_or_else(ViewSettings::default, |saved| ViewSettings {
+                bright: saved.bright,
+                grid: !saved.no_grid,
+                icons: !saved.no_icons,
+                ..default()
+            });
         let camera = commands
             .spawn((
                 Name::new(format!("Editor Camera {}", slot.0 + 1)),
                 EditorCamera,
                 EditorOnly,
-                CameraSlot(slot.0),
+                (CameraSlot(slot.0), view),
                 fly,
                 projection,
                 Camera3d::default(),
@@ -437,10 +517,12 @@ pub fn viewport_ray(
 
 /// Starts flying / panning when a mouse button is pressed over a viewport, and stops when it
 /// is released.
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 fn begin_end_navigation(
     (mouse, keys): (Res<ButtonInput<MouseButton>>, Res<ButtonInput<KeyCode>>),
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
+    views: Query<&ViewSettings>,
     (time, motion): (Res<Time<Real>>, Res<AccumulatedMouseMotion>),
     mut navigation: ResMut<Navigation>,
     mut focus: ResMut<InputFocus>,
@@ -463,6 +545,10 @@ fn begin_end_navigation(
             let Some(camera) = camera_under_cursor(&window, &viewports) else {
                 return;
             };
+            // A view through a scene camera moves with that camera.
+            if mode != NavigationMode::Fly && !is_free(&views, camera) {
+                return;
+            }
             navigation.active = Some((mode, camera));
             navigation.held = (0.0, 0.0);
             navigation.cursor_start = window.cursor_position();
@@ -506,11 +592,15 @@ fn fly(
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     navigation: Res<Navigation>,
+    views: Query<&ViewSettings>,
     mut cameras: Query<(&mut Transform, &mut FlyCamera, &mut Projection)>,
 ) {
     let Some((NavigationMode::Fly, camera)) = navigation.active else {
         return;
     };
+    if !is_free(&views, camera) {
+        return;
+    }
     let Ok((mut transform, mut fly, mut projection)) = cameras.get_mut(camera) else {
         return;
     };
@@ -618,6 +708,7 @@ fn dolly(
     navigation: Res<Navigation>,
     window: Single<&Window, With<PrimaryWindow>>,
     viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
+    views: Query<&ViewSettings>,
     mut cameras: Query<(&mut Transform, &FlyCamera, &mut Projection)>,
 ) {
     if navigation.active.is_some() {
@@ -630,7 +721,9 @@ fn dolly(
     let Some(camera) = camera_under_cursor(&window, &viewports) else {
         return;
     };
-    if let Ok((mut transform, fly, mut projection)) = cameras.get_mut(camera) {
+    if is_free(&views, camera)
+        && let Ok((mut transform, fly, mut projection)) = cameras.get_mut(camera)
+    {
         if let Projection::Orthographic(ortho) = &mut *projection {
             ortho.scale = orthographic_height(ortho.scale / ORTHOGRAPHIC_ZOOM_STEP.powf(lines));
         } else {
@@ -657,6 +750,7 @@ fn frame_selection(
     window: Single<&Window, With<PrimaryWindow>>,
     viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
     targets: FrameTargets,
+    views: Query<&ViewSettings>,
     mut cameras: Query<
         (&Camera, &mut Transform, &mut FlyCamera, &mut Projection),
         With<EditorCamera>,
@@ -681,6 +775,9 @@ fn frame_selection(
     let Some(entity) = camera_under_cursor(&window, &viewports).or_else(largest) else {
         return;
     };
+    if !is_free(&views, entity) {
+        return;
+    }
     let Ok((camera, mut transform, mut fly, mut projection)) = cameras.get_mut(entity) else {
         return;
     };
@@ -792,7 +889,13 @@ mod tests {
             panic!("axis view should be orthographic");
         };
         ortho.scale = 7.5;
-        world.spawn((CameraSlot(2), transform, fly, projection));
+        world.spawn((
+            CameraSlot(2),
+            transform,
+            fly,
+            projection,
+            ViewSettings::default(),
+        ));
 
         let cameras = capture_cameras(&mut world);
         let [(2, saved)] = cameras.as_slice() else {
