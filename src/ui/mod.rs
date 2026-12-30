@@ -51,7 +51,7 @@ use style::colors;
 
 pub(crate) use asset_browser::{register_asset_inspection_source, show_project_assets};
 pub(crate) use hierarchy::SceneTreeRows;
-pub(crate) use project_menu::EditorRoot;
+pub(crate) use project_menu::{EditorRoot, show_console};
 pub(crate) use style::colors as editor_colors;
 pub use viewport::{ViewportSlot, register_demo_assets, spawn_demo_scene};
 pub(crate) use widgets::{DialogButton, dialog_button, dialog_layer, dialog_text, dialog_title};
@@ -115,7 +115,8 @@ impl Plugin for EditorUiPlugin {
         app.register_viewport_tool("bevy.transform", |_| transform_gizmo::handles())
             .register_editor_command("bevy.save-scene", Some(KeyCode::KeyS), |world| {
                 crate::scene_file::FileAction::Save.run(world);
-            });
+            })
+            .register_editor_command("bevy.build-and-restart", None, crate::rebuild::start);
         inspector::register_extensions(app);
         animation::register(app);
         app.add_plugins((FeathersPlugins, bevy_ui_svg::SvgPlugin, dock::DockPlugin))

@@ -16,12 +16,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ProjectRoot,
-    scene_edit::{FieldPreview, RootOrder, TransformPreview},
+    scene_edit::{FieldPreview, RootOrder, TransformPreview, cancel_previews},
 };
 
 use super::{
-    InactiveScene, SceneDocuments, add_tab, encode_scene, open, scene_entities, show_file_error,
-    suspend_active, write_temp,
+    InactiveScene, SceneDocuments, add_tab, encode_scene, open, scene_entities, selected_keys,
+    show_file_error, suspend_active, write_temp,
 };
 
 const INTERVAL: Duration = Duration::from_secs(15);
@@ -32,6 +32,9 @@ struct RecoveryFile {
     version: u32,
     project: Option<PathBuf>,
     original: Option<PathBuf>,
+    /// The scene was not saved to `original` itself, only recovered from it.
+    #[serde(default)]
+    detached: bool,
     scene: String,
 }
 
@@ -146,11 +149,12 @@ impl Recovery {
                         revision,
                         tab.path.clone().or_else(|| tab.recovered_from.clone()),
                         tab.root_order.clone(),
+                        tab.path.is_none(),
                     ))
                 })
                 .collect();
 
-            for (id, active, revision, path, inactive_order) in candidates {
+            for (id, active, revision, path, inactive_order, detached) in candidates {
                 let (entities, order) = if active {
                     RootOrder::refresh(world);
                     (
@@ -180,6 +184,7 @@ impl Recovery {
                     version: VERSION,
                     project: project.clone(),
                     original,
+                    detached,
                     scene,
                 };
                 let worker = recovery
@@ -318,8 +323,19 @@ fn crashed_snapshots(
 /// After a crash, asks what to do with the unsaved scenes of the previous session.
 pub(crate) fn offer(world: &mut World) {
     let directory = directory(world);
-    let (snapshots, locks) = crashed_snapshots(world, &directory);
+    let (mut snapshots, locks) = crashed_snapshots(world, &directory);
+    if let Some(resume) = std::env::var(RESUME_ENV)
+        .ok()
+        .and_then(|text| ron::from_str::<Resume>(&text).ok())
+    {
+        let (own, others) = snapshots
+            .into_iter()
+            .partition(|(path, _)| resume.snapshots.contains(path));
+        snapshots = others;
+        resume_session(world, own, &resume, &directory);
+    }
     if snapshots.is_empty() {
+        world.resource_mut::<Recovery>().adopted.extend(locks);
         return;
     }
     let names: Vec<_> = snapshots.iter().map(|(_, name)| name.as_str()).collect();
@@ -345,6 +361,148 @@ pub(crate) fn offer(world: &mut World) {
             _ => {}
         },
     );
+}
+
+/// Tells the next program what this one was doing, see [`prepare_restart`].
+pub(crate) const RESUME_ENV: &str = "BEVY_EDITOR_RESUME";
+
+#[derive(Serialize, Deserialize)]
+struct Resume {
+    /// The snapshots that hold the unsaved edits, in the order of the tabs.
+    snapshots: Vec<PathBuf>,
+    /// The active scene: its file, or its snapshot if it was never saved.
+    active: Option<PathBuf>,
+    selection: Vec<u64>,
+}
+
+/// Writes all unsaved edits to snapshots and stops recovery, so that the next program can take
+/// over. Returns the value for [`RESUME_ENV`].
+pub(crate) fn prepare_restart(
+    world: &mut World,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    cancel_previews(world);
+    let selection = selected_keys(world);
+    let directory = directory(world);
+    Recovery::capture(world, &directory);
+    let written = {
+        let mut recovery = world.resource_mut::<Recovery>();
+        recovery.quitting = true;
+        recovery.worker.take().is_none_or(Worker::finish)
+    };
+    let documents = world.resource::<SceneDocuments>();
+    let recovery = world.resource::<Recovery>();
+    let complete = documents
+        .tabs
+        .iter()
+        .filter(|tab| tab.history.is_dirty())
+        .all(|tab| {
+            recovery
+                .snapshots
+                .get(&tab.id)
+                .is_some_and(|snapshot| snapshot.revision == Some(tab.history.generation()))
+        });
+    if !complete || !written {
+        cancel_restart(world);
+        return Err("Unsaved scenes could not be stored. Save them and try again".into());
+    }
+    let tab = &documents.tabs[documents.active];
+    let active = tab.path.clone().or_else(|| {
+        recovery
+            .snapshots
+            .get(&tab.id)
+            .map(|snapshot| snapshot.path.clone())
+    });
+    let resume = Resume {
+        snapshots: documents
+            .tabs
+            .iter()
+            .filter_map(|tab| Some(recovery.snapshots.get(&tab.id)?.path.clone()))
+            .collect(),
+        active,
+        selection,
+    };
+    // The next program takes over these files too.
+    world.resource_mut::<Recovery>().adopted.clear();
+    Ok(ron::to_string(&resume)?)
+}
+
+/// Continues with recovery after a restart that did not happen.
+pub(crate) fn cancel_restart(world: &mut World) {
+    let mut recovery = world.resource_mut::<Recovery>();
+    recovery.quitting = false;
+    for snapshot in recovery.snapshots.values_mut() {
+        snapshot.revision = None;
+    }
+}
+
+/// Puts the unsaved edits of the previous program back into their tabs.
+fn resume_session(
+    world: &mut World,
+    snapshots: Vec<(PathBuf, String)>,
+    resume: &Resume,
+    directory: &Path,
+) {
+    let mut active = None;
+    for (path, name) in snapshots {
+        if let Err(error) = recover(world, &path) {
+            crate::console::report(
+                world,
+                format!("Could not restore {name} from {}: {error}", path.display()),
+            );
+            continue;
+        }
+        adopt(world, path.clone(), directory);
+        reattach(world, &path);
+        let documents = world.resource::<SceneDocuments>();
+        if resume.active.as_ref() == Some(&path) {
+            active = Some(documents.tabs[documents.active].id);
+        }
+    }
+    let documents = world.resource::<SceneDocuments>();
+    let active = active.or_else(|| {
+        let tab = |tab: &&super::SceneDocument| tab.path.is_some() && tab.path == resume.active;
+        Some(documents.tabs.iter().find(tab)?.id)
+    });
+    if let Some(active) = active {
+        super::select_tab(world, active);
+        super::select_keys(world, &resume.selection);
+    }
+}
+
+/// Lets the recovered active tab replace the tab that shows the saved version of the same file.
+fn reattach(world: &mut World, snapshot: &Path) {
+    let detached = fs::read(snapshot)
+        .ok()
+        .and_then(|bytes| ron::de::from_bytes::<RecoveryFile>(&bytes).ok())
+        .is_none_or(|payload| payload.detached);
+    let mut documents = world.resource_mut::<SceneDocuments>();
+    let opened = documents.active;
+    let Some(path) = documents.tabs[opened].recovered_from.clone() else {
+        // It never had a file.
+        documents.tabs[opened].recovered = false;
+        return;
+    };
+    let Some(index) = documents
+        .tabs
+        .iter()
+        .position(|tab| tab.path.as_ref() == Some(&path))
+        .filter(|_| !detached)
+    else {
+        return;
+    };
+    let saved = &mut documents.tabs[index];
+    let (id, bytes) = (saved.id, saved.saved_bytes.take());
+    let tab = &mut documents.tabs[opened];
+    tab.path = Some(path);
+    tab.saved_bytes = bytes;
+    tab.recovered = false;
+    tab.recovered_from = None;
+    super::discard_tab(world, id);
+    let mut documents = world.resource_mut::<SceneDocuments>();
+    let opened = documents.active;
+    let tab = documents.tabs.remove(opened);
+    documents.tabs.insert(index, tab);
+    documents.active = index;
 }
 
 fn recover_all(
@@ -492,6 +650,15 @@ impl Worker {
         }
     }
 
+    /// Writes everything that is queued. Returns whether all of it succeeded.
+    fn finish(mut self) -> bool {
+        self.sender.take();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        self.take_failures().is_empty()
+    }
+
     fn take_failures(&mut self) -> Vec<(u64, u64)> {
         self.failures.get_mut().unwrap().try_iter().collect()
     }
@@ -578,6 +745,57 @@ mod tests {
         assert_eq!(world.get::<Name>(roots[0]).unwrap().as_str(), "Edited");
         let children = world.get::<Children>(roots[0]).unwrap();
         assert_eq!(world.get::<Name>(children[0]).unwrap().as_str(), "Nested");
+    }
+
+    #[test]
+    fn restarting_restores_unsaved_edits_tabs_and_selection() {
+        let files = tempfile::tempdir().unwrap();
+        let directory = files.path().join("recovery");
+        let saved = files.path().join("saved.scn.ron");
+        let mut old = app();
+        let world = old.world_mut();
+        let first = SceneEdit::spawn(world, None, (Name::new("A"), Transform::IDENTITY)).unwrap();
+        save_tab(world, &saved).unwrap();
+        SceneEdit::Rename(vec![first], "Edited".into()).commit(world);
+        SceneEdit::spawn(world, None, (Name::new("New"), Transform::IDENTITY)).unwrap();
+        world.resource_mut::<Selection>().select(first);
+        let new = world.resource::<RootOrder>().entities[1];
+        world.resource_mut::<Selection>().add(new);
+        // As `prepare_restart`, but with this test's own folder.
+        let selection = selected_keys(world);
+        Recovery::capture(world, &directory);
+        let saved = saved.canonicalize().unwrap();
+        let worker = world.resource_mut::<Recovery>().worker.take().unwrap();
+        let resume = Resume {
+            snapshots: Vec::new(),
+            active: Some(saved.clone()),
+            selection,
+        };
+        assert!(worker.finish());
+        drop(old);
+
+        let mut next = app();
+        let world = next.world_mut();
+        crate::scene_file::try_open_tab(world, &saved).unwrap();
+        let (snapshots, _locks) = crashed_snapshots(world, &directory);
+        assert_eq!(snapshots.len(), 1);
+        resume_session(world, snapshots, &resume, &directory);
+        let documents = world.resource::<SceneDocuments>();
+        assert_eq!(documents.tabs.len(), 2);
+        let tab = &documents.tabs[1];
+        assert_eq!((documents.active, tab.path.as_ref()), (1, Some(&saved)));
+        assert_eq!(tab.title(), "saved.scn.ron");
+        assert!(tab.history.is_dirty());
+        let names: Vec<_> = world
+            .resource::<Selection>()
+            .entities()
+            .iter()
+            .map(|&entity| world.get::<Name>(entity).unwrap().as_str())
+            .collect();
+        assert_eq!(names, ["Edited", "New"]);
+        // Saving works as if nothing had happened.
+        save_tab(world, &saved).unwrap();
+        assert!(fs::read_to_string(&saved).unwrap().contains("Edited"));
     }
 
     #[test]

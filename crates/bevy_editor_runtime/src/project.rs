@@ -23,6 +23,9 @@ pub struct ProjectSettings {
     pub version: u32,
     pub asset_roots: BTreeMap<String, PathBuf>,
     pub startup_scene: Option<PathBuf>,
+    /// Program and arguments for **Build and Restart**. Empty means `cargo build`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub build_command: Vec<String>,
 }
 
 impl Default for ProjectSettings {
@@ -31,6 +34,7 @@ impl Default for ProjectSettings {
             version: 1,
             asset_roots: [(PROJECT_ASSET_SOURCE.into(), PathBuf::from("assets"))].into(),
             startup_scene: None,
+            build_command: Vec::new(),
         }
     }
 }

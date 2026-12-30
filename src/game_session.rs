@@ -129,7 +129,7 @@ pub(crate) fn stop(world: &mut World) {
 }
 
 fn launch(root: &Path) -> ProjectResult<Running> {
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command = Command::new(crate::rebuild::program()?);
     command
         .current_dir(root)
         .env(PROJECT_ENV, root)

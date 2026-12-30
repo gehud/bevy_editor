@@ -31,6 +31,13 @@ fn level(line: &str) -> Option<Level> {
     if line.starts_with("thread '") && line.contains("panicked at") {
         return Some(Level::Error);
     }
+    // The Rust compiler starts lines with `error[E0308]:`, `error:` or `warning:`.
+    if line.starts_with("error[") || line.starts_with("error: ") {
+        return Some(Level::Error);
+    }
+    if line.starts_with("warning: ") {
+        return Some(Level::Warning);
+    }
     line.split_whitespace().take(2).find_map(|word| match word {
         "ERROR" => Some(Level::Error),
         "WARN" => Some(Level::Warning),

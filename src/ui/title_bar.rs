@@ -409,11 +409,17 @@ pub(super) struct GameStatusText;
 
 pub(super) fn update_game_controls(
     session: Res<crate::game_session::GameSession>,
+    build: Option<Res<crate::rebuild::Build>>,
     mut status: Query<&mut Text, With<GameStatusText>>,
 ) {
     for mut text in &mut status {
-        if text.0 != session.label() {
-            text.0 = session.label().into();
+        let label = if build.is_some() {
+            "Building…"
+        } else {
+            session.label()
+        };
+        if text.0 != label {
+            text.0 = label.into();
         }
     }
 }

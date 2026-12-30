@@ -35,6 +35,7 @@ enum Action {
     Settings,
     Console,
     CheckScenes,
+    Rebuild,
     ResetDock,
 }
 
@@ -42,6 +43,7 @@ pub(super) fn project_menu() -> impl Scene {
     let items = [
         menu_item(Action::Settings, "Project Settings…".into()),
         menu_item(Action::Console, "Console".into()),
+        menu_item(Action::Rebuild, "Build and Restart".into()),
         menu_item(Action::CheckScenes, "Check All Scenes".into()),
         menu_item(Action::ResetDock, "Reset Dock Layout".into()),
     ]
@@ -79,6 +81,7 @@ fn run_action(event: On<Activate>, actions: Query<&Action>, mut commands: Comman
         }
         Action::Console => show_console(world),
         Action::CheckScenes => check_scenes(world),
+        Action::Rebuild => crate::rebuild::start(world),
         Action::ResetDock => {
             let layout = default_layout(world.resource::<Panels>());
             world.insert_resource(layout);

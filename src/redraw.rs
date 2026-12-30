@@ -76,6 +76,7 @@ fn request_frames(
     changed: Query<(), OnScreen>,
     (mouse, keys): (Res<ButtonInput<MouseButton>>, Res<ButtonInput<KeyCode>>),
     session: Res<GameSession>,
+    build: Option<Res<crate::rebuild::Build>>,
     time: Res<Time<Real>>,
     mut settings: ResMut<WinitSettings>,
     mut draw_until: Local<Option<Duration>>,
@@ -94,7 +95,7 @@ fn request_frames(
     if now < *until {
         redraw.write(RequestRedraw);
     }
-    let next = mode(if session.is_running() {
+    let next = mode(if session.is_running() || build.is_some() {
         PLAYING_WAIT
     } else {
         IDLE_WAIT

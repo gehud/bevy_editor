@@ -3,7 +3,7 @@
 mod disk;
 mod recovery;
 pub(crate) use disk::watch_open_scenes;
-pub(crate) use recovery::offer as offer_recovery;
+pub(crate) use recovery::{RESUME_ENV, cancel_restart, offer as offer_recovery, prepare_restart};
 
 use std::{
     collections::HashMap,
@@ -897,6 +897,49 @@ fn serialize(
         &world.resource::<RootOrder>().entities,
         Some(destination),
     )
+}
+
+/// The authored entities selected in the active scene, by their keys. Gives keys to all entities
+/// first, so that a snapshot taken afterwards uses the same ones.
+fn selected_keys(world: &mut World) -> Vec<u64> {
+    let entities = scene_entities(world);
+    let mut next = entities
+        .iter()
+        .filter_map(|&entity| Some(world.get::<SceneEntityKey>(entity)?.0.to_bits()))
+        .max()
+        .unwrap_or(0);
+    for entity in entities {
+        if world.get::<SceneEntityKey>(entity).is_none() {
+            next += 1;
+            if let Some(key) = Entity::try_from_bits(next) {
+                world.entity_mut(entity).insert(SceneEntityKey(key));
+            }
+        }
+    }
+    world
+        .resource::<Selection>()
+        .entities()
+        .iter()
+        .filter(|&&entity| {
+            world
+                .get::<crate::scene_instance::InstanceMember>(entity)
+                .is_none()
+        })
+        .filter_map(|&entity| Some(world.get::<SceneEntityKey>(entity)?.0.to_bits()))
+        .collect()
+}
+
+fn select_keys(world: &mut World, keys: &[u64]) {
+    let entities: HashMap<_, _> = world
+        .query_filtered::<(Entity, &SceneEntityKey), SceneFilter>()
+        .iter(world)
+        .map(|(entity, key)| (key.0.to_bits(), entity))
+        .collect();
+    let mut selection = Selection::default();
+    for entity in keys.iter().filter_map(|key| entities.get(key)) {
+        selection.add(*entity);
+    }
+    *world.resource_mut::<Selection>() = selection;
 }
 
 /// Original key in the scene file. The game still reads standard Bevy world serialization.

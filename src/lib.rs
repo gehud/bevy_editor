@@ -17,6 +17,7 @@ mod git;
 mod grid;
 mod project;
 mod project_assets;
+mod rebuild;
 mod redraw;
 mod scene_edit;
 mod scene_file;
@@ -53,6 +54,8 @@ impl Default for EditorPlugin {
 
 impl Plugin for EditorPlugin {
     fn build(&self, app: &mut App) {
+        // Remember the path while the file is certainly there.
+        let _ = rebuild::program();
         if let Some(root) = &self.project {
             let root = root.canonicalize().unwrap_or_else(|_| root.clone());
             app.insert_resource(ProjectRoot(root));
@@ -124,6 +127,7 @@ impl Plugin for EditorPlugin {
                     scene_file::watch_open_scenes,
                     workspace::tick,
                     game_session::poll,
+                    rebuild::poll,
                 )
                     .chain(),
             );
