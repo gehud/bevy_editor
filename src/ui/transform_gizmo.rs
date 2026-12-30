@@ -39,7 +39,7 @@ const ROTATE_STEP: f32 = 15.0;
 const SCALE_STEP: f32 = 0.1;
 
 #[derive(Component, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum Tool {
+pub(crate) enum Tool {
     #[default]
     Select,
     Move,
@@ -147,10 +147,7 @@ struct SnapStep;
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<Tools>()
-        .add_systems(
-            Update,
-            finish_drag.before(super::hierarchy::scene_tree_shortcuts),
-        )
+        .add_systems(Update, finish_drag.before(crate::commands::dispatch))
         .add_systems(
             PostUpdate,
             (position_handles, update_toolbar)
@@ -174,6 +171,26 @@ pub(super) fn tool_button(tool: Tool, icon: impl Scene) -> impl Scene {
         on(pick_tool)
         Children [ @{icon} ]
     }
+}
+
+fn change_tools(world: &mut World, change: impl FnOnce(&mut Tools)) {
+    let mut tools = world.resource_mut::<Tools>();
+    change(&mut tools);
+    if tools.drag.take().is_some() {
+        TransformPreview::finish(world, false);
+    }
+}
+
+pub(crate) fn set_tool(world: &mut World, tool: Tool) {
+    change_tools(world, |tools| tools.tool = tool);
+}
+
+pub(crate) fn toggle_snapping(world: &mut World) {
+    change_tools(world, |tools| tools.snap = !tools.snap);
+}
+
+pub(crate) fn toggle_local_axes(world: &mut World) {
+    change_tools(world, |tools| tools.local_axes = !tools.local_axes);
 }
 
 fn pick_tool(

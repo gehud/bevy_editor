@@ -30,7 +30,8 @@ use crate::{
 
 pub(crate) enum SceneEdit {
     Rename(Vec<Entity>, String),
-    ToggleVisibility(Entity),
+    /// Hides the entities, or shows them if all are hidden.
+    ToggleVisibility(Vec<Entity>),
     MoveHierarchy(Vec<Entity>, HierarchyDrop),
     Delete(Vec<Entity>),
 }
@@ -221,11 +222,11 @@ impl SceneEdit {
     pub fn commit(self, world: &mut World) -> bool {
         let authored = match &self {
             Self::Rename(entities, _)
+            | Self::ToggleVisibility(entities)
             | Self::Delete(entities)
             | Self::MoveHierarchy(entities, _) => {
                 entities.iter().all(|&entity| is_authored(world, entity))
             }
-            Self::ToggleVisibility(entity) => is_authored(world, *entity),
         };
         if !authored {
             return false;
@@ -239,18 +240,24 @@ impl SceneEdit {
                     after: Value::Name(Some(Name::new(name.clone()))),
                 })
                 .collect::<Vec<_>>(),
-            Self::ToggleVisibility(entity) => {
-                let Some(&visibility) = world.get::<Visibility>(entity) else {
-                    return false;
+            Self::ToggleVisibility(entities) => {
+                let current: Vec<_> = entities
+                    .into_iter()
+                    .filter_map(|entity| Some((entity, *world.get::<Visibility>(entity)?)))
+                    .collect();
+                let next = if current.iter().all(|(_, now)| *now == Visibility::Hidden) {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
                 };
-                vec![Change {
-                    entity,
-                    before: Value::Visibility(visibility),
-                    after: Value::Visibility(match visibility {
-                        Visibility::Hidden => Visibility::Inherited,
-                        _ => Visibility::Hidden,
-                    }),
-                }]
+                current
+                    .into_iter()
+                    .map(|(entity, visibility)| Change {
+                        entity,
+                        before: Value::Visibility(visibility),
+                        after: Value::Visibility(next),
+                    })
+                    .collect()
             }
             Self::Delete(entities) => {
                 cancel_previews(world);
@@ -686,7 +693,7 @@ mod tests {
             .spawn((Transform::default(), Visibility::Visible))
             .id();
 
-        SceneEdit::ToggleVisibility(entity).commit(&mut world);
+        SceneEdit::ToggleVisibility(vec![entity]).commit(&mut world);
         assert_eq!(world.get::<Visibility>(entity), Some(&Visibility::Hidden));
         assert!(
             world.resource::<SceneDocuments>().tabs[0]
@@ -734,10 +741,10 @@ mod tests {
         let second = world.spawn(Transform::IDENTITY).id();
         assert!(SceneEdit::Delete(vec![second]).commit(&mut world));
         for _ in 0..HISTORY_LIMIT - 1 {
-            assert!(SceneEdit::ToggleVisibility(first).commit(&mut world));
+            assert!(SceneEdit::ToggleVisibility(vec![first]).commit(&mut world));
         }
         assert!(world.get_entity(second).is_ok(), "still undoable");
-        assert!(SceneEdit::ToggleVisibility(first).commit(&mut world));
+        assert!(SceneEdit::ToggleVisibility(vec![first]).commit(&mut world));
         assert!(world.get_entity(second).is_err());
         let history = &world.resource::<SceneDocuments>().tabs[0].history;
         assert_eq!(history.entries.len(), HISTORY_LIMIT);

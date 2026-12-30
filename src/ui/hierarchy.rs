@@ -36,7 +36,7 @@ use bevy::{
     prelude::*,
     text::{EditableText, TextEdit},
     ui::UiGlobalTransform,
-    ui_widgets::{Button, ScrollArea, TextInput},
+    ui_widgets::{Button, ScrollArea},
 };
 
 use super::{
@@ -46,7 +46,7 @@ use super::{
 };
 use crate::{
     editing::{SceneFilter, Selection},
-    scene_edit::{HierarchyDrop, RootOrder, SceneEdit, step_history},
+    scene_edit::{HierarchyDrop, RootOrder, SceneEdit},
 };
 
 /// Indentation per hierarchy level, in pixels.
@@ -167,6 +167,11 @@ struct RowNode {
 }
 
 impl SceneTreeState {
+    /// Scrolls to the entity's row.
+    pub(super) fn reveal(&mut self, entity: Entity) {
+        self.reveal = Some(entity);
+    }
+
     pub(super) fn expand(&mut self, entity: Entity) {
         self.collapsed.remove(&entity);
     }
@@ -754,37 +759,17 @@ fn toggle_visibility(
     };
     click.propagate(false);
     if click.button == PointerButton::Primary {
-        let edit = SceneEdit::ToggleVisibility(*entity);
+        let edit = SceneEdit::ToggleVisibility(vec![*entity]);
         commands.queue(move |world: &mut World| {
             edit.commit(world);
         });
     }
 }
 
-/// "Add Entity": spawns an empty entity (child of the primary selection, if any) and selects it.
-fn add_entity(
-    click: On<PointerClick>,
-    mut commands: Commands,
-    selection: Res<Selection>,
-    scene: Query<(), SceneFilter>,
-) {
-    if click.button != PointerButton::Primary {
-        return;
+fn add_entity(click: On<PointerClick>, mut commands: Commands) {
+    if click.button == PointerButton::Primary {
+        commands.queue(super::new_entity::pick_new_entity);
     }
-    let parent = selection.primary().filter(|parent| scene.contains(*parent));
-    commands.queue(move |world: &mut World| {
-        if let Err(err) = SceneEdit::spawn(
-            world,
-            parent,
-            (
-                Name::new("Entity"),
-                Transform::default(),
-                Visibility::default(),
-            ),
-        ) {
-            warn!("{err}");
-        }
-    });
 }
 
 /// The entities of `entities` that have no ancestor in `entities`.
@@ -800,65 +785,29 @@ fn topmost(entities: &[Entity], parents: &Query<&ChildOf>) -> Vec<Entity> {
         .collect()
 }
 
-/// Scene Tree and document history shortcuts.
-pub(super) fn scene_tree_shortcuts(
-    keys: Res<ButtonInput<KeyCode>>,
-    focus: Res<InputFocus>,
-    text_inputs: Query<(), With<TextInput>>,
-    mut commands: Commands,
-    workspace: Res<crate::workspace::Workspace>,
-) {
-    // Keys typed into a text field are not shortcuts.
-    if focus
-        .get()
-        .is_some_and(|entity| text_inputs.contains(entity))
-    {
-        return;
-    }
-    if keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) {
-        return;
-    }
-    let modifier = if cfg!(target_os = "macos") {
-        keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight])
-    } else {
-        keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
-    };
-    let shortcuts = &workspace.shortcuts;
-    let pressed = |binding: &str| crate::workspace::pressed(&keys, binding);
-    if modifier && pressed(&shortcuts.undo) {
-        let redo = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-        commands.queue(move |world: &mut World| step_history(world, redo));
-        return;
-    }
-    use crate::scene_edit::SceneClipboard;
-    if modifier {
-        let action = [
-            (&shortcuts.copy, SceneClipboard::copy as fn(&mut World)),
-            (&shortcuts.paste, SceneClipboard::paste),
-            (&shortcuts.duplicate, SceneClipboard::duplicate),
-        ]
-        .into_iter()
-        .find_map(|(key, action)| pressed(key).then_some(action));
-        if let Some(action) = action {
-            commands.queue(action);
-            return;
-        }
-    }
-    if pressed(&shortcuts.delete) {
-        commands.queue(delete_selection);
-    }
-    if pressed(&shortcuts.rename) {
-        commands.queue(rename_selection);
-    }
-}
-
-pub(super) fn delete_selection(world: &mut World) {
+pub(crate) fn delete_selection(world: &mut World) {
     let selected = world.resource::<Selection>().entities().to_vec();
     SceneEdit::Delete(selected).commit(world);
 }
 
+/// Selects all top-level entities of the scene.
+pub(crate) fn select_all(world: &mut World) {
+    RootOrder::refresh(world);
+    let roots = world.resource::<RootOrder>().entities.clone();
+    let mut selection = world.resource_mut::<Selection>();
+    selection.clear();
+    for entity in roots {
+        selection.add(entity);
+    }
+}
+
+pub(crate) fn toggle_selected_visibility(world: &mut World) {
+    let selected = world.resource::<Selection>().entities().to_vec();
+    SceneEdit::ToggleVisibility(selected).commit(world);
+}
+
 /// Starts renaming the primary selection in its tree row.
-pub(super) fn rename_selection(world: &mut World) {
+pub(crate) fn rename_selection(world: &mut World) {
     if let Some(primary) = world.resource::<Selection>().primary()
         && world
             .get_entity(primary)

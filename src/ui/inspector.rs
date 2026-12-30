@@ -453,72 +453,55 @@ fn apply_component_action(
 type PopupRoot<'w, 's> =
     Single<'w, 's, (Entity, &'static ComputedNode, &'static UiGlobalTransform), With<DockRoot>>;
 
-#[expect(clippy::too_many_arguments, reason = "a Bevy observer")]
-fn open_add_component(
-    event: On<Activate>,
-    buttons: Query<(&ComputedNode, &UiGlobalTransform), With<AddComponentButton>>,
-    root: PopupRoot,
-    menus: Query<Entity, With<PopupMenu>>,
-    selection: Res<Selection>,
-    entities: Query<EntityRef, SceneFilter>,
-    components: &Components,
-    registry: Res<AppTypeRegistry>,
-    mut commands: Commands,
-) {
-    let Ok((node, transform)) = buttons.get(event.entity) else {
-        return;
-    };
-    let mut items = Vec::new();
-    let selected: Vec<_> = selection
+fn open_add_component(_: On<Activate>, mut commands: Commands) {
+    commands.queue(pick_component);
+}
+
+/// Lets the user choose a component to add to every selected entity that lacks it.
+pub(crate) fn pick_component(world: &mut World) {
+    let targets: Vec<_> = world
+        .resource::<Selection>()
         .entities()
         .iter()
-        .filter_map(|&id| entities.get(id).ok())
-        .filter(|entity| !entity.contains::<InstanceMember>())
+        .copied()
+        .filter(|&entity| world.get::<InstanceMember>(entity).is_none())
         .collect();
-    if !selected.is_empty() {
-        let targets: Arc<[Entity]> = selected.iter().map(EntityRef::id).collect();
-        let registry = registry.read();
-        let mut choices: Vec<_> = registry
+    if targets.is_empty() {
+        return crate::dialog::message(world, "Add Component", "Select an entity first.");
+    }
+    let mut choices: Vec<_> = {
+        let registry = world.resource::<AppTypeRegistry>().read();
+        registry
             .iter()
             .filter(|registration| {
                 registration.data::<ReflectResource>().is_none()
-                    && !registration
-                        .type_info()
-                        .type_path()
-                        .starts_with("bevy_editor::ui::")
+                    && !["bevy_editor::ui::", "bevy_feathers::", "bevy_ui_svg::"]
+                        .iter()
+                        .any(|prefix| registration.type_info().type_path().starts_with(prefix))
                     && registration.type_id() != TypeId::of::<InstanceOverrides>()
-                    && selected.iter().any(|&entity| {
-                        ComponentAction::Add.available(entity, components, registration)
+                    && targets.iter().any(|&entity| {
+                        world.get_entity(entity).is_ok_and(|entity| {
+                            ComponentAction::Add.available(entity, world.components(), registration)
+                        })
                     })
             })
             .map(|registration| {
                 let path = registration.type_info().type_path_table();
-                (path.short_path(), path.path(), registration.type_id())
+                let module = path.module_path().unwrap_or_default();
+                // The project's own components are the most likely choice.
+                let engine = module.starts_with("bevy_");
+                (engine, path.short_path(), module, registration.type_id())
             })
-            .collect();
-        choices.sort_unstable();
-        for (index, &(short, full, type_id)) in choices.iter().enumerate() {
-            let duplicate = index.checked_sub(1).is_some_and(|i| choices[i].0 == short)
-                || choices
-                    .get(index + 1)
-                    .is_some_and(|choice| choice.0 == short);
-            let action = ComponentMenuItem {
-                entities: targets.clone(),
-                type_id,
-                action: ComponentAction::Add,
-            };
-            items.push(component_menu_item(
-                action,
-                if duplicate { full } else { short }.to_owned(),
-            ));
-        }
-    }
-    let empty = if !selected.is_empty() {
-        "No components to add"
-    } else {
-        "Select an entity"
+            .collect()
     };
-    show_component_menu(node, transform, *root, &menus, items, empty, &mut commands);
+    choices.sort_unstable();
+    let items = choices
+        .iter()
+        .map(|&(_, name, module, _)| super::picker::Item::new(name, module))
+        .collect();
+    super::picker::open(world, "Add a component", items, move |world, index| {
+        ComponentAction::Add.commit(world, &targets, choices[index].3);
+    });
 }
 
 #[expect(clippy::too_many_arguments, reason = "a Bevy observer")]

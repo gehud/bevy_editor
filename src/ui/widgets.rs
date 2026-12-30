@@ -95,6 +95,10 @@ pub fn wide_button(icon_path: &'static str, caption: &'static str) -> impl Scene
     }
 }
 
+/// While an entity with this exists, keys are not shortcuts.
+#[derive(Component, Clone, Default)]
+pub(crate) struct BlocksShortcuts;
+
 /// A dimmed layer over the whole editor that keeps input away from it.
 pub(crate) fn dialog_layer(content: Vec<Box<dyn Scene>>) -> impl Scene {
     bsn! {
@@ -106,6 +110,7 @@ pub(crate) fn dialog_layer(content: Vec<Box<dyn Scene>>) -> impl Scene {
             align_items: AlignItems::Center,
         }
         GlobalZIndex(200)
+        BlocksShortcuts
         BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.58))
         Children [ {content} ]
     }

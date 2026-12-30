@@ -42,6 +42,15 @@ pub fn register_scene_loader(app: &mut App) {
     register_ui_camera_mapping(app);
 }
 
+/// Registers the component types of Bevy that `DefaultPlugins` would register, for tests.
+#[doc(hidden)]
+pub fn register_scene_types(app: &mut App) {
+    app.world()
+        .resource::<AppTypeRegistry>()
+        .write()
+        .register_derived_types();
+}
+
 pub fn register_ui_camera_mapping(app: &mut App) {
     // Bevy 0.20 reflects UiTargetCamera but its component does not map entity references.
     let mut fns = ReflectComponentFns::new::<UiTargetCamera>();

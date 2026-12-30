@@ -22,8 +22,11 @@ mod help;
 mod hierarchy;
 pub mod icons;
 mod inspector;
+mod new_entity;
 pub(crate) mod panels;
+pub(crate) mod picker;
 pub(crate) mod project_menu;
+mod shortcuts;
 mod status_bar;
 mod style;
 mod title_bar;
@@ -50,9 +53,19 @@ use hierarchy::SceneTreeState;
 use style::colors;
 
 pub(crate) use asset_browser::{register_asset_inspection_source, show_project_assets};
+pub(crate) use help::show_about;
 pub(crate) use hierarchy::SceneTreeRows;
-pub(crate) use project_menu::{EditorRoot, show_console};
+pub(crate) use hierarchy::{
+    delete_selection, rename_selection, select_all, toggle_selected_visibility,
+};
+pub(crate) use inspector::pick_component;
+pub(crate) use new_entity::pick_new_entity;
+pub(crate) use project_menu::{
+    EditorRoot, check_scenes, open_project_settings, reset_dock, show_console, show_panel,
+};
+pub(crate) use shortcuts::open as open_shortcuts;
 pub(crate) use style::colors as editor_colors;
+pub(crate) use transform_gizmo::{Tool, set_tool, toggle_local_axes, toggle_snapping};
 pub use viewport::{ViewportSlot, register_demo_assets, spawn_demo_scene};
 pub(crate) use widgets::{DialogButton, dialog_button, dialog_layer, dialog_text, dialog_title};
 
@@ -112,11 +125,12 @@ pub struct EditorUiPlugin;
 impl Plugin for EditorUiPlugin {
     fn build(&self, app: &mut App) {
         transform_gizmo::install(app);
-        app.register_viewport_tool("bevy.transform", |_| transform_gizmo::handles())
-            .register_editor_command("bevy.save-scene", Some(KeyCode::KeyS), |world| {
-                crate::scene_file::FileAction::Save.run(world);
-            })
-            .register_editor_command("bevy.build-and-restart", None, crate::rebuild::start);
+        app.register_viewport_tool("bevy.transform", |_| transform_gizmo::handles());
+        crate::commands::register(
+            &mut app
+                .world_mut()
+                .resource_mut::<crate::extensions::Extensions>(),
+        );
         inspector::register_extensions(app);
         animation::register(app);
         app.add_plugins((FeathersPlugins, bevy_ui_svg::SvgPlugin, dock::DockPlugin))
@@ -148,7 +162,8 @@ impl Plugin for EditorUiPlugin {
                 Update,
                 (
                     style::update_hover_backgrounds,
-                    crate::extensions::shortcuts.run_if(accepts_shortcuts),
+                    title_bar::sync_menus,
+                    (shortcuts::capture, picker::update),
                     project_menu::init_settings_fields,
                     project_menu::refresh_console,
                     title_bar::update_scene_tabs,
@@ -162,7 +177,7 @@ impl Plugin for EditorUiPlugin {
                     ),
                     handle_window_close,
                     (
-                        hierarchy::scene_tree_shortcuts.run_if(accepts_shortcuts),
+                        crate::commands::dispatch.run_if(accepts_shortcuts),
                         hierarchy::cancel_lost_drag,
                         hierarchy::read_scene_tree_filter,
                         RootOrder::sync,
@@ -199,10 +214,10 @@ impl Plugin for EditorUiPlugin {
 }
 
 fn accepts_shortcuts(
-    settings: Query<(), With<project_menu::SettingsWindow>>,
+    blockers: Query<(), With<widgets::BlocksShortcuts>>,
     dialogs: Option<Res<crate::dialog::Dialogs>>,
 ) -> bool {
-    settings.is_empty() && !crate::dialog::is_open(dialogs)
+    blockers.is_empty() && !crate::dialog::is_open(dialogs)
 }
 
 /// The feathers dark theme plus the editor's own tokens.

@@ -6,6 +6,7 @@
 
 mod assets;
 mod benchmark;
+mod commands;
 mod console;
 mod dev;
 mod dialog;
@@ -116,21 +117,27 @@ impl Plugin for EditorPlugin {
             benchmark::BenchmarkPlugin,
             redraw::RedrawPlugin,
         ));
-        app.add_systems(Startup, ui::register_demo_assets)
-            .add_systems(
-                PostStartup,
-                (workspace::restore, scene_file::offer_recovery).chain(),
+        app.add_systems(
+            Startup,
+            (
+                ui::register_demo_assets,
+                bevy_editor_runtime::primitives::register,
+            ),
+        )
+        .add_systems(
+            PostStartup,
+            (workspace::restore, scene_file::offer_recovery).chain(),
+        )
+        .add_systems(
+            Last,
+            (
+                scene_file::watch_open_scenes,
+                workspace::tick,
+                game_session::poll,
+                rebuild::poll,
             )
-            .add_systems(
-                Last,
-                (
-                    scene_file::watch_open_scenes,
-                    workspace::tick,
-                    game_session::poll,
-                    rebuild::poll,
-                )
-                    .chain(),
-            );
+                .chain(),
+        );
         if self.demo_scene {
             app.add_systems(Startup, ui::spawn_demo_scene);
         }

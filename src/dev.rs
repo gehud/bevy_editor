@@ -9,6 +9,10 @@ use bevy::{
 /// window shortly after startup and then exit. Used to compare the UI against the design.
 pub const SCREENSHOT_ENV: &str = "BEVY_EDITOR_SCREENSHOT";
 
+/// Commands to run before the screenshot, by ID and separated by commas.
+const COMMANDS_ENV: &str = "BEVY_EDITOR_SCREENSHOT_COMMANDS";
+/// The first command runs after this many frames, and the others follow.
+const COMMAND_FRAME: u32 = 60;
 /// Frames to wait before capturing, so assets and layout have settled.
 const CAPTURE_FRAME: u32 = 120;
 /// Frames to wait after capturing before exiting, so the file is written.
@@ -35,6 +39,18 @@ fn capture_screenshot(
     mut exit: MessageWriter<AppExit>,
 ) {
     *frame += 1;
+    if let Some(index) = frame.checked_sub(COMMAND_FRAME)
+        && index.is_multiple_of(5)
+        && let Ok(ids) = std::env::var(COMMANDS_ENV)
+        && let Some(id) = ids.split(',').nth(index as usize / 5)
+    {
+        let id = id.to_owned();
+        commands.queue(move |world: &mut World| {
+            if !crate::extensions::run_editor_command(world, &id) {
+                warn!("Unknown command {id}");
+            }
+        });
+    }
     if *frame == CAPTURE_FRAME {
         commands
             .spawn(Screenshot::primary_window())

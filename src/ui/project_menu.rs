@@ -1,13 +1,7 @@
 //! Project actions, shared settings, and console output.
 
 use bevy::{
-    feathers::{
-        controls::{
-            FeathersMenu, FeathersMenuButton, FeathersMenuItem, FeathersMenuPopup,
-            FeathersTextInput, FeathersTextInputContainer,
-        },
-        display::caption,
-    },
+    feathers::controls::{FeathersTextInput, FeathersTextInputContainer},
     input_focus::{AutoFocus, InputFocus, tab_navigation::TabGroup},
     prelude::*,
     text::EditableText,
@@ -18,81 +12,33 @@ use crate::{
     ProjectRoot,
     console::ConsoleLog,
     project::{PROJECT_FILE, ProjectResult, ProjectSettings, save_settings},
-    workspace::{Shortcuts, Workspace},
 };
 
 use super::{
     dock::DockLayout,
     panels::{Panels, default_layout},
     style::{HoverBackground, Weight, colors, ink, label, text},
+    widgets::BlocksShortcuts,
 };
 
 #[derive(Component, Clone, Default)]
 pub(crate) struct EditorRoot;
 
-#[derive(Component, Clone)]
-enum Action {
-    Settings,
-    Console,
-    CheckScenes,
-    Rebuild,
-    ResetDock,
-}
-
-pub(super) fn project_menu() -> impl Scene {
-    let items = [
-        menu_item(Action::Settings, "Project Settings…".into()),
-        menu_item(Action::Console, "Console".into()),
-        menu_item(Action::Rebuild, "Build and Restart".into()),
-        menu_item(Action::CheckScenes, "Check All Scenes".into()),
-        menu_item(Action::ResetDock, "Reset Dock Layout".into()),
-    ]
-    .into_iter()
-    .map(|item| Box::new(item) as Box<dyn Scene>)
-    .collect::<Vec<_>>();
-    bsn! {
-        @FeathersMenu
-        Children [
-            @FeathersMenuButton { @caption: bsn! { @text("Project", 13.0, Weight::Medium, ink::DADA) Pickable::IGNORE }, @arrow: false }
-            --
-            @FeathersMenuPopup
-            Children [ {items} ]
-        ]
+pub(crate) fn open_project_settings(world: &mut World) {
+    if let Err(error) = show_settings(world) {
+        show_error(world, error.to_string());
     }
 }
 
-fn menu_item(action: Action, title: String) -> impl Scene {
-    bsn! {
-        @FeathersMenuItem { @caption: bsn! { @caption(title) Pickable::IGNORE } }
-        action
-        on(run_action)
+pub(crate) fn reset_dock(world: &mut World) {
+    let layout = default_layout(world.resource::<Panels>());
+    world.insert_resource(layout);
+    if let Err(error) = crate::workspace::save_now(world) {
+        show_error(world, error.to_string());
     }
 }
 
-fn run_action(event: On<Activate>, actions: Query<&Action>, mut commands: Commands) {
-    let Ok(action) = actions.get(event.entity).cloned() else {
-        return;
-    };
-    commands.queue(move |world: &mut World| match action {
-        Action::Settings => {
-            if let Err(err) = show_settings(world) {
-                show_error(world, err.to_string());
-            }
-        }
-        Action::Console => show_console(world),
-        Action::CheckScenes => check_scenes(world),
-        Action::Rebuild => crate::rebuild::start(world),
-        Action::ResetDock => {
-            let layout = default_layout(world.resource::<Panels>());
-            world.insert_resource(layout);
-            if let Err(err) = crate::workspace::save_now(world) {
-                show_error(world, err.to_string());
-            }
-        }
-    });
-}
-
-fn check_scenes(world: &mut World) {
+pub(crate) fn check_scenes(world: &mut World) {
     let Some(root) = world
         .get_resource::<ProjectRoot>()
         .map(|root| root.0.clone())
@@ -137,13 +83,6 @@ pub(super) struct SettingsWindow;
 enum Field {
     Assets,
     Startup,
-    Undo,
-    Copy,
-    Paste,
-    Duplicate,
-    Delete,
-    Rename,
-    Frame,
 }
 
 #[derive(Component, Clone, Default)]
@@ -170,7 +109,6 @@ fn show_settings(world: &mut World) -> ProjectResult<()> {
         .get_resource::<ProjectRoot>()
         .ok_or("Open a project first.")?;
     let settings = ProjectSettings::load(&root.0)?;
-    let shortcuts = &world.resource::<Workspace>().shortcuts;
     let heading = format!("Project Settings · {}", root.name());
     let fields = [
         (
@@ -186,29 +124,17 @@ fn show_settings(world: &mut World) -> ProjectResult<()> {
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
         ),
-        (Field::Undo, "Undo / redo", shortcuts.undo.clone()),
-        (Field::Copy, "Copy", shortcuts.copy.clone()),
-        (Field::Paste, "Paste", shortcuts.paste.clone()),
-        (Field::Duplicate, "Duplicate", shortcuts.duplicate.clone()),
-        (Field::Delete, "Delete", shortcuts.delete.clone()),
-        (Field::Rename, "Rename", shortcuts.rename.clone()),
-        (Field::Frame, "Frame selection", shortcuts.frame.clone()),
     ];
-    let mut fields = fields
+    let fields = fields
         .into_iter()
         .map(|(field, label, value)| Box::new(setting_field(field, label, value)) as Box<dyn Scene>)
         .collect::<Vec<_>>();
-    fields.insert(
-        2,
-        Box::new(bsn! {
-            @text("Local shortcuts · physical key names", 13.0, Weight::Medium, ink::E6)
-        }),
-    );
     let entity = world
         .query_filtered::<Entity, With<EditorRoot>>()
         .single(world)?;
     world.commands().spawn(ChildOf(entity)).apply_scene(bsn! {
         SettingsWindow
+        BlocksShortcuts
         GlobalZIndex(100)
         Node {
             position_type: PositionType::Absolute, width: percent(100), height: percent(100),
@@ -296,28 +222,17 @@ fn save_form(world: &mut World) -> ProjectResult<()> {
     let root = world.resource::<ProjectRoot>().0.clone();
     let original = ProjectSettings::load(&root)?;
     let mut settings = original.clone();
-    let mut shortcuts = Shortcuts::default();
     for (field, input) in world.query::<(&Field, &EditableText)>().iter(world) {
         let value = input.value().to_string().trim().to_owned();
         match field {
             Field::Assets => settings.asset_roots = ron::from_str(&value)?,
             Field::Startup => settings.startup_scene = (!value.is_empty()).then(|| value.into()),
-            Field::Undo => shortcuts.undo = value,
-            Field::Copy => shortcuts.copy = value,
-            Field::Paste => shortcuts.paste = value,
-            Field::Duplicate => shortcuts.duplicate = value,
-            Field::Delete => shortcuts.delete = value,
-            Field::Rename => shortcuts.rename = value,
-            Field::Frame => shortcuts.frame = value,
         }
     }
-    shortcuts.validate()?;
     settings.validate()?;
     if settings != original || !root.join(PROJECT_FILE).exists() {
         save_settings(&root.join(PROJECT_FILE), &settings)?;
     }
-    world.resource_mut::<Workspace>().shortcuts = shortcuts;
-    crate::workspace::save_now(world)?;
     let entity = world
         .query_filtered::<Entity, With<SettingsWindow>>()
         .single(world)?;
@@ -359,7 +274,7 @@ pub(crate) fn show_console(world: &mut World) {
 }
 
 /// Brings a docked panel to the front, or docks it again if it was closed.
-pub(super) fn show_panel(world: &mut World, id: &str) {
+pub(crate) fn show_panel(world: &mut World, id: &str) {
     let panels = world.resource::<Panels>();
     let Some(panel) = panels.ids().find(|panel| panels.get(*panel).id == id) else {
         return;

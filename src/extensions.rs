@@ -2,11 +2,14 @@
 
 use std::{any::TypeId, collections::HashMap, sync::Arc};
 
-use bevy::{asset::AssetPath, input_focus::InputFocus, prelude::*};
+use bevy::{asset::AssetPath, prelude::*};
 
 pub use crate::{editor_camera::viewport_ray, ui::ViewportSlot};
 
-use crate::{scene_edit::SceneField, scene_file::FileAction};
+use crate::{
+    commands::{Chord, EditorCommand, title_from_id},
+    scene_edit::SceneField,
+};
 
 type PanelScene = Arc<dyn Fn(&Extensions) -> Box<dyn Scene> + Send + Sync>;
 type ToolScene = Arc<dyn Fn(u8) -> Vec<Box<dyn Scene>> + Send + Sync>;
@@ -23,16 +26,10 @@ pub(crate) struct PanelRegistration {
     pub(crate) scene: PanelScene,
 }
 
-struct EditorCommand {
-    id: &'static str,
-    shortcut: Option<KeyCode>,
-    run: fn(&mut World),
-}
-
 #[derive(Resource, Default)]
 pub(crate) struct Extensions {
     pub(crate) panels: Vec<PanelRegistration>,
-    commands: Vec<EditorCommand>,
+    pub(crate) commands: Vec<EditorCommand>,
     fields: HashMap<TypeId, FieldScene>,
     previews: HashMap<TypeId, PreviewScene>,
     tools: Vec<(&'static str, ToolScene)>,
@@ -56,6 +53,18 @@ impl Extensions {
             );
         } else {
             self.panels.push(panel);
+        }
+    }
+
+    pub(crate) fn add_command(&mut self, command: EditorCommand) {
+        let duplicate = self.commands.iter().any(|other| {
+            other.id == command.id
+                || (command.default.is_some() && other.default == command.default)
+        });
+        if duplicate {
+            warn!("Duplicate editor command or shortcut for {}", command.id);
+        } else {
+            self.commands.push(command);
         }
     }
 
@@ -150,11 +159,22 @@ pub trait EditorAppExt {
         scene: impl Fn() -> S + Send + Sync + 'static,
     ) -> &mut Self;
 
-    /// The optional shortcut is Ctrl/Cmd+Alt+key. An ID and chord can each be registered once.
+    /// Adds a command to the command palette. The optional shortcut is Ctrl/Cmd+Alt+key, and the
+    /// user can change it. An ID and a shortcut can each be registered once.
     fn register_editor_command(
         &mut self,
         id: &'static str,
         shortcut: Option<KeyCode>,
+        run: fn(&mut World),
+    ) -> &mut Self;
+
+    /// Adds a command to a title bar menu, such as `Edit` or one of your own, and to the command
+    /// palette. The user can give it a shortcut.
+    fn register_menu_command(
+        &mut self,
+        id: &'static str,
+        menu: &'static str,
+        title: &'static str,
         run: fn(&mut World),
     ) -> &mut Self;
 
@@ -199,18 +219,32 @@ impl EditorAppExt for App {
         shortcut: Option<KeyCode>,
         run: fn(&mut World),
     ) -> &mut Self {
-        let mut extensions = registrations(self);
-        if extensions
-            .commands
-            .iter()
-            .any(|command| command.id == id || (shortcut.is_some() && command.shortcut == shortcut))
-        {
-            warn!("Duplicate editor command or shortcut for {id}");
-        } else {
-            extensions
-                .commands
-                .push(EditorCommand { id, shortcut, run });
-        }
+        registrations(self).add_command(EditorCommand {
+            id,
+            title: title_from_id(id),
+            menu: None,
+            default: shortcut.map(|key| Chord::command(key).alt()),
+            while_typing: false,
+            run,
+        });
+        self
+    }
+
+    fn register_menu_command(
+        &mut self,
+        id: &'static str,
+        menu: &'static str,
+        title: &'static str,
+        run: fn(&mut World),
+    ) -> &mut Self {
+        registrations(self).add_command(EditorCommand {
+            id,
+            title: title.into(),
+            menu: Some(menu),
+            default: None,
+            while_typing: false,
+            run,
+        });
         self
     }
 
@@ -278,95 +312,11 @@ pub fn run_editor_command(world: &mut World, id: &str) -> bool {
     true
 }
 
-pub(crate) fn shortcuts(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut focus: ResMut<InputFocus>,
-    editable: Query<(), With<bevy::text::EditableText>>,
-    extensions: Res<Extensions>,
-    mut pending_save: Local<Option<FileAction>>,
-    mut commands: Commands,
-) {
-    match pending_save.take() {
-        Some(FileAction::Save) => commands.queue(|world: &mut World| {
-            run_editor_command(world, "bevy.save-scene");
-        }),
-        Some(action) => commands.queue(move |world: &mut World| action.run(world)),
-        None => {}
-    }
-    let command = if cfg!(target_os = "macos") {
-        keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight])
-    } else {
-        keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
-    };
-    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let typing = focus.get().is_some_and(|entity| editable.contains(entity));
-    if command && !alt && keys.just_pressed(KeyCode::KeyS) {
-        // Leaving a text field applies its text at the end of this frame, so save in the next one.
-        if typing {
-            focus.clear();
-        }
-        *pending_save = Some(if shift {
-            FileAction::SaveAs
-        } else {
-            FileAction::Save
-        });
-        return;
-    }
-    if typing || !command || !alt || shift {
-        return;
-    }
-    for command in &extensions.commands {
-        if command.shortcut.is_some_and(|key| keys.just_pressed(key)) {
-            let run = command.run;
-            commands.queue(move |world: &mut World| run(world));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scene_edit::step_history;
     use crate::scene_file::SceneDocuments;
-
-    #[test]
-    fn ctrl_s_applies_the_focused_text_field_before_saving() {
-        #[derive(Resource, Default)]
-        struct Saves(usize);
-        let mut app = App::new();
-        app.init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<InputFocus>()
-            .init_resource::<Saves>()
-            .register_editor_command("bevy.save-scene", None, |world| {
-                assert!(world.resource::<InputFocus>().get().is_none());
-                world.resource_mut::<Saves>().0 += 1;
-            })
-            .add_systems(Update, shortcuts);
-        let field = app
-            .world_mut()
-            .spawn(bevy::text::EditableText::default())
-            .id();
-        app.world_mut()
-            .resource_mut::<InputFocus>()
-            .set(field, bevy::input_focus::FocusCause::Navigated);
-        let modifier = if cfg!(target_os = "macos") {
-            KeyCode::SuperLeft
-        } else {
-            KeyCode::ControlLeft
-        };
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keys.press(modifier);
-        keys.press(KeyCode::KeyS);
-        app.update();
-        assert_eq!(app.world().resource::<Saves>().0, 0);
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .clear();
-        app.update();
-        app.update();
-        assert_eq!(app.world().resource::<Saves>().0, 1);
-    }
 
     #[test]
     fn registered_command_edits_a_field_with_undo() {

@@ -317,6 +317,19 @@ pub(crate) fn select_tab(world: &mut World, id: u64) {
     }
 }
 
+pub(crate) fn close_active_tab(world: &mut World) {
+    let documents = world.resource::<SceneDocuments>();
+    let id = documents.tabs[documents.active].id;
+    close_tab(world, id);
+}
+
+pub(crate) fn select_next_tab(world: &mut World) {
+    let documents = world.resource::<SceneDocuments>();
+    let next = (documents.active + 1) % documents.tabs.len();
+    let id = documents.tabs[next].id;
+    select_tab(world, id);
+}
+
 pub(crate) fn close_tab(world: &mut World, id: u64) {
     let documents = world.resource::<SceneDocuments>();
     let Some(index) = documents.tabs.iter().position(|tab| tab.id == id) else {

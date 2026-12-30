@@ -29,7 +29,6 @@ use bevy::{
         UiGlobalTransform, UiSystems,
         widget::{ViewportNode, update_viewport_render_target_size},
     },
-    ui_widgets::TextInput,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 
@@ -215,6 +214,12 @@ struct Navigation {
     active: Option<(NavigationMode, Entity)>,
     /// Where the cursor was when navigation started; it is put back there afterwards.
     cursor_start: Option<Vec2>,
+    /// Frame the selection in the next update.
+    frame: bool,
+}
+
+pub(crate) fn request_frame(world: &mut World) {
+    world.resource_mut::<Navigation>().frame = true;
 }
 
 /// Spawns an editor camera for each new viewport node and connects the two.
@@ -573,33 +578,34 @@ type FrameTargets<'w, 's> = Query<
     SceneFilter,
 >;
 
-#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 fn frame_selection(
-    keys: Res<ButtonInput<KeyCode>>,
-    focus: Res<InputFocus>,
-    text_inputs: Query<(), With<TextInput>>,
     selection: Res<Selection>,
-    navigation: Res<Navigation>,
+    mut navigation: ResMut<Navigation>,
     window: Single<&Window, With<PrimaryWindow>>,
     viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
     targets: FrameTargets,
-    workspace: Res<crate::workspace::Workspace>,
     mut cameras: Query<
         (&Camera, &mut Transform, &mut FlyCamera, &mut Projection),
         With<EditorCamera>,
     >,
 ) {
-    if keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
-        || !crate::workspace::pressed(&keys, &workspace.shortcuts.frame)
+    if !std::mem::take(&mut navigation.frame)
         || selection.entities().is_empty()
         || navigation.active.is_some()
-        || focus
-            .get()
-            .is_some_and(|entity| text_inputs.contains(entity))
     {
         return;
     }
-    let Some(entity) = camera_under_cursor(&window, &viewports) else {
+    // From a menu, the cursor is not over a viewport. Use the largest one then.
+    let largest = || {
+        viewports
+            .iter()
+            .max_by(|a, b| {
+                let area = |node: &ComputedNode| node.size.x * node.size.y;
+                area(a.1).total_cmp(&area(b.1))
+            })
+            .and_then(|(viewport, _, _)| viewport.camera)
+    };
+    let Some(entity) = camera_under_cursor(&window, &viewports).or_else(largest) else {
         return;
     };
     let Ok((camera, mut transform, mut fly, mut projection)) = cameras.get_mut(entity) else {

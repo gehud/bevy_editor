@@ -20,12 +20,12 @@ use bevy::{
 
 use bevy_ui_svg::SvgIcon;
 
-use crate::scene_edit::{SceneClipboard, step_history};
+use crate::extensions::Extensions;
 use crate::scene_file::{FileAction, SceneDocuments, close_tab, select_tab};
 use crate::ui::icons;
+use crate::workspace::Workspace;
 
 use super::{
-    project_menu::show_panel,
     style::{HoverBackground, Weight, colors, icon, icon_sq, ink, label, text},
     window_frame::WindowMaximized,
 };
@@ -104,55 +104,95 @@ fn logo() -> impl Scene {
     }
 }
 
+/// Holds the menus, see [`sync_menus`].
+#[derive(Component, Clone, Default)]
+pub(super) struct MenuBar;
+
 fn menus() -> impl Scene {
     bsn! {
         Node { column_gap: px(16), align_items: AlignItems::Center, flex_shrink: 0.0 }
-        Children [
-            @file_menu()
-            --
-            @command_menu("Edit", vec![
-                ("Undo", |world| step_history(world, false)),
-                ("Redo", |world| step_history(world, true)),
-                ("Copy", SceneClipboard::copy),
-                ("Paste", SceneClipboard::paste),
-                ("Duplicate", SceneClipboard::duplicate),
-                ("Rename", super::hierarchy::rename_selection),
-                ("Delete", super::hierarchy::delete_selection),
-            ])
-            --
-            @command_menu("Debug", vec![
-                ("Play", crate::game_session::play),
-                ("Stop", crate::game_session::stop),
-                ("Show Console", |world| show_panel(world, "console")),
-                ("Show Resources", |world| show_panel(world, "resources")),
-                ("Show Systems", |world| show_panel(world, "systems")),
-            ])
-            --
-            @super::project_menu::project_menu()
-            --
-            @command_menu("Help", vec![
-                ("Keyboard Shortcuts…", super::help::show_shortcuts),
-                ("About…", super::help::show_about),
-            ])
-        ]
+        MenuBar
     }
 }
 
-type MenuCommand = (&'static str, fn(&mut World));
+const MENUS: [&str; 7] = ["File", "Edit", "View", "Entity", "Project", "Debug", "Help"];
 
-/// A title bar menu whose items each run one command.
-fn command_menu(title: &'static str, commands: Vec<MenuCommand>) -> impl Scene {
-    let items = commands
-        .into_iter()
-        .map(|(title, run)| {
-            let action = CommandButton(run);
-            bsn! {
-                @FeathersMenuItem { @caption: bsn! { @caption(title) Pickable::IGNORE } }
-                action
-                on(run_command)
-            }
+/// Fills the menus with the commands. Menus of extensions come before Help.
+pub(super) fn sync_menus(
+    extensions: Res<Extensions>,
+    workspace: Res<Workspace>,
+    bar: Single<Entity, With<MenuBar>>,
+    mut shown: Local<Option<Vec<(&'static str, String)>>>,
+    mut commands: Commands,
+) {
+    if !extensions.is_changed() && !workspace.is_changed() && shown.is_some() {
+        return;
+    }
+    let listed: Vec<_> = extensions
+        .commands
+        .iter()
+        .map(|command| {
+            let chord = command.chord(&workspace).map(|chord| chord.to_string());
+            (command.id, chord.unwrap_or_default())
         })
-        .collect::<Vec<_>>();
+        .collect();
+    if shown.as_ref() == Some(&listed) {
+        return;
+    }
+    let mut names = MENUS.to_vec();
+    for menu in extensions
+        .commands
+        .iter()
+        .filter_map(|command| command.menu)
+    {
+        if !names.contains(&menu) {
+            names.insert(names.len() - 1, menu);
+        }
+    }
+    let menus: Vec<_> = names
+        .into_iter()
+        .map(|name| {
+            let items = extensions
+                .commands
+                .iter()
+                .zip(&listed)
+                .filter(|(command, _)| command.menu == Some(name))
+                .map(|(command, (_, chord))| {
+                    command_item(command.title.clone(), chord.clone(), command.run)
+                })
+                .collect();
+            command_menu(name, items)
+        })
+        .collect();
+    commands
+        .entity(*bar)
+        .despawn_related::<Children>()
+        .apply_scene(bsn! { Children [ {menus} ] });
+    *shown = Some(listed);
+}
+
+/// A menu item with the command's shortcut at the right.
+pub(super) fn command_item(title: String, chord: String, run: fn(&mut World)) -> Box<dyn Scene> {
+    let action = CommandButton(run);
+    Box::new(bsn! {
+        @FeathersMenuItem {
+            @caption: bsn! {
+                Node { flex_grow: 1.0, column_gap: px(24), justify_content: JustifyContent::SpaceBetween }
+                Pickable::IGNORE
+                Children [
+                    @caption(title) Pickable::IGNORE
+                    --
+                    @label(chord, ink::DIM) Pickable::IGNORE
+                ]
+            }
+        }
+        Node { flex_shrink: 0.0 }
+        action
+        on(run_command)
+    })
+}
+
+fn command_menu(title: &'static str, items: Vec<Box<dyn Scene>>) -> impl Scene {
     bsn! {
         @FeathersMenu
         Children [
@@ -164,43 +204,9 @@ fn command_menu(title: &'static str, commands: Vec<MenuCommand>) -> impl Scene {
     }
 }
 
-fn file_menu() -> impl Scene {
-    let items = [
-        (FileAction::New, "New Scene"),
-        (FileAction::Open, "Open Scene…"),
-        (FileAction::Save, "Save Scene"),
-        (FileAction::SaveAs, "Save Scene As…"),
-        (FileAction::Recover, "Recover Scene…"),
-    ]
-    .into_iter()
-    .map(|(action, title)| {
-        bsn! {
-            @FeathersMenuItem { @caption: bsn! { @caption(title) Pickable::IGNORE } }
-            action
-            on(file_action)
-        }
-    })
-    .collect::<Vec<_>>();
-    bsn! {
-        @FeathersMenu
-        Children [
-            @FeathersMenuButton { @caption: bsn! { @menu_title("File") Pickable::IGNORE }, @arrow: false }
-            --
-            @FeathersMenuPopup
-            Children [ {items} ]
-        ]
-    }
-}
-
 fn file_action(event: On<Activate>, actions: Query<&FileAction>, mut commands: Commands) {
     if let Ok(&action) = actions.get(event.entity) {
-        commands.queue(move |world: &mut World| {
-            if matches!(action, FileAction::Save) {
-                crate::extensions::run_editor_command(world, "bevy.save-scene");
-            } else {
-                action.run(world);
-            }
-        });
+        commands.queue(move |world: &mut World| action.run(world));
     }
 }
 

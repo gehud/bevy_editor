@@ -1,0 +1,636 @@
+//! The editor's commands. Menus, shortcuts, right-click menus and the command palette all come
+//! from this one list.
+
+use bevy::{
+    input_focus::InputFocus,
+    prelude::*,
+    reflect::enums::{DynamicEnum, DynamicVariant, Enum, VariantInfo},
+    reflect::{FromReflect, Typed},
+    text::EditableText,
+};
+
+use crate::{
+    extensions::Extensions,
+    scene_edit::{SceneClipboard, step_history},
+    scene_file::{self, FileAction},
+    ui::{self, Tool},
+    workspace::Workspace,
+};
+
+/// A key with modifiers. `command` is Ctrl, or Cmd on macOS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Chord {
+    pub command: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub key: KeyCode,
+}
+
+const COMMAND_KEY: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+
+impl Chord {
+    pub const fn key(key: KeyCode) -> Self {
+        Self {
+            command: false,
+            shift: false,
+            alt: false,
+            key,
+        }
+    }
+
+    pub const fn command(key: KeyCode) -> Self {
+        Self {
+            command: true,
+            ..Self::key(key)
+        }
+    }
+
+    pub const fn shift(self) -> Self {
+        Self {
+            shift: true,
+            ..self
+        }
+    }
+
+    pub const fn alt(self) -> Self {
+        Self { alt: true, ..self }
+    }
+
+    /// The modifiers held now, with a key that was just pressed.
+    pub fn pressed(keys: &ButtonInput<KeyCode>) -> Option<Self> {
+        let key = *keys.get_just_pressed().find(|key| !is_modifier(**key))?;
+        let command = if cfg!(target_os = "macos") {
+            [KeyCode::SuperLeft, KeyCode::SuperRight]
+        } else {
+            [KeyCode::ControlLeft, KeyCode::ControlRight]
+        };
+        Some(Self {
+            command: keys.any_pressed(command),
+            shift: keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
+            alt: keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]),
+            key,
+        })
+    }
+
+    /// The form stored in the workspace file, such as `Command+Shift+KeyS`.
+    pub fn store(&self) -> String {
+        self.join("Command", self.key.variant_name())
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts: Vec<_> = text.split('+').collect();
+        let name = parts.pop()?;
+        let info = KeyCode::type_info().as_enum().ok()?;
+        if !matches!(info.variant(name), Some(VariantInfo::Unit(_))) {
+            return None;
+        }
+        let key = KeyCode::from_reflect(&DynamicEnum::new(name.to_owned(), DynamicVariant::Unit))?;
+        let mut chord = Self::key(key);
+        for part in parts {
+            match part {
+                "Command" => chord.command = true,
+                "Shift" => chord.shift = true,
+                "Alt" => chord.alt = true,
+                _ => return None,
+            }
+        }
+        Some(chord)
+    }
+
+    fn join(&self, command: &str, key: &str) -> String {
+        [
+            (self.command, command),
+            (self.shift, "Shift"),
+            (self.alt, "Alt"),
+            (true, key),
+        ]
+        .into_iter()
+        .filter_map(|(used, name)| used.then_some(name))
+        .collect::<Vec<_>>()
+        .join("+")
+    }
+}
+
+impl std::fmt::Display for Chord {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.key.variant_name();
+        let name = name
+            .strip_prefix("Key")
+            .or_else(|| name.strip_prefix("Digit"))
+            .unwrap_or(name);
+        formatter.write_str(&self.join(COMMAND_KEY, name))
+    }
+}
+
+fn is_modifier(key: KeyCode) -> bool {
+    use KeyCode::*;
+    matches!(
+        key,
+        ControlLeft
+            | ControlRight
+            | ShiftLeft
+            | ShiftRight
+            | AltLeft
+            | AltRight
+            | SuperLeft
+            | SuperRight
+    )
+}
+
+#[derive(Clone)]
+pub(crate) struct EditorCommand {
+    pub id: &'static str,
+    pub title: String,
+    /// The title bar menu that lists the command.
+    pub menu: Option<&'static str>,
+    pub default: Option<Chord>,
+    /// Works while a text field has focus. The text is applied first.
+    pub while_typing: bool,
+    pub run: fn(&mut World),
+}
+
+impl EditorCommand {
+    pub fn chord(&self, workspace: &Workspace) -> Option<Chord> {
+        match workspace.bindings.get(self.id) {
+            Some(binding) => Chord::parse(binding),
+            None => self.default,
+        }
+    }
+}
+
+/// Makes a title from the last part of an ID: `my-game.reset-level` becomes `Reset level`.
+pub(crate) fn title_from_id(id: &str) -> String {
+    let name = id.rsplit('.').next().unwrap_or(id).replace('-', " ");
+    let mut chars = name.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+pub(crate) fn register(extensions: &mut Extensions) {
+    use KeyCode::*;
+    type Run = fn(&mut World);
+    let command = Chord::command;
+    let key = Chord::key;
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 42] = [
+        (
+            "File",
+            "bevy.new-scene",
+            "New Scene",
+            Some(command(KeyN)),
+            |world| FileAction::New.run(world),
+        ),
+        (
+            "File",
+            "bevy.open-scene",
+            "Open Scene…",
+            Some(command(KeyO)),
+            |world| FileAction::Open.run(world),
+        ),
+        (
+            "File",
+            "bevy.save-scene",
+            "Save Scene",
+            Some(command(KeyS)),
+            |world| FileAction::Save.run(world),
+        ),
+        (
+            "File",
+            "bevy.save-scene-as",
+            "Save Scene As…",
+            Some(command(KeyS).shift()),
+            |world| FileAction::SaveAs.run(world),
+        ),
+        (
+            "File",
+            "bevy.close-scene",
+            "Close Scene",
+            Some(command(KeyW)),
+            scene_file::close_active_tab,
+        ),
+        (
+            "File",
+            "bevy.next-scene",
+            "Next Scene",
+            Some(command(Tab)),
+            scene_file::select_next_tab,
+        ),
+        (
+            "File",
+            "bevy.recover-scene",
+            "Recover Scene…",
+            None,
+            |world| FileAction::Recover.run(world),
+        ),
+        ("Edit", "bevy.undo", "Undo", Some(command(KeyZ)), |world| {
+            step_history(world, false)
+        }),
+        (
+            "Edit",
+            "bevy.redo",
+            "Redo",
+            Some(command(KeyZ).shift()),
+            |world| step_history(world, true),
+        ),
+        ("Edit", "bevy.cut", "Cut", Some(command(KeyX)), |world| {
+            SceneClipboard::copy(world);
+            ui::delete_selection(world);
+        }),
+        (
+            "Edit",
+            "bevy.copy",
+            "Copy",
+            Some(command(KeyC)),
+            SceneClipboard::copy,
+        ),
+        (
+            "Edit",
+            "bevy.paste",
+            "Paste",
+            Some(command(KeyV)),
+            SceneClipboard::paste,
+        ),
+        (
+            "Edit",
+            "bevy.duplicate",
+            "Duplicate",
+            Some(command(KeyD)),
+            SceneClipboard::duplicate,
+        ),
+        (
+            "Edit",
+            "bevy.rename",
+            "Rename",
+            Some(key(F2)),
+            ui::rename_selection,
+        ),
+        (
+            "Edit",
+            "bevy.delete",
+            "Delete",
+            Some(key(Delete)),
+            ui::delete_selection,
+        ),
+        (
+            "Edit",
+            "bevy.select-all",
+            "Select All",
+            Some(command(KeyA)),
+            ui::select_all,
+        ),
+        (
+            "Edit",
+            "bevy.deselect",
+            "Deselect",
+            Some(command(KeyA).shift()),
+            |world| {
+                world.resource_mut::<crate::editing::Selection>().clear();
+            },
+        ),
+        (
+            "View",
+            "bevy.frame",
+            "Frame Selection",
+            Some(key(KeyF)),
+            crate::editor_camera::request_frame,
+        ),
+        (
+            "View",
+            "bevy.tool-select",
+            "Select Tool",
+            Some(key(KeyQ)),
+            |world| ui::set_tool(world, Tool::Select),
+        ),
+        (
+            "View",
+            "bevy.tool-move",
+            "Move Tool",
+            Some(key(KeyW)),
+            |world| ui::set_tool(world, Tool::Move),
+        ),
+        (
+            "View",
+            "bevy.tool-rotate",
+            "Rotate Tool",
+            Some(key(KeyE)),
+            |world| ui::set_tool(world, Tool::Rotate),
+        ),
+        (
+            "View",
+            "bevy.tool-scale",
+            "Scale Tool",
+            Some(key(KeyR)),
+            |world| ui::set_tool(world, Tool::Scale),
+        ),
+        (
+            "View",
+            "bevy.toggle-snap",
+            "Toggle Snapping",
+            Some(key(KeyG)),
+            ui::toggle_snapping,
+        ),
+        (
+            "View",
+            "bevy.toggle-axes",
+            "Toggle Local Axes",
+            Some(key(KeyL)),
+            ui::toggle_local_axes,
+        ),
+        (
+            "View",
+            "bevy.reset-dock",
+            "Reset Dock Layout",
+            None,
+            ui::reset_dock,
+        ),
+        (
+            "Entity",
+            "bevy.add-entity",
+            "Add Entity…",
+            Some(command(KeyE)),
+            ui::pick_new_entity,
+        ),
+        (
+            "Entity",
+            "bevy.add-component",
+            "Add Component…",
+            Some(command(KeyE).shift()),
+            ui::pick_component,
+        ),
+        (
+            "Entity",
+            "bevy.toggle-visibility",
+            "Toggle Visibility",
+            Some(key(KeyH)),
+            ui::toggle_selected_visibility,
+        ),
+        (
+            "Project",
+            "bevy.project-settings",
+            "Project Settings…",
+            None,
+            ui::open_project_settings,
+        ),
+        (
+            "Project",
+            "bevy.build-and-restart",
+            "Build and Restart",
+            Some(command(KeyB)),
+            crate::rebuild::start,
+        ),
+        (
+            "Project",
+            "bevy.check-scenes",
+            "Check All Scenes",
+            None,
+            ui::check_scenes,
+        ),
+        (
+            "Debug",
+            "bevy.play",
+            "Play",
+            Some(key(F5)),
+            crate::game_session::play,
+        ),
+        (
+            "Debug",
+            "bevy.stop",
+            "Stop",
+            Some(key(F5).shift()),
+            crate::game_session::stop,
+        ),
+        (
+            "Debug",
+            "bevy.show-console",
+            "Show Console",
+            None,
+            |world| ui::show_panel(world, "console"),
+        ),
+        (
+            "Debug",
+            "bevy.show-resources",
+            "Show Resources",
+            None,
+            |world| ui::show_panel(world, "resources"),
+        ),
+        (
+            "Debug",
+            "bevy.show-systems",
+            "Show Systems",
+            None,
+            |world| ui::show_panel(world, "systems"),
+        ),
+        ("View", "bevy.show-assets", "Show Assets", None, |world| {
+            ui::show_panel(world, "assets")
+        }),
+        (
+            "View",
+            "bevy.show-scene-tree",
+            "Show Scene Tree",
+            None,
+            |world| ui::show_panel(world, "scene-tree"),
+        ),
+        (
+            "View",
+            "bevy.show-inspector",
+            "Show Inspector",
+            None,
+            |world| ui::show_panel(world, "inspector"),
+        ),
+        (
+            "Help",
+            "bevy.command-palette",
+            "Command Palette…",
+            Some(command(KeyP).shift()),
+            open_palette,
+        ),
+        (
+            "Help",
+            "bevy.keyboard-shortcuts",
+            "Keyboard Shortcuts…",
+            None,
+            ui::open_shortcuts,
+        ),
+        ("Help", "bevy.about", "About…", None, ui::show_about),
+    ];
+    for (menu, id, title, default, run) in list {
+        extensions.add_command(EditorCommand {
+            id,
+            title: title.into(),
+            menu: Some(menu),
+            default,
+            while_typing: matches!(
+                id,
+                "bevy.save-scene" | "bevy.save-scene-as" | "bevy.command-palette" | "bevy.play"
+            ),
+            run,
+        });
+    }
+}
+
+/// Runs the command whose shortcut was pressed.
+pub(crate) fn dispatch(world: &mut World, mut pending: Local<Option<fn(&mut World)>>) {
+    if let Some(run) = pending.take() {
+        run(world);
+    }
+    let Some(chord) = Chord::pressed(world.resource::<ButtonInput<KeyCode>>()) else {
+        return;
+    };
+    // These keys steer the camera while a viewport is being navigated.
+    let navigating = world
+        .resource::<ButtonInput<MouseButton>>()
+        .any_pressed([MouseButton::Right, MouseButton::Middle]);
+    if navigating && !chord.command {
+        return;
+    }
+    let workspace = world.resource::<Workspace>();
+    let Some(command) = world
+        .resource::<Extensions>()
+        .commands
+        .iter()
+        .find(|command| command.chord(workspace) == Some(chord))
+        .cloned()
+    else {
+        return;
+    };
+    let typing = world
+        .resource::<InputFocus>()
+        .get()
+        .is_some_and(|entity| world.get::<EditableText>(entity).is_some());
+    if !typing {
+        (command.run)(world);
+    } else if command.while_typing {
+        // Leaving a text field applies its text at the end of this frame, so run in the next one.
+        world.resource_mut::<InputFocus>().clear();
+        *pending = Some(command.run);
+    }
+}
+
+fn open_palette(world: &mut World) {
+    let workspace = world.resource::<Workspace>();
+    let commands: Vec<_> = world
+        .resource::<Extensions>()
+        .commands
+        .iter()
+        .filter(|command| command.id != "bevy.command-palette")
+        .map(|command| {
+            let chord = command
+                .chord(workspace)
+                .map_or_else(String::new, |chord| chord.to_string());
+            (command.run, command.title.clone(), chord)
+        })
+        .collect();
+    let items = commands
+        .iter()
+        .map(|(_, title, chord)| ui::picker::Item::new(title, chord))
+        .collect();
+    ui::picker::open(world, "Run a command", items, move |world, index| {
+        (commands[index].0)(world);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_shortcuts_are_unique_and_can_be_stored() {
+        let mut extensions = Extensions::default();
+        register(&mut extensions);
+        let mut chords = Vec::new();
+        for command in &extensions.commands {
+            if let Some(chord) = command.default {
+                assert!(!chords.contains(&chord), "{chord} is used twice");
+                assert_eq!(Chord::parse(&chord.store()), Some(chord));
+                chords.push(chord);
+            }
+        }
+        assert_eq!(
+            Chord::command(KeyCode::KeyS).shift().store(),
+            "Command+Shift+KeyS"
+        );
+        assert_eq!(Chord::parse("Command+Nonsense"), None);
+        assert_eq!(title_from_id("my-game.reset-level"), "Reset level");
+    }
+
+    #[test]
+    fn dispatch_respects_bindings_text_fields_and_camera_keys() {
+        #[derive(Resource, Default)]
+        struct Runs(Vec<&'static str>);
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<InputFocus>()
+            .init_resource::<Runs>()
+            .insert_resource(Workspace::for_tests())
+            .add_systems(Update, dispatch);
+        let mut extensions = Extensions::default();
+        for (id, default, while_typing, run) in [
+            (
+                "save",
+                Chord::command(KeyCode::KeyS),
+                true,
+                (|world| world.resource_mut::<Runs>().0.push("save")) as fn(&mut World),
+            ),
+            ("move", Chord::key(KeyCode::KeyW), false, |world| {
+                world.resource_mut::<Runs>().0.push("move");
+            }),
+        ] {
+            extensions.add_command(EditorCommand {
+                id,
+                title: id.into(),
+                menu: None,
+                default: Some(default),
+                while_typing,
+                run,
+            });
+        }
+        app.insert_resource(extensions);
+        let press = |app: &mut App, keys: &[KeyCode]| {
+            let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            input.reset_all();
+            for &key in keys {
+                input.press(key);
+            }
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+            app.update();
+            std::mem::take(&mut app.world_mut().resource_mut::<Runs>().0)
+        };
+        let control = if cfg!(target_os = "macos") {
+            KeyCode::SuperLeft
+        } else {
+            KeyCode::ControlLeft
+        };
+        assert_eq!(press(&mut app, &[KeyCode::KeyW]), ["move"]);
+        assert_eq!(press(&mut app, &[control, KeyCode::KeyS]), ["save"]);
+        assert!(press(&mut app, &[control, KeyCode::KeyW]).is_empty());
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        assert!(press(&mut app, &[KeyCode::KeyW]).is_empty());
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .reset_all();
+
+        let field = app.world_mut().spawn(EditableText::default()).id();
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(field, bevy::input_focus::FocusCause::Navigated);
+        assert!(press(&mut app, &[KeyCode::KeyW]).is_empty());
+        assert_eq!(press(&mut app, &[control, KeyCode::KeyS]), ["save"]);
+        assert!(app.world().resource::<InputFocus>().get().is_none());
+
+        let mut workspace = app.world_mut().resource_mut::<Workspace>();
+        workspace.bindings.insert("move".into(), "KeyT".into());
+        assert!(press(&mut app, &[KeyCode::KeyW]).is_empty());
+        assert_eq!(press(&mut app, &[KeyCode::KeyT]), ["move"]);
+    }
+}

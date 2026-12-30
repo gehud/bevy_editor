@@ -1,6 +1,7 @@
 //! Per-user state for a particular project checkout.
 
 use std::{
+    collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
     time::Duration,
@@ -20,60 +21,38 @@ use crate::{
     },
 };
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Shortcuts as stored before commands had IDs: physical key names.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
-pub(crate) struct Shortcuts {
-    pub undo: String,
-    pub copy: String,
-    pub paste: String,
-    pub duplicate: String,
-    pub delete: String,
-    pub rename: String,
-    pub frame: String,
+struct OldShortcuts {
+    undo: String,
+    copy: String,
+    paste: String,
+    duplicate: String,
+    delete: String,
+    rename: String,
+    frame: String,
 }
 
-impl Default for Shortcuts {
-    fn default() -> Self {
-        Self {
-            undo: "KeyZ".into(),
-            copy: "KeyC".into(),
-            paste: "KeyV".into(),
-            duplicate: "KeyD".into(),
-            delete: "Delete".into(),
-            rename: "F2".into(),
-            frame: "KeyF".into(),
-        }
-    }
-}
-
-impl Shortcuts {
-    pub fn validate(&self) -> crate::project::ProjectResult<()> {
-        use bevy::reflect::{Typed, enums::VariantInfo};
-        let info = KeyCode::type_info().as_enum()?;
-        let modified = [&self.undo, &self.copy, &self.paste, &self.duplicate];
-        let plain = [&self.delete, &self.rename, &self.frame];
-        for group in [modified.as_slice(), plain.as_slice()] {
-            let mut seen = std::collections::HashSet::new();
-            for key in group {
-                if !matches!(info.variant(key), Some(VariantInfo::Unit(_))) {
-                    return Err(format!("Unknown physical key name {key}").into());
-                }
-                if !seen.insert(key) {
-                    return Err(format!(
-                        "Shortcut {key} is already assigned with the same modifiers."
-                    )
-                    .into());
-                }
+impl OldShortcuts {
+    fn convert(&self, bindings: &mut BTreeMap<String, String>) {
+        for (id, prefix, key, default) in [
+            ("bevy.undo", "Command+", &self.undo, "KeyZ"),
+            ("bevy.redo", "Command+Shift+", &self.undo, "KeyZ"),
+            ("bevy.copy", "Command+", &self.copy, "KeyC"),
+            ("bevy.paste", "Command+", &self.paste, "KeyV"),
+            ("bevy.duplicate", "Command+", &self.duplicate, "KeyD"),
+            ("bevy.delete", "", &self.delete, "Delete"),
+            ("bevy.rename", "", &self.rename, "F2"),
+            ("bevy.frame", "", &self.frame, "KeyF"),
+        ] {
+            if !key.is_empty() && key != default {
+                bindings
+                    .entry(id.into())
+                    .or_insert_with(|| format!("{prefix}{key}"));
             }
         }
-        Ok(())
     }
-}
-
-pub(crate) fn pressed(keys: &ButtonInput<KeyCode>, binding: &str) -> bool {
-    use bevy::reflect::enums::Enum;
-    keys.get_just_pressed()
-        .any(|key| key.variant_name() == binding)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,10 +60,13 @@ pub(crate) fn pressed(keys: &ButtonInput<KeyCode>, binding: &str) -> bool {
 struct WorkspaceFile {
     version: u32,
     dock: Option<SavedDock>,
-    cameras: std::collections::BTreeMap<u8, SavedCamera>,
+    cameras: BTreeMap<u8, SavedCamera>,
     tabs: Vec<PathBuf>,
     active: Option<PathBuf>,
-    shortcuts: Shortcuts,
+    /// Shortcuts the user changed, by command ID. An empty text means none.
+    bindings: BTreeMap<String, String>,
+    #[serde(skip_serializing)]
+    shortcuts: OldShortcuts,
 }
 
 impl Default for WorkspaceFile {
@@ -95,7 +77,8 @@ impl Default for WorkspaceFile {
             cameras: Default::default(),
             tabs: Vec::new(),
             active: None,
-            shortcuts: Shortcuts::default(),
+            bindings: BTreeMap::new(),
+            shortcuts: OldShortcuts::default(),
         }
     }
 }
@@ -104,10 +87,10 @@ impl Default for WorkspaceFile {
 pub(crate) struct Workspace {
     path: PathBuf,
     saved: Option<WorkspaceFile>,
-    pub shortcuts: Shortcuts,
+    pub bindings: BTreeMap<String, String>,
     writable: bool,
     failed_tabs: Vec<PathBuf>,
-    camera_restore: std::collections::BTreeMap<u8, SavedCamera>,
+    camera_restore: BTreeMap<u8, SavedCamera>,
 }
 
 pub(crate) fn state_dir() -> PathBuf {
@@ -144,7 +127,7 @@ impl Workspace {
     }
 
     fn load_file(path: PathBuf) -> Self {
-        let (saved, writable) = match fs::read(&path) {
+        let (mut saved, writable) = match fs::read(&path) {
             Ok(bytes) => match ron::de::from_bytes::<WorkspaceFile>(&bytes) {
                 Ok(file) if file.version == 1 => (Some(file), true),
                 result => {
@@ -158,13 +141,15 @@ impl Workspace {
                 (None, false)
             }
         };
+        let mut bindings = BTreeMap::new();
+        if let Some(file) = &mut saved {
+            bindings.clone_from(&file.bindings);
+            std::mem::take(&mut file.shortcuts).convert(&mut bindings);
+        }
         Self {
             path,
             failed_tabs: Vec::new(),
-            shortcuts: saved
-                .as_ref()
-                .map(|file| file.shortcuts.clone())
-                .unwrap_or_default(),
+            bindings,
             camera_restore: saved
                 .as_ref()
                 .map(|file| file.cameras.clone())
@@ -172,6 +157,11 @@ impl Workspace {
             saved,
             writable,
         }
+    }
+
+    #[cfg(test)]
+    pub fn for_tests() -> Self {
+        Self::load_file(PathBuf::from("no such workspace"))
     }
 
     pub fn dock(&self, panels: &Panels) -> Option<DockLayout> {
@@ -239,7 +229,7 @@ pub(crate) fn save_now(world: &mut World) -> ProjectResult<()> {
             .filter_map(|tab| tab.path.clone())
             .collect(),
         active: docs.current_path().map(Path::to_owned),
-        shortcuts: workspace.shortcuts.clone(),
+        bindings: workspace.bindings.clone(),
         ..default()
     };
     for path in &workspace.failed_tabs {
@@ -328,7 +318,10 @@ fn reopening_workspace_restores_saved_health_edit_tabs_and_dock() {
         .unwrap();
     let mut dock = world.resource_mut::<DockLayout>();
     dock.remove_panel(console);
-    world.resource_mut::<Workspace>().shortcuts.frame = "KeyG".into();
+    world
+        .resource_mut::<Workspace>()
+        .bindings
+        .insert("bevy.frame".into(), "KeyJ".into());
     save_now(world).unwrap();
 
     let mut reopened = setup(&path);
@@ -342,5 +335,17 @@ fn reopening_workspace_restores_saved_health_edit_tabs_and_dock() {
     );
     assert_eq!(world.query::<&Health>().single(world).unwrap().current, 74);
     assert!(world.resource::<DockLayout>().leaf_of(console).is_none());
-    assert_eq!(world.resource::<Workspace>().shortcuts.frame, "KeyG");
+    assert_eq!(world.resource::<Workspace>().bindings["bevy.frame"], "KeyJ");
+
+    // Keys from before commands had IDs.
+    fs::write(
+        &path,
+        r#"(version: 1, shortcuts: (undo: "KeyU", copy: "KeyC", delete: "Backspace"))"#,
+    )
+    .unwrap();
+    let bindings = Workspace::load_file(path).bindings;
+    assert_eq!(bindings["bevy.undo"], "Command+KeyU");
+    assert_eq!(bindings["bevy.redo"], "Command+Shift+KeyU");
+    assert_eq!(bindings["bevy.delete"], "Backspace");
+    assert_eq!(bindings.len(), 3);
 }

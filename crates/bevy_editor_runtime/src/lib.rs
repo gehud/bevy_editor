@@ -20,6 +20,8 @@ pub mod instance;
 #[doc(hidden)]
 pub mod overrides;
 #[doc(hidden)]
+pub mod primitives;
+#[doc(hidden)]
 pub mod project;
 #[doc(hidden)]
 pub mod scene;
