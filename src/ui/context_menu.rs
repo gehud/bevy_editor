@@ -24,6 +24,8 @@ const ENTITY: &[&str] = &[
     "bevy.frame",
     "bevy.add-entity",
     "bevy.add-component",
+    "bevy.extract-scene",
+    "bevy.unpack-link",
 ];
 
 const SCENE: &[&str] = &["bevy.add-entity", "bevy.paste", "bevy.select-all"];

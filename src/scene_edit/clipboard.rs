@@ -3,7 +3,7 @@
 use bevy::{
     ecs::entity::{EntityHashMap, EntityHashSet},
     prelude::*,
-    world_serialization::WorldInstance,
+    world_serialization::{DynamicEntity, WorldInstance},
 };
 
 use crate::{
@@ -41,56 +41,21 @@ impl SceneClipboard {
 
     fn capture(world: &mut World) -> Option<Self> {
         cancel_previews(world);
-        let mut instances = world.query::<&WorldInstance>();
-        let generated: EntityHashSet =
-            if let Some(spawner) = world.get_resource::<WorldInstanceSpawner>() {
-                instances
-                    .iter(world)
-                    .flat_map(|instance| spawner.iter_instance_entities(**instance))
-                    .collect()
-            } else {
-                EntityHashSet::default()
-            };
-        let selected: EntityHashSet = world
-            .resource::<Selection>()
-            .entities()
-            .iter()
-            .copied()
-            .filter(|&entity| is_active(world, entity) && !generated.contains(&entity))
-            .collect();
-        let roots: Vec<_> = world
-            .resource::<Selection>()
-            .entities()
-            .iter()
-            .copied()
-            .filter(|entity| selected.contains(entity))
-            .filter_map(|entity| {
-                let parent = world.get::<ChildOf>(entity).map(ChildOf::parent);
-                let mut ancestor = parent;
-                while let Some(entity) = ancestor {
-                    if selected.contains(&entity) {
-                        return None;
-                    }
-                    ancestor = world.get::<ChildOf>(entity).map(ChildOf::parent);
-                }
-                Some((entity, parent))
-            })
-            .collect();
+        let generated = generated_entities(world);
+        let roots = selected_roots(world, &generated);
         if roots.is_empty() {
             return None;
         }
+        Some(Self::capture_trees(world, roots, &generated))
+    }
 
-        let mut pending: Vec<_> = roots.iter().map(|&(entity, _)| entity).collect();
-        let mut entities = EntityHashSet::default();
-        while let Some(entity) = pending.pop() {
-            if !is_active(world, entity) || generated.contains(&entity) || !entities.insert(entity)
-            {
-                continue;
-            }
-            if let Some(children) = world.get::<Children>(entity) {
-                pending.extend(children.iter());
-            }
-        }
+    /// Copies the entities with their children, except the ones in `excluded`.
+    pub(super) fn capture_trees(
+        world: &World,
+        roots: Vec<(Entity, Option<Entity>)>,
+        excluded: &EntityHashSet,
+    ) -> Self {
+        let entities = subtree(world, roots.iter().map(|&(entity, _)| entity), excluded);
         let registry = world.resource::<AppTypeRegistry>().read();
         let mut scene = crate::scene_file::discard_derived_scene_components(
             DynamicWorldBuilder::from_world(world, &registry),
@@ -121,10 +86,15 @@ impl SceneClipboard {
                 }
             }
         }
-        Some(Self { scene, roots })
+        Self { scene, roots }
     }
 
-    fn insert(&self, world: &mut World, keep_parents: bool) {
+    /// Adds the copies to the scene. Returns the new entities by the original ones.
+    pub(super) fn insert(
+        &self,
+        world: &mut World,
+        keep_parents: bool,
+    ) -> Option<EntityHashMap<Entity>> {
         cancel_previews(world);
         let previous_selection = world.resource::<Selection>().clone();
         let mut entities = world.query_filtered::<Entity, crate::editing::SceneFilter>();
@@ -140,7 +110,7 @@ impl SceneClipboard {
         if let Err(error) = self.scene.write_to_world(world, &mut map) {
             warn!("Could not paste scene entities: {error}");
             self.remove_new_entities(world, &map);
-            return;
+            return None;
         }
 
         let roots: Vec<_> = self
@@ -176,7 +146,19 @@ impl SceneClipboard {
             self.remove_new_entities(world, &map);
             RootOrder::refresh(world);
             *world.resource_mut::<Selection>() = previous_selection;
+            return None;
         }
+        let copies = self.scene.entities.iter();
+        Some(
+            copies
+                .map(|entry| (entry.entity, map[&entry.entity]))
+                .collect(),
+        )
+    }
+
+    /// The copied values of an entity.
+    pub(super) fn entities_mut(&mut self) -> &mut Vec<DynamicEntity> {
+        &mut self.scene.entities
     }
 
     fn remove_new_entities(&self, world: &mut World, map: &EntityHashMap<Entity>) {
@@ -186,6 +168,67 @@ impl SceneClipboard {
             }
         }
     }
+}
+
+/// The entities that come from linked scenes and models.
+pub(super) fn generated_entities(world: &mut World) -> EntityHashSet {
+    let mut instances = world.query::<&WorldInstance>();
+    let Some(spawner) = world.get_resource::<WorldInstanceSpawner>() else {
+        return EntityHashSet::default();
+    };
+    instances
+        .iter(world)
+        .flat_map(|instance| spawner.iter_instance_entities(**instance))
+        .collect()
+}
+
+/// The selected entities that are not below another selected one, with their parents.
+pub(super) fn selected_roots(
+    world: &World,
+    generated: &EntityHashSet,
+) -> Vec<(Entity, Option<Entity>)> {
+    let selection = world.resource::<Selection>().entities();
+    let selected: EntityHashSet = selection
+        .iter()
+        .copied()
+        .filter(|&entity| is_active(world, entity) && !generated.contains(&entity))
+        .collect();
+    selection
+        .iter()
+        .copied()
+        .filter(|entity| selected.contains(entity))
+        .filter_map(|entity| {
+            let parent = world.get::<ChildOf>(entity).map(ChildOf::parent);
+            let mut ancestor = parent;
+            while let Some(entity) = ancestor {
+                if selected.contains(&entity) {
+                    return None;
+                }
+                ancestor = world.get::<ChildOf>(entity).map(ChildOf::parent);
+            }
+            Some((entity, parent))
+        })
+        .collect()
+}
+
+/// The entities with everything below them, except the ones in `excluded`.
+pub(super) fn subtree(
+    world: &World,
+    roots: impl IntoIterator<Item = Entity>,
+    excluded: &EntityHashSet,
+) -> EntityHashSet {
+    let mut pending: Vec<_> = roots.into_iter().collect();
+    let mut entities = EntityHashSet::default();
+    while let Some(entity) = pending.pop() {
+        if is_active(world, entity)
+            && !excluded.contains(&entity)
+            && entities.insert(entity)
+            && let Some(children) = world.get::<Children>(entity)
+        {
+            pending.extend(children.iter());
+        }
+    }
+    entities
 }
 
 #[cfg(test)]

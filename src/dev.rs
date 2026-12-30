@@ -10,7 +10,8 @@ use bevy::{
 pub const SCREENSHOT_ENV: &str = "BEVY_EDITOR_SCREENSHOT";
 
 /// Commands to run before the screenshot, by ID and separated by commas. `asset:<path>` selects
-/// an asset, `mark:<path>` marks an entry of the Assets panel, and `assign:<path>` gives the selected object a material.
+/// an asset, `mark:<path>` marks an entry of the Assets panel, `select:<name>` selects an object, and
+/// `assign:<path>` gives the selected object a material.
 const COMMANDS_ENV: &str = "BEVY_EDITOR_SCREENSHOT_COMMANDS";
 /// The first command runs after this many frames, and the others follow.
 const COMMAND_FRAME: u32 = 60;
@@ -53,6 +54,14 @@ fn capture_screenshot(
                 crate::ui::mark(world, path);
             } else if let Some(path) = id.strip_prefix("asset:") {
                 crate::ui::show_asset(world, path.to_owned().into());
+            } else if let Some(name) = id.strip_prefix("select:") {
+                let mut names = world.query::<(Entity, &Name)>();
+                let found = names.iter(world).find(|(_, found)| found.as_str() == name);
+                if let Some((entity, _)) = found {
+                    world
+                        .resource_mut::<crate::editing::Selection>()
+                        .select(entity);
+                }
             } else if let Some(path) = id.strip_prefix("assign:") {
                 let target = world.resource::<crate::editing::Selection>().primary();
                 if let Some(target) = target

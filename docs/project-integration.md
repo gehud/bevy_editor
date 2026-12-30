@@ -315,6 +315,20 @@ A file looks like this:
 Textures that hold numbers, such as normal maps, are loaded without sRGB conversion. If the same
 image was loaded for a color first, Bevy keeps that version until the program restarts.
 
+## Linked scenes
+
+Drag a scene file into a viewport to place a link to it. A link shows the contents of the file, and
+follows its changes. Values that you edit inside a link belong to that link only. Select the link to
+see these overrides, to apply one to the file, or to revert it.
+
+**Entity → Make Linked Scene…** saves the selected objects as a scene file and puts a link in their
+place. A single object is moved to the origin of the new scene. References between the objects and
+the rest of the scene cannot reach across the file, except references to a single selected object,
+which then refer to the link. The Console tells how many are affected.
+
+**Entity → Unpack Linked Scene** replaces a link or a glTF model with ordinary objects that keep the
+values it shows, including overrides. They no longer follow the file. Links inside it stay links.
+
 ## Sky, fog and post-processing
 
 **Add Entity → Environment** adds an entity with a `SceneEnvironment` component. It gives every 3D

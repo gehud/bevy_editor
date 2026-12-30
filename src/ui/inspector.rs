@@ -87,6 +87,7 @@ pub(super) use import::{
     refresh_asset_preview, replace_shown_asset, select_asset, sync_import_settings,
 };
 pub(crate) use import::{import_files, import_folder, show_asset};
+pub(crate) use instances::{extract_scene, unpack_link};
 
 pub(super) fn register_extensions(app: &mut App) {
     app.register_asset_preview::<WorldAsset, _>(|server, path| {

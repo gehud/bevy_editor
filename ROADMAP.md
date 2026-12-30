@@ -53,7 +53,7 @@ listed as tasks in the pending milestones.
 | [M16 Everyday scene editing](#m16-everyday-scene-editing) (in progress) | L | | 0.3 |
 | [M17 Play, inspect and debug](#m17-play-inspect-and-debug) (in progress) | L | M13 | 0.3 |
 | [M18 Assets and materials](#m18-assets-and-materials) (in progress) | XL | M16 | 0.4 |
-| [M19 Reusable scenes](#m19-reusable-scenes) | L | M15, D1 | 0.5 |
+| [M19 Reusable scenes](#m19-reusable-scenes) (in progress) | L | M15, D1 | 0.5 |
 | [M20 2D and UI](#m20-2d-and-ui) | XL | M16 | 0.6 |
 | [M21 Animation](#m21-animation) | XL | M16 | 0.7 |
 | [M22 Projects, builds and export](#m22-projects-builds-and-export) | L | M13 | 0.8 |
@@ -429,14 +429,14 @@ Texture compression moved to [M22](#m22-projects-builds-and-export), which proce
 
 **Goal:** linked scenes work as full prefabs.
 
-- [ ] Turn the selection into a scene and replace it with a link.
-- [ ] Turn a link back into ordinary entities.
+- [x] Turn the selection into a scene and replace it with a link.
+- [x] Turn a link back into ordinary entities. This also works for glTF models.
 - [ ] Override any field type. Only simple values are supported today.
 - [ ] Add and remove components and entities on an instance.
 - [ ] Override parts of glTF models and of scenes nested inside other scenes.
 - [ ] Variants: a scene based on another scene.
-- [ ] A list of all overrides on an instance, to apply or revert individually.
-- [ ] Open or edit the source directly from an instance.
+- [x] A list of all overrides on an instance, to apply or revert individually.
+- [x] Open or edit the source directly from an instance.
 
 **Done when** an enemy scene with a nested weapon, one variant and per-instance changes survives
 edits to its source, a reload and a save.

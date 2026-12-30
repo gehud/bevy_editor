@@ -1,0 +1,471 @@
+//! Turning a part of the scene into a linked scene, and a linked scene into ordinary entities.
+
+use std::{any::TypeId, path::Path};
+
+use bevy::{
+    asset::AssetPath,
+    ecs::entity::{EntityHashMap, EntityHashSet, EntityMapper},
+    gltf::GltfSceneEntityKey,
+    prelude::*,
+    world_serialization::WorldInstance,
+};
+use bevy_editor_runtime::ModelMaterials;
+
+use super::{
+    HierarchyDrop, SceneClipboard, SceneEdit, cancel_previews,
+    clipboard::{generated_entities, selected_roots, subtree},
+    clone_value, grouped,
+    hierarchy::siblings,
+    is_authored, replace_component,
+};
+use crate::{
+    editing::Selection,
+    scene_instance::{InstanceMember, InstanceOverrides},
+};
+
+type Error = Box<dyn std::error::Error>;
+
+/// A file name for a scene made of the selection.
+pub(crate) fn scene_name(world: &mut World) -> Result<String, Error> {
+    let (roots, _) = part(world)?;
+    let name = world.get::<Name>(roots[0].0).map(ToString::to_string);
+    let name = name.unwrap_or_default().replace(['/', '\\', ':'], " ");
+    Ok(if name.trim().is_empty() {
+        "New Scene".into()
+    } else {
+        name
+    })
+}
+
+type Roots = Vec<(Entity, Transform)>;
+
+/// The selected objects and their parent.
+fn part(world: &mut World) -> Result<(Roots, Option<Entity>), Error> {
+    let generated = generated_entities(world);
+    let roots = selected_roots(world, &generated);
+    let &(_, parent) = roots
+        .first()
+        .ok_or("Select the objects that the scene should contain.")?;
+    if roots.iter().any(|&(_, other)| other != parent) {
+        return Err("Select objects that have the same parent.".into());
+    }
+    let roots = roots
+        .into_iter()
+        .map(|(entity, _)| Some((entity, *world.get::<Transform>(entity)?)))
+        .collect::<Option<_>>()
+        .ok_or("Only objects with a transform can be in a linked scene of their own.")?;
+    Ok((roots, parent))
+}
+
+/// Saves the selection as a scene file, and puts a link to it in its place.
+pub(crate) fn extract_scene(
+    world: &mut World,
+    file: &Path,
+    asset: AssetPath<'static>,
+) -> Result<(), Error> {
+    cancel_previews(world);
+    let (roots, parent) = part(world)?;
+    let entities = subtree(
+        world,
+        roots.iter().map(|root| root.0),
+        &EntityHashSet::default(),
+    );
+    // The link takes the place of a single object, so that the object can be found at the origin of
+    // the new scene. Several objects keep their distance to the first one.
+    let (first, place) = roots[0];
+    let (place, inner) = match roots.as_slice() {
+        [_] => (place, vec![(first, Transform::IDENTITY)]),
+        _ => {
+            let origin = place.translation;
+            let moved = |&(entity, transform): &(Entity, Transform)| {
+                let translation = transform.translation - origin;
+                (entity, transform.with_translation(translation))
+            };
+            let inner = roots.iter().map(moved).collect();
+            (Transform::from_translation(origin), inner)
+        }
+    };
+    let mut outside = authored_entities(world);
+    outside.retain(|entity| !entities.contains(entity));
+    let map = EntityHashMap::default();
+    let (_, outward) = find_references(world, entities.iter().copied(), &map, &outside);
+    let existed = file.exists();
+    crate::scene_file::save_part(world, &entities, &inner, file)?;
+
+    let server = world.resource::<AssetServer>().clone();
+    let known = server.get_handle::<DynamicWorld>(asset.clone()).is_some();
+    let handle: Handle<DynamicWorld> = server.load(asset.clone());
+    if known {
+        server.reload(asset);
+    }
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let name = match world.get::<Name>(first) {
+        Some(name) if roots.len() == 1 => name.clone(),
+        _ => Name::new(name.trim_end_matches(".scn.ron").to_owned()),
+    };
+    let order: Vec<_> = roots.iter().map(|root| root.0).collect();
+    let next = next_sibling(world, parent, &order);
+    let result = grouped(world, "Make a linked scene", |world| {
+        if !SceneEdit::Delete(order).commit(world) {
+            return Err("The objects could not be replaced");
+        }
+        let link = SceneEdit::spawn(world, parent, (name, place, DynamicWorldRoot(handle)))?;
+        move_before(world, link, next);
+        // The objects inside get new entities when the scene is loaded, so only references to a
+        // single object can follow it.
+        let mut map = EntityHashMap::default();
+        if roots.len() == 1 {
+            map.insert(first, link);
+        }
+        Ok(redirect_references(world, &map, &entities))
+    });
+    match result.map(|lost| lost + outward) {
+        Ok(0) => {}
+        Ok(lost) => crate::console::append_log(
+            world,
+            &format!(
+                "WARN {lost} references to or from objects in {} do not reach across the new \
+                 scene. Undo brings them back.",
+                file.display()
+            ),
+        ),
+        Err(error) => {
+            if !existed {
+                let _ = std::fs::remove_file(file);
+            }
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
+/// Replaces the selected link with ordinary entities that have the values the link shows. Links
+/// inside it stay links.
+pub(crate) fn unpack_link(world: &mut World) -> Result<(), Error> {
+    cancel_previews(world);
+    let mut root = world
+        .resource::<Selection>()
+        .primary()
+        .ok_or("Select a linked scene or model.")?;
+    while let Some(member) = world.get::<InstanceMember>(root) {
+        root = member.root;
+    }
+    if world.get::<DynamicWorldRoot>(root).is_none() && world.get::<WorldAssetRoot>(root).is_none()
+    {
+        return Err("Select a linked scene or model.".into());
+    }
+    if !is_authored(world, root) {
+        return Err("The link is not in the active scene.".into());
+    }
+    let instance = world.get::<WorldInstance>(root);
+    let instance = **instance.ok_or("The linked scene has not loaded yet.")?;
+    let mut inner = generated_entities(world);
+    for entity in world
+        .resource::<WorldInstanceSpawner>()
+        .iter_instance_entities(instance)
+    {
+        inner.remove(&entity);
+    }
+    let parent = world.get::<ChildOf>(root).map(ChildOf::parent);
+    let mut copy = SceneClipboard::capture_trees(world, vec![(root, parent)], &inner);
+    for entry in copy.entities_mut() {
+        entry
+            .components
+            .retain(|value| !value.represents::<GltfSceneEntityKey>());
+        if entry.entity == root {
+            entry.components.retain(|value| {
+                !value.represents::<DynamicWorldRoot>()
+                    && !value.represents::<WorldAssetRoot>()
+                    && !value.represents::<InstanceOverrides>()
+                    && !value.represents::<ModelMaterials>()
+            });
+        }
+    }
+    let removed = subtree(world, [root], &EntityHashSet::default());
+    let next = next_sibling(world, parent, &[root]);
+    let lost = grouped(world, "Unpack a linked scene", |world| {
+        if !SceneEdit::Delete(vec![root]).commit(world) {
+            return Err("The link could not be replaced");
+        }
+        let map = copy
+            .insert(world, true)
+            .ok_or("The contents of the link could not be copied")?;
+        move_before(world, map[&root], next);
+        let lost = redirect_references(world, &map, &removed);
+        world.resource_mut::<Selection>().select(map[&root]);
+        Ok(lost)
+    })?;
+    if lost > 0 {
+        crate::console::append_log(
+            world,
+            &format!("WARN {lost} references into links inside the unpacked one are lost."),
+        );
+    }
+    Ok(())
+}
+
+/// The first entity after these that has the same parent.
+fn next_sibling(world: &World, parent: Option<Entity>, entities: &[Entity]) -> Option<Entity> {
+    siblings(world, parent)
+        .iter()
+        .copied()
+        .skip_while(|entity| !entities.contains(entity))
+        .find(|entity| !entities.contains(entity))
+}
+
+fn move_before(world: &mut World, entity: Entity, next: Option<Entity>) {
+    if let Some(next) = next {
+        SceneEdit::MoveHierarchy(vec![entity], HierarchyDrop::Before(next)).commit(world);
+    }
+}
+
+struct Redirect<'a> {
+    map: &'a EntityHashMap<Entity>,
+    removed: &'a EntityHashSet,
+    changed: bool,
+    lost: usize,
+}
+
+impl EntityMapper for Redirect<'_> {
+    fn get_mapped(&mut self, entity: Entity) -> Entity {
+        if let Some(&next) = self.map.get(&entity) {
+            self.changed = true;
+            return next;
+        }
+        self.lost += usize::from(self.removed.contains(&entity));
+        entity
+    }
+
+    fn set_mapped(&mut self, _: Entity, _: Entity) {}
+}
+
+fn authored_entities(world: &mut World) -> EntityHashSet {
+    world
+        .query_filtered::<Entity, crate::editing::SceneFilter>()
+        .iter(world)
+        .filter(|&entity| is_authored(world, entity))
+        .collect()
+}
+
+/// Points references in the scene at the entities that replace others, as undoable edits. Returns
+/// how many references to removed entities are left.
+fn redirect_references(
+    world: &mut World,
+    map: &EntityHashMap<Entity>,
+    removed: &EntityHashSet,
+) -> usize {
+    let entities = authored_entities(world);
+    let (changes, lost) = find_references(world, entities, map, removed);
+    for (entity, type_id, value) in changes {
+        replace_component(world, &[entity], type_id, value.as_ref());
+    }
+    lost
+}
+
+type ComponentValue = (Entity, TypeId, Box<dyn Reflect>);
+
+/// The components with references that `map` changes, and the number of other references to
+/// `removed` entities.
+fn find_references(
+    world: &World,
+    entities: impl IntoIterator<Item = Entity>,
+    map: &EntityHashMap<Entity>,
+    removed: &EntityHashSet,
+) -> (Vec<ComponentValue>, usize) {
+    let registry = world.resource::<AppTypeRegistry>();
+    let mut lost = 0;
+    let mut changes = Vec::new();
+    {
+        let registry = registry.read();
+        for entity in entities {
+            let entity = world.entity(entity);
+            for &id in entity.archetype().components() {
+                let Some(type_id) = world.components().get_info(id).and_then(|i| i.type_id())
+                else {
+                    continue;
+                };
+                if type_id == TypeId::of::<ChildOf>() || type_id == TypeId::of::<Children>() {
+                    continue;
+                }
+                let Some(component) = registry.get_type_data::<ReflectComponent>(type_id) else {
+                    continue;
+                };
+                let value = component.reflect(entity);
+                let Some(mut value) =
+                    value.and_then(|value| clone_value(value.as_partial_reflect(), &registry))
+                else {
+                    continue;
+                };
+                let mut redirect = Redirect {
+                    map,
+                    removed,
+                    changed: false,
+                    lost: 0,
+                };
+                component.map_entities(value.as_mut(), &mut redirect);
+                lost += redirect.lost;
+                if redirect.changed {
+                    changes.push((entity.id(), type_id, value));
+                }
+            }
+        }
+    }
+    (changes, lost)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use bevy::world_serialization::WorldSerializationPlugin;
+
+    use super::*;
+    use crate::{
+        ProjectRoot,
+        scene_edit::{SceneField, step_history},
+        scene_file::{SceneFilePlugin, save_tab},
+    };
+
+    #[derive(Component, Reflect)]
+    #[reflect(Component)]
+    struct Target(#[entities] Entity);
+
+    fn members(world: &mut World) -> Vec<(Entity, Transform)> {
+        world
+            .query_filtered::<(Entity, &Transform), With<InstanceMember>>()
+            .iter(world)
+            .map(|(entity, transform)| (entity, *transform))
+            .collect()
+    }
+
+    fn wait_for(app: &mut App, condition: impl Fn(&mut World) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !condition(app.world_mut()) {
+            assert!(Instant::now() < deadline, "the linked scene did not load");
+            app.update();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn named(world: &mut World, name: &str) -> Vec<Entity> {
+        world
+            .query_filtered::<(Entity, &Name), Without<super::super::DeletedScene>>()
+            .iter(world)
+            .filter(|(entity, found)| found.as_str() == name && is_authored(world, *entity))
+            .map(|(entity, _)| entity)
+            .collect()
+    }
+
+    #[test]
+    fn a_part_of_the_scene_becomes_a_link_and_ordinary_entities_again() {
+        let project = tempfile::tempdir().unwrap();
+        let assets = project.path().canonicalize().unwrap().join("assets");
+        std::fs::create_dir(&assets).unwrap();
+        let mut app = App::new();
+        crate::project::register_asset_source(&mut app, project.path());
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+            SceneFilePlugin,
+        ))
+        .register_type::<Target>()
+        .init_resource::<Selection>()
+        .insert_resource(ProjectRoot(project.path().into()));
+        let world = app.world_mut();
+        let object = |name: &'static str, x| (Name::new(name), Transform::from_xyz(x, 0.0, 0.0));
+        let first = world.spawn(object("First", 0.0)).id();
+        let turret = world.spawn(object("Turret", 5.0)).id();
+        let barrel = world.spawn((object("Barrel", 1.0), ChildOf(turret))).id();
+        let last = world.spawn((object("Last", 9.0), Target(turret))).id();
+        world.entity_mut(barrel).insert(Target(turret));
+        for entity in [first, turret, last] {
+            crate::scene_edit::RootOrder::refresh(world);
+            assert!(is_authored(world, entity));
+        }
+        save_tab(world, &assets.join("main.scn.ron")).unwrap();
+
+        world.resource_mut::<Selection>().select(turret);
+        assert_eq!(scene_name(world).unwrap(), "Turret");
+        let file = assets.join("turret.scn.ron");
+        let asset = AssetPath::from("project://turret.scn.ron");
+        extract_scene(world, &file, asset).unwrap();
+        // The object is at the origin of its scene, and the link is where the object was.
+        assert_eq!(world.get::<Transform>(turret).unwrap().translation.x, 5.0);
+        let link = world.resource::<Selection>().primary().unwrap();
+        assert_eq!(world.get::<Transform>(link).unwrap().translation.x, 5.0);
+        assert_eq!(world.get::<Target>(last).unwrap().0, link);
+        assert_eq!(siblings(world, None), [first, link, last]);
+        wait_for(&mut app, |world| members(world).len() == 2);
+        let world = app.world_mut();
+        let mut places: Vec<_> = members(world).iter().map(|m| m.1.translation.x).collect();
+        places.sort_by(f32::total_cmp);
+        assert_eq!(places, [0.0, 1.0]);
+
+        // One step brings everything back, and one makes the link again.
+        step_history(world, false);
+        assert_eq!(siblings(world, None), [first, turret, last]);
+        assert_eq!(world.get::<Target>(last).unwrap().0, turret);
+        step_history(world, true);
+        assert_eq!(siblings(world, None), [first, link, last]);
+        wait_for(&mut app, |world| members(world).len() == 2);
+
+        // An override is kept when the link is unpacked.
+        let world = app.world_mut();
+        let (inner, _) = *members(world)
+            .iter()
+            .find(|member| member.1.translation.x == 1.0)
+            .unwrap();
+        let field = SceneField {
+            entity: inner,
+            component: TypeId::of::<Transform>(),
+            path: ".translation.y".into(),
+            map_keys: Vec::new(),
+        };
+        field.edit(world, Entity::PLACEHOLDER, true, |value| {
+            *value.try_downcast_mut::<f32>().unwrap() = 3.0;
+        });
+        world.resource_mut::<Selection>().select(inner);
+        unpack_link(world).unwrap();
+        app.update();
+        let world = app.world_mut();
+        let root = world.resource::<Selection>().primary().unwrap();
+        assert!(world.get::<DynamicWorldRoot>(root).is_none());
+        assert!(world.get::<InstanceOverrides>(root).is_none());
+        assert_eq!(siblings(world, None), [first, root, last]);
+        assert_eq!(world.get::<Target>(last).unwrap().0, root);
+        let barrel = named(world, "Barrel")[0];
+        assert_eq!(world.get::<Transform>(barrel).unwrap().translation.y, 3.0);
+        let turret = world.get::<ChildOf>(barrel).unwrap().parent();
+        assert_eq!(world.get::<Target>(barrel).unwrap().0, turret);
+        assert_eq!(world.get::<ChildOf>(turret).unwrap().parent(), root);
+        save_tab(world, &assets.join("main.scn.ron")).unwrap();
+        step_history(world, false);
+        assert_eq!(siblings(world, None), [first, link, last]);
+        assert!(named(world, "Barrel").is_empty());
+    }
+
+    #[test]
+    fn a_scene_needs_objects_with_one_parent() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+            SceneFilePlugin,
+        ))
+        .init_resource::<Selection>();
+        let world = app.world_mut();
+        assert!(scene_name(world).is_err());
+        let parent = world.spawn(Transform::default()).id();
+        let child = world.spawn((Transform::default(), ChildOf(parent))).id();
+        let other = world.spawn(Transform::default()).id();
+        let mut selection = world.resource_mut::<Selection>();
+        selection.add(child);
+        selection.add(other);
+        assert!(scene_name(world).is_err());
+        world.resource_mut::<Selection>().select(other);
+        assert_eq!(scene_name(world).unwrap(), "New Scene");
+        assert!(unpack_link(world).is_err());
+    }
+}

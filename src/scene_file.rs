@@ -1032,6 +1032,41 @@ fn encode_scene(
     encode_scene_with_keys(world, entities, root_order, destination, &mut keys, false)
 }
 
+/// Writes a part of the active scene to a scene file of its own. `transforms` replace those of its
+/// roots, which are saved in this order.
+pub(crate) fn save_part(
+    world: &mut World,
+    entities: &EntityHashSet,
+    transforms: &[(Entity, Transform)],
+    destination: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tabs = &world.resource::<SceneDocuments>().tabs;
+    let file = destination.canonicalize();
+    if file.is_ok_and(|file| tabs.iter().any(|tab| tab.path.as_ref() == Some(&file))) {
+        return Err("This scene is open. Close it, or choose another file.".into());
+    }
+    // Nothing sees the other values, because they are back before anything else runs.
+    let swap = |world: &mut World, transforms: &[(Entity, Transform)]| -> Vec<_> {
+        let swap = |&(entity, next): &(Entity, Transform)| {
+            let mut transform = world.get_mut::<Transform>(entity)?;
+            let transform = transform.bypass_change_detection();
+            Some((entity, std::mem::replace(transform, next)))
+        };
+        transforms.iter().filter_map(swap).collect()
+    };
+    let before = swap(world, transforms);
+    let order: Vec<_> = transforms.iter().map(|(entity, _)| *entity).collect();
+    let mut keys = SaveEntityKeys {
+        by_entity: EntityHashMap::default(),
+        used: EntityHashSet::default(),
+        next: 1,
+    };
+    let text = encode_scene_with_keys(world, entities, &order, Some(destination), &mut keys, true);
+    swap(world, &before);
+    write_temp(destination, text?.as_bytes())?.persist(destination)?;
+    Ok(())
+}
+
 pub(crate) fn discard_derived_scene_components(
     builder: DynamicWorldBuilder<'_>,
 ) -> DynamicWorldBuilder<'_> {

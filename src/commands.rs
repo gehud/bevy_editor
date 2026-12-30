@@ -176,7 +176,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 59] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 61] = [
         (
             "File",
             "bevy.new-scene",
@@ -360,6 +360,20 @@ pub(crate) fn register(extensions: &mut Extensions) {
             "Add Component…",
             Some(command(KeyE).shift()),
             ui::pick_component,
+        ),
+        (
+            "Entity",
+            "bevy.extract-scene",
+            "Make Linked Scene…",
+            None,
+            ui::extract_scene,
+        ),
+        (
+            "Entity",
+            "bevy.unpack-link",
+            "Unpack Linked Scene",
+            None,
+            ui::unpack_link,
         ),
         (
             "Entity",

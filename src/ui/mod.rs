@@ -69,7 +69,9 @@ pub(crate) use hierarchy::SceneTreeRows;
 pub(crate) use hierarchy::{
     delete_selection, rename_selection, select_all, toggle_selected_visibility,
 };
-pub(crate) use inspector::{import_files, import_folder, new_asset, pick_component, show_asset};
+pub(crate) use inspector::{
+    extract_scene, import_files, import_folder, new_asset, pick_component, show_asset, unpack_link,
+};
 pub(crate) use new_entity::{PRESETS, pick_new_entity};
 pub(crate) use project_menu::{
     EditorRoot, check_scenes, open_project_settings, reset_dock, show_console, show_panel,

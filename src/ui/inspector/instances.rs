@@ -1,12 +1,13 @@
 //! Source and field-override actions for the Inspector.
 
 use bevy::{
-    input_focus::tab_navigation::TabIndex, prelude::*, ui::InteractionDisabled,
+    asset::AssetPath, input_focus::tab_navigation::TabIndex, prelude::*, ui::InteractionDisabled,
     ui_widgets::Activate,
 };
 
 use crate::{
-    scene_edit::{cancel_previews, change_overrides},
+    project::PROJECT_ASSET_SOURCE,
+    scene_edit::{self, cancel_previews, change_overrides},
     scene_file::{SceneDocuments, apply_override_to_source, try_open_tab},
     scene_instance::{
         InstanceMember, InstanceOverrides, OverrideProblems, OverrideTarget, is_project_link,
@@ -198,5 +199,48 @@ impl InstanceAction {
             }
             Action::Revert(_) => unreachable!(),
         }
+    }
+}
+
+/// Asks for a file name and moves the selection to a scene of its own.
+pub(crate) fn extract_scene(world: &mut World) {
+    use crate::project_assets::{asset_file, relative_to};
+    const TITLE: &str = "Could not make a linked scene";
+
+    let start = |world: &mut World| -> Result<_, Box<dyn std::error::Error>> {
+        let name = scene_edit::scene_name(world)?;
+        Ok((name, super::project_assets_folder(world)?))
+    };
+    let (name, root) = match start(world) {
+        Ok(start) => start,
+        Err(error) => return crate::dialog::message(world, TITLE, error.to_string()),
+    };
+    let picker = rfd::AsyncFileDialog::new()
+        .set_title("Make a linked scene")
+        .set_directory(&root)
+        .set_file_name(format!("{name}.scn.ron"))
+        .add_filter("Bevy scene", &["scn.ron"]);
+    crate::dialog::save_file(world, picker, move |world, path| {
+        let Some(mut path) = path else {
+            return;
+        };
+        if !path.to_string_lossy().ends_with(".scn.ron") {
+            path.as_mut_os_string().push(".scn.ron");
+        }
+        let result = (|| {
+            let relative = relative_to(&root, &path)?;
+            let file = asset_file(&root, &relative)?;
+            let asset = AssetPath::from_path_buf(relative).with_source(PROJECT_ASSET_SOURCE);
+            scene_edit::extract_scene(world, &file, asset)
+        })();
+        if let Err(error) = result {
+            crate::dialog::message(world, TITLE, error.to_string());
+        }
+    });
+}
+
+pub(crate) fn unpack_link(world: &mut World) {
+    if let Err(error) = scene_edit::unpack_link(world) {
+        crate::dialog::message(world, "Could not unpack the link", error.to_string());
     }
 }

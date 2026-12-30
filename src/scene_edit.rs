@@ -6,6 +6,8 @@ mod component;
 mod deletion;
 mod field;
 mod hierarchy;
+mod links;
+pub(crate) use links::{extract_scene, scene_name, unpack_link};
 
 use bevy::{
     ecs::entity::{EntityHashMap, MapEntities},
@@ -99,6 +101,8 @@ enum HistoryEntry {
         edit: Deletion,
         previous_selection: Selection,
     },
+    /// Several edits that are one step for the user.
+    Group(&'static str, Vec<HistoryEntry>),
 }
 
 impl HistoryEntry {
@@ -129,6 +133,117 @@ impl HistoryEntry {
             }),
             Self::Deletion(edit) => count("Delete", edit.count(), "object"),
             Self::Creation { edit, .. } => count("Add", edit.count(), "object"),
+            Self::Group(title, _) => (*title).into(),
+        }
+    }
+
+    fn remap(&mut self, replacements: &EntityHashMap<Entity>, registry: &TypeRegistry) {
+        let mut mapper = replacements.clone();
+        match self {
+            Self::Values(changes) => {
+                for change in changes {
+                    change.entity.map_entities(&mut mapper);
+                    for value in [&mut change.before, &mut change.after] {
+                        if let Value::Transform(_, parent) = value {
+                            parent.map_entities(&mut mapper);
+                        }
+                    }
+                }
+            }
+            Self::Hierarchy(edit) => edit.remap_entities(&mut mapper),
+            Self::Overrides { root, .. } => root.map_entities(&mut mapper),
+            Self::Field(edit) => edit.remap_entities(&mut mapper, registry),
+            Self::Fields(edits) => {
+                for edit in edits {
+                    edit.remap_entities(&mut mapper, registry);
+                }
+            }
+            Self::Components(edits) => {
+                for edit in edits {
+                    edit.remap_entities(&mut mapper, registry);
+                }
+            }
+            Self::Deletion(edit) => edit.remap_entities(&mut mapper),
+            Self::Creation {
+                edit,
+                previous_selection,
+            } => {
+                edit.remap_entities(&mut mapper);
+                previous_selection.remap(replacements);
+            }
+            Self::Group(_, entries) => {
+                for entry in entries {
+                    entry.remap(replacements, registry);
+                }
+            }
+        }
+    }
+
+    /// Does or undoes the step. Changes nothing if that is not possible.
+    fn apply(&self, world: &mut World, redo: bool) -> bool {
+        match self {
+            Self::Hierarchy(edit) => {
+                RootOrder::refresh(world);
+                edit.apply(world, redo)
+            }
+            Self::Values(changes) => apply_values(world, changes, redo),
+            Self::Overrides {
+                root,
+                before,
+                after,
+            } => crate::scene_instance::replace_overrides(
+                world,
+                *root,
+                if redo { after } else { before },
+            ),
+            Self::Field(edit) => edit.apply(world, redo),
+            Self::Fields(edits) => field::apply_fields(world, edits, redo),
+            Self::Components(edits) => component::apply_components(world, edits, redo),
+            Self::Deletion(edit) => {
+                RootOrder::refresh(world);
+                edit.apply(world, redo)
+            }
+            Self::Creation {
+                edit,
+                previous_selection,
+            } => {
+                RootOrder::refresh(world);
+                let applied = edit.apply(world, !redo);
+                if applied && !redo {
+                    deletion::restore_selection(world, previous_selection);
+                }
+                applied
+            }
+            Self::Group(_, entries) => {
+                let mut order: Vec<_> = entries.iter().collect();
+                if !redo {
+                    order.reverse();
+                }
+                for (index, entry) in order.iter().enumerate() {
+                    if !entry.apply(world, redo) {
+                        for entry in order[..index].iter().rev() {
+                            entry.apply(world, !redo);
+                        }
+                        return false;
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    /// Frees the entities that only this step can bring back: those it created if it is undone,
+    /// and those it deleted if it is done.
+    fn discard(self, world: &mut World, done: bool) {
+        match self {
+            Self::Creation { edit, .. } if !done => edit.discard_parked(world),
+            Self::Deletion(edit) if done => edit.discard_parked(world),
+            Self::Group(_, entries) => {
+                for entry in entries {
+                    entry.discard(world, done);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -160,41 +275,8 @@ impl SceneHistory {
         replacements: &EntityHashMap<Entity>,
         registry: &TypeRegistry,
     ) {
-        let mut mapper = replacements.clone();
         for entry in &mut self.entries {
-            match entry {
-                HistoryEntry::Values(changes) => {
-                    for change in changes {
-                        change.entity.map_entities(&mut mapper);
-                        for value in [&mut change.before, &mut change.after] {
-                            if let Value::Transform(_, parent) = value {
-                                parent.map_entities(&mut mapper);
-                            }
-                        }
-                    }
-                }
-                HistoryEntry::Hierarchy(edit) => edit.remap_entities(&mut mapper),
-                HistoryEntry::Overrides { root, .. } => root.map_entities(&mut mapper),
-                HistoryEntry::Field(edit) => edit.remap_entities(&mut mapper, registry),
-                HistoryEntry::Fields(edits) => {
-                    for edit in edits {
-                        edit.remap_entities(&mut mapper, registry);
-                    }
-                }
-                HistoryEntry::Components(edits) => {
-                    for edit in edits {
-                        edit.remap_entities(&mut mapper, registry);
-                    }
-                }
-                HistoryEntry::Deletion(edit) => edit.remap_entities(&mut mapper),
-                HistoryEntry::Creation {
-                    edit,
-                    previous_selection,
-                } => {
-                    edit.remap_entities(&mut mapper);
-                    previous_selection.remap(replacements);
-                }
-            }
+            entry.remap(replacements, registry);
         }
     }
 
@@ -387,16 +469,43 @@ fn record(world: &mut World, entry: HistoryEntry) {
         (discarded, expired)
     };
     for entry in discarded {
-        if let HistoryEntry::Creation { edit, .. } = entry {
-            edit.discard_parked(world);
-        }
+        entry.discard(world, false);
     }
-    // These deletions can no longer be undone.
     for entry in expired {
-        if let HistoryEntry::Deletion(edit) = entry {
-            edit.discard_parked(world);
+        entry.discard(world, true);
+    }
+}
+
+/// Makes one undo step of all the steps that `edits` records. If it returns an error, they are
+/// undone.
+fn grouped<T, E>(
+    world: &mut World,
+    title: &'static str,
+    edits: impl FnOnce(&mut World) -> Result<T, E>,
+) -> Result<T, E> {
+    let start = world
+        .resource_mut::<SceneDocuments>()
+        .active_history_mut()
+        .generation;
+    let result = edits(world);
+    let mut documents = world.resource_mut::<SceneDocuments>();
+    let history = documents.active_history_mut();
+    let count = (history.generation - start) as usize;
+    if count > 0 {
+        let entries = history.entries.split_off(history.entries.len() - count);
+        history.entries.push(HistoryEntry::Group(title, entries));
+        history.cursor = history.entries.len();
+        if result.is_err() {
+            step_history(world, false);
+            let mut documents = world.resource_mut::<SceneDocuments>();
+            let history = documents.active_history_mut();
+            let undone = history.entries.split_off(history.cursor);
+            for entry in undone {
+                entry.discard(world, false);
+            }
         }
     }
+    result
 }
 
 /// One in-progress transform edit. A group drag is recorded as one history entry.
@@ -506,40 +615,7 @@ pub(crate) fn step_history(world: &mut World, redo: bool) {
         let Some(entry) = history.entries.get(index) else {
             return;
         };
-        let applied = match entry {
-            HistoryEntry::Hierarchy(edit) => {
-                RootOrder::refresh(world);
-                edit.apply(world, redo)
-            }
-            HistoryEntry::Values(changes) => apply_values(world, changes, redo),
-            HistoryEntry::Overrides {
-                root,
-                before,
-                after,
-            } => crate::scene_instance::replace_overrides(
-                world,
-                *root,
-                if redo { after } else { before },
-            ),
-            HistoryEntry::Field(edit) => edit.apply(world, redo),
-            HistoryEntry::Fields(edits) => field::apply_fields(world, edits, redo),
-            HistoryEntry::Components(edits) => component::apply_components(world, edits, redo),
-            HistoryEntry::Deletion(edit) => {
-                RootOrder::refresh(world);
-                edit.apply(world, redo)
-            }
-            HistoryEntry::Creation {
-                edit,
-                previous_selection,
-            } => {
-                RootOrder::refresh(world);
-                let applied = edit.apply(world, !redo);
-                if applied && !redo {
-                    deletion::restore_selection(world, previous_selection);
-                }
-                applied
-            }
-        };
+        let applied = entry.apply(world, redo);
         if !applied {
             warn!("Cannot replay a scene edit because its targets have changed");
             return;
