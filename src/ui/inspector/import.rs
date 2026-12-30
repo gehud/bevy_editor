@@ -620,155 +620,6 @@ fn apply_settings(
     };
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn project_asset(filename: &str) -> (tempfile::TempDir, ProjectRoot, AssetPath<'static>) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = ProjectRoot(dir.path().to_owned());
-        let assets = dir.path().join("assets");
-        fs::create_dir(&assets).unwrap();
-        fs::write(assets.join(filename), []).unwrap();
-        let path = AssetPath::from_path_buf(filename.into()).with_source(PROJECT_ASSET_SOURCE);
-        (dir, root, path)
-    }
-
-    #[test]
-    fn import_settings_round_trip_and_detect_external_changes() {
-        let (_dir, root, path) = project_asset("test.png");
-        let mut draft = Draft::read(Some(&root), None, &path).unwrap();
-        let LoaderSettings::Image(settings) = &mut draft.settings else {
-            panic!("expected image settings");
-        };
-        settings.is_srgb = false;
-        settings.sampler = bevy::image::ImageSampler::nearest();
-        draft.save().unwrap();
-
-        let mut reopened = Draft::read(Some(&root), None, &path).unwrap();
-        let LoaderSettings::Image(settings) = &mut reopened.settings else {
-            panic!("expected image settings");
-        };
-        assert!(!settings.is_srgb);
-        assert!(matches!(
-            settings.sampler,
-            bevy::image::ImageSampler::Descriptor(_)
-        ));
-        settings.expand_grayscale = false;
-        fs::write(&reopened.file, b"external edit").unwrap();
-        assert!(reopened.save().is_err());
-        assert_eq!(fs::read(&reopened.file).unwrap(), b"external edit");
-    }
-
-    #[test]
-    fn labeled_assets_share_source_settings_and_embedded_sources_are_read_only() {
-        let (_dir, root, path) = project_asset("test.gltf");
-        let mut draft = Draft::read(Some(&root), None, &path.clone().with_label("Scene0")).unwrap();
-        let LoaderSettings::Gltf(settings) = &mut draft.settings else {
-            panic!("expected glTF settings");
-        };
-        settings.load_cameras = false;
-        draft.save().unwrap();
-        let reopened = Draft::read(Some(&root), None, &path).unwrap();
-        assert!(
-            matches!(reopened.settings, LoaderSettings::Gltf(settings) if !settings.load_cameras)
-        );
-        assert!(Draft::read(Some(&root), None, &path.with_source("embedded")).is_err());
-    }
-
-    #[test]
-    fn asset_activation_shows_import_settings_until_entity_is_reselected() {
-        let (_dir, root, path) = project_asset("test.png");
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin::default(),
-            bevy::scene::ScenePlugin,
-        ))
-        .init_resource::<Selection>()
-        .init_resource::<AssetSelection>()
-        .init_asset::<Font>()
-        .init_asset::<bevy_ui_svg::Svg>()
-        .insert_resource(root)
-        .add_systems(Update, sync_import_settings);
-        let entity = app.world_mut().spawn_empty().id();
-        let entity_view = app
-            .world_mut()
-            .spawn((EntityInspector, Node::default()))
-            .id();
-        let asset_view = app
-            .world_mut()
-            .spawn((ImportBody, Node::default(), ScrollPosition::default()))
-            .id();
-        let asset = app
-            .world_mut()
-            .spawn(AssetTarget(path))
-            .observe(activate_asset)
-            .id();
-        app.world_mut().resource_mut::<Selection>().select(entity);
-        app.update();
-
-        app.world_mut().trigger(Activate { entity: asset });
-        app.update();
-        let world = app.world();
-        assert_eq!(
-            world.get::<Node>(entity_view).unwrap().display,
-            Display::None
-        );
-        assert_eq!(
-            world.get::<Node>(asset_view).unwrap().display,
-            Display::Flex
-        );
-        assert!(world.get::<ImportDraft>(asset_view).is_some());
-
-        let world = app.world_mut();
-        let field = world
-            .query::<(Entity, &OptionField)>()
-            .iter(world)
-            .find_map(|(entity, field)| matches!(field, OptionField::Srgb).then_some(entity))
-            .unwrap();
-        world.trigger(ValueChange {
-            source: field,
-            value: false,
-            is_final: true,
-        });
-        let mut apply = world.query::<(Entity, &Children)>();
-        let button = apply
-            .iter(world)
-            .find_map(|(entity, children)| {
-                children
-                    .iter()
-                    .any(|child| {
-                        world
-                            .get::<Text>(child)
-                            .is_some_and(|text| text.0 == "Apply Import Settings")
-                    })
-                    .then_some(entity)
-            })
-            .unwrap();
-        world.trigger(Activate { entity: button });
-        let file = world
-            .resource::<ProjectRoot>()
-            .0
-            .join("assets/test.png.meta");
-        let bytes = fs::read(file).unwrap();
-        assert!(!read_settings::<ImageLoader>(Some(&bytes)).unwrap().is_srgb);
-
-        app.world_mut().resource_mut::<Selection>().select(entity);
-        app.update();
-        let world = app.world();
-        assert_eq!(
-            world.get::<Node>(entity_view).unwrap().display,
-            Display::Flex
-        );
-        assert_eq!(
-            world.get::<Node>(asset_view).unwrap().display,
-            Display::None
-        );
-        assert!(world.get::<ImportDraft>(asset_view).is_none());
-    }
-}
-
 #[derive(Component, Clone, Copy)]
 enum FileOperation {
     Move,
@@ -1004,4 +855,153 @@ pub(in crate::ui) fn create_scene_asset(_: On<Activate>, mut commands: Commands)
                 .show();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project_asset(filename: &str) -> (tempfile::TempDir, ProjectRoot, AssetPath<'static>) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ProjectRoot(dir.path().to_owned());
+        let assets = dir.path().join("assets");
+        fs::create_dir(&assets).unwrap();
+        fs::write(assets.join(filename), []).unwrap();
+        let path = AssetPath::from_path_buf(filename.into()).with_source(PROJECT_ASSET_SOURCE);
+        (dir, root, path)
+    }
+
+    #[test]
+    fn import_settings_round_trip_and_detect_external_changes() {
+        let (_dir, root, path) = project_asset("test.png");
+        let mut draft = Draft::read(Some(&root), None, &path).unwrap();
+        let LoaderSettings::Image(settings) = &mut draft.settings else {
+            panic!("expected image settings");
+        };
+        settings.is_srgb = false;
+        settings.sampler = bevy::image::ImageSampler::nearest();
+        draft.save().unwrap();
+
+        let mut reopened = Draft::read(Some(&root), None, &path).unwrap();
+        let LoaderSettings::Image(settings) = &mut reopened.settings else {
+            panic!("expected image settings");
+        };
+        assert!(!settings.is_srgb);
+        assert!(matches!(
+            settings.sampler,
+            bevy::image::ImageSampler::Descriptor(_)
+        ));
+        settings.expand_grayscale = false;
+        fs::write(&reopened.file, b"external edit").unwrap();
+        assert!(reopened.save().is_err());
+        assert_eq!(fs::read(&reopened.file).unwrap(), b"external edit");
+    }
+
+    #[test]
+    fn labeled_assets_share_source_settings_and_embedded_sources_are_read_only() {
+        let (_dir, root, path) = project_asset("test.gltf");
+        let mut draft = Draft::read(Some(&root), None, &path.clone().with_label("Scene0")).unwrap();
+        let LoaderSettings::Gltf(settings) = &mut draft.settings else {
+            panic!("expected glTF settings");
+        };
+        settings.load_cameras = false;
+        draft.save().unwrap();
+        let reopened = Draft::read(Some(&root), None, &path).unwrap();
+        assert!(
+            matches!(reopened.settings, LoaderSettings::Gltf(settings) if !settings.load_cameras)
+        );
+        assert!(Draft::read(Some(&root), None, &path.with_source("embedded")).is_err());
+    }
+
+    #[test]
+    fn asset_activation_shows_import_settings_until_entity_is_reselected() {
+        let (_dir, root, path) = project_asset("test.png");
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+        ))
+        .init_resource::<Selection>()
+        .init_resource::<AssetSelection>()
+        .init_asset::<Font>()
+        .init_asset::<bevy_ui_svg::Svg>()
+        .insert_resource(root)
+        .add_systems(Update, sync_import_settings);
+        let entity = app.world_mut().spawn_empty().id();
+        let entity_view = app
+            .world_mut()
+            .spawn((EntityInspector, Node::default()))
+            .id();
+        let asset_view = app
+            .world_mut()
+            .spawn((ImportBody, Node::default(), ScrollPosition::default()))
+            .id();
+        let asset = app
+            .world_mut()
+            .spawn(AssetTarget(path))
+            .observe(activate_asset)
+            .id();
+        app.world_mut().resource_mut::<Selection>().select(entity);
+        app.update();
+
+        app.world_mut().trigger(Activate { entity: asset });
+        app.update();
+        let world = app.world();
+        assert_eq!(
+            world.get::<Node>(entity_view).unwrap().display,
+            Display::None
+        );
+        assert_eq!(
+            world.get::<Node>(asset_view).unwrap().display,
+            Display::Flex
+        );
+        assert!(world.get::<ImportDraft>(asset_view).is_some());
+
+        let world = app.world_mut();
+        let field = world
+            .query::<(Entity, &OptionField)>()
+            .iter(world)
+            .find_map(|(entity, field)| matches!(field, OptionField::Srgb).then_some(entity))
+            .unwrap();
+        world.trigger(ValueChange {
+            source: field,
+            value: false,
+            is_final: true,
+        });
+        let mut apply = world.query::<(Entity, &Children)>();
+        let button = apply
+            .iter(world)
+            .find_map(|(entity, children)| {
+                children
+                    .iter()
+                    .any(|child| {
+                        world
+                            .get::<Text>(child)
+                            .is_some_and(|text| text.0 == "Apply Import Settings")
+                    })
+                    .then_some(entity)
+            })
+            .unwrap();
+        world.trigger(Activate { entity: button });
+        let file = world
+            .resource::<ProjectRoot>()
+            .0
+            .join("assets/test.png.meta");
+        let bytes = fs::read(file).unwrap();
+        assert!(!read_settings::<ImageLoader>(Some(&bytes)).unwrap().is_srgb);
+
+        app.world_mut().resource_mut::<Selection>().select(entity);
+        app.update();
+        let world = app.world();
+        assert_eq!(
+            world.get::<Node>(entity_view).unwrap().display,
+            Display::Flex
+        );
+        assert_eq!(
+            world.get::<Node>(asset_view).unwrap().display,
+            Display::None
+        );
+        assert!(world.get::<ImportDraft>(asset_view).is_none());
+    }
 }

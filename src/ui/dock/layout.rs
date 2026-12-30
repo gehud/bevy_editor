@@ -350,133 +350,6 @@ impl DockLayout {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const A: PanelId = PanelId(0);
-    const B: PanelId = PanelId(1);
-    const C: PanelId = PanelId(2);
-
-    /// Root split: [leaf(A, B) | leaf(C)].
-    fn two_leaves() -> (DockLayout, NodeId, NodeId) {
-        let mut layout = DockLayout::default();
-        let left = layout.add_leaf(vec![A, B]);
-        let right = layout.add_leaf(vec![C]);
-        let root = layout.add_split(Axis::Horizontal, vec![(left, 1.0), (right, 1.0)]);
-        layout.set_root(root);
-        (layout, left, right)
-    }
-
-    fn tabs(layout: &DockLayout, leaf: NodeId) -> Vec<PanelId> {
-        match layout.node(leaf) {
-            DockNode::Leaf { tabs, .. } => tabs.clone(),
-            DockNode::Split { .. } => panic!("not a leaf"),
-        }
-    }
-
-    #[test]
-    fn closed_panel_can_reopen_in_another_leaf_without_duplicates() {
-        let (mut layout, left, right) = two_leaves();
-        assert!(!layout.add_panel(B, right));
-        layout.remove_panel(B);
-        assert!(layout.add_panel(B, right));
-        assert_eq!(tabs(&layout, left), vec![A]);
-        assert_eq!(tabs(&layout, right), vec![C, B]);
-        assert_eq!(layout.active_panel(right), Some(B));
-    }
-
-    #[test]
-    fn tab_bar_drops_insert_at_the_indicated_gap() {
-        let (mut layout, left, _) = two_leaves();
-        assert!(layout.move_panel(C, left, DropZone::Tab(1)));
-        assert_eq!(layout.root(), left);
-        assert_eq!(tabs(&layout, left), vec![A, C, B]);
-        assert_eq!(layout.active_panel(left), Some(C));
-        assert!(layout.move_panel(A, left, DropZone::Tab(3)));
-        assert_eq!(tabs(&layout, left), vec![C, B, A]);
-        assert_eq!(layout.active_panel(left), Some(A));
-        assert!(layout.move_panel(A, left, DropZone::Tab(0)));
-        assert_eq!(tabs(&layout, left), vec![A, C, B]);
-        let unchanged = layout.clone();
-        for slot in [1, 2] {
-            assert!(!layout.move_panel(C, left, DropZone::Tab(slot)));
-            assert_eq!(layout, unchanged);
-        }
-    }
-
-    #[test]
-    fn move_to_center_adds_a_tab_and_activates_it() {
-        let (mut layout, left, right) = two_leaves();
-        assert!(layout.move_panel(B, right, DropZone::Center));
-        assert_eq!(tabs(&layout, left), vec![A]);
-        assert_eq!(tabs(&layout, right), vec![C, B]);
-        assert_eq!(layout.active_panel(right), Some(B));
-    }
-
-    #[test]
-    fn emptied_leaf_is_removed_and_split_collapses() {
-        let (mut layout, _left, right) = two_leaves();
-        layout.move_panel(C, layout.leaf_of(A).unwrap(), DropZone::Center);
-        assert!(!layout.nodes.contains_key(&right));
-        // Only one leaf is left, so it became the root.
-        assert_eq!(layout.leaves().len(), 1);
-        assert_eq!(layout.root(), layout.leaf_of(A).unwrap());
-    }
-
-    #[test]
-    fn edge_drop_along_parent_axis_adds_a_sibling() {
-        let (mut layout, left, _right) = two_leaves();
-        layout.move_panel(C, left, DropZone::Left);
-        let DockNode::Split { axis, children, .. } = layout.node(layout.root()) else {
-            panic!("root should be a split")
-        };
-        assert_eq!(*axis, Axis::Horizontal);
-        // C's leaf now sits before `left`; C's old leaf was removed.
-        assert_eq!(children.len(), 2);
-        assert_eq!(children[1], left);
-        assert_eq!(tabs(&layout, children[0]), vec![C]);
-    }
-
-    #[test]
-    fn edge_drop_across_parent_axis_wraps_target() {
-        let (mut layout, left, right) = two_leaves();
-        layout.move_panel(B, right, DropZone::Bottom);
-        let DockNode::Split { children, .. } = layout.node(layout.root()) else {
-            panic!("root should be a split")
-        };
-        assert_eq!(children[0], left);
-        let DockNode::Split {
-            axis,
-            children: inner,
-            ..
-        } = layout.node(children[1])
-        else {
-            panic!("right side should be a vertical split")
-        };
-        assert_eq!(*axis, Axis::Vertical);
-        assert_eq!(inner[0], right);
-        assert_eq!(tabs(&layout, inner[1]), vec![B]);
-    }
-
-    #[test]
-    fn dropping_a_lone_panel_on_its_own_leaf_does_nothing() {
-        let (mut layout, _left, right) = two_leaves();
-        assert!(!layout.move_panel(C, right, DropZone::Left));
-        assert_eq!(tabs(&layout, right), vec![C]);
-    }
-
-    #[test]
-    fn splitting_a_panel_off_its_own_leaf() {
-        let (mut layout, left, _right) = two_leaves();
-        assert!(layout.move_panel(B, left, DropZone::Right));
-        assert_eq!(tabs(&layout, left), vec![A]);
-        let new_leaf = layout.leaf_of(B).unwrap();
-        assert_ne!(new_leaf, left);
-        assert_eq!(layout.leaves().len(), 3);
-    }
-}
-
 /// Disk representation independent of the registry order and transient dock node IDs.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum SavedDock {
@@ -617,4 +490,131 @@ fn extension_panel_survives_workspace_restore() {
         saved,
         SavedDock::capture(&restored, restored.root(), &panels)
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: PanelId = PanelId(0);
+    const B: PanelId = PanelId(1);
+    const C: PanelId = PanelId(2);
+
+    /// Root split: [leaf(A, B) | leaf(C)].
+    fn two_leaves() -> (DockLayout, NodeId, NodeId) {
+        let mut layout = DockLayout::default();
+        let left = layout.add_leaf(vec![A, B]);
+        let right = layout.add_leaf(vec![C]);
+        let root = layout.add_split(Axis::Horizontal, vec![(left, 1.0), (right, 1.0)]);
+        layout.set_root(root);
+        (layout, left, right)
+    }
+
+    fn tabs(layout: &DockLayout, leaf: NodeId) -> Vec<PanelId> {
+        match layout.node(leaf) {
+            DockNode::Leaf { tabs, .. } => tabs.clone(),
+            DockNode::Split { .. } => panic!("not a leaf"),
+        }
+    }
+
+    #[test]
+    fn closed_panel_can_reopen_in_another_leaf_without_duplicates() {
+        let (mut layout, left, right) = two_leaves();
+        assert!(!layout.add_panel(B, right));
+        layout.remove_panel(B);
+        assert!(layout.add_panel(B, right));
+        assert_eq!(tabs(&layout, left), vec![A]);
+        assert_eq!(tabs(&layout, right), vec![C, B]);
+        assert_eq!(layout.active_panel(right), Some(B));
+    }
+
+    #[test]
+    fn tab_bar_drops_insert_at_the_indicated_gap() {
+        let (mut layout, left, _) = two_leaves();
+        assert!(layout.move_panel(C, left, DropZone::Tab(1)));
+        assert_eq!(layout.root(), left);
+        assert_eq!(tabs(&layout, left), vec![A, C, B]);
+        assert_eq!(layout.active_panel(left), Some(C));
+        assert!(layout.move_panel(A, left, DropZone::Tab(3)));
+        assert_eq!(tabs(&layout, left), vec![C, B, A]);
+        assert_eq!(layout.active_panel(left), Some(A));
+        assert!(layout.move_panel(A, left, DropZone::Tab(0)));
+        assert_eq!(tabs(&layout, left), vec![A, C, B]);
+        let unchanged = layout.clone();
+        for slot in [1, 2] {
+            assert!(!layout.move_panel(C, left, DropZone::Tab(slot)));
+            assert_eq!(layout, unchanged);
+        }
+    }
+
+    #[test]
+    fn move_to_center_adds_a_tab_and_activates_it() {
+        let (mut layout, left, right) = two_leaves();
+        assert!(layout.move_panel(B, right, DropZone::Center));
+        assert_eq!(tabs(&layout, left), vec![A]);
+        assert_eq!(tabs(&layout, right), vec![C, B]);
+        assert_eq!(layout.active_panel(right), Some(B));
+    }
+
+    #[test]
+    fn emptied_leaf_is_removed_and_split_collapses() {
+        let (mut layout, _left, right) = two_leaves();
+        layout.move_panel(C, layout.leaf_of(A).unwrap(), DropZone::Center);
+        assert!(!layout.nodes.contains_key(&right));
+        // Only one leaf is left, so it became the root.
+        assert_eq!(layout.leaves().len(), 1);
+        assert_eq!(layout.root(), layout.leaf_of(A).unwrap());
+    }
+
+    #[test]
+    fn edge_drop_along_parent_axis_adds_a_sibling() {
+        let (mut layout, left, _right) = two_leaves();
+        layout.move_panel(C, left, DropZone::Left);
+        let DockNode::Split { axis, children, .. } = layout.node(layout.root()) else {
+            panic!("root should be a split")
+        };
+        assert_eq!(*axis, Axis::Horizontal);
+        // C's leaf now sits before `left`; C's old leaf was removed.
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[1], left);
+        assert_eq!(tabs(&layout, children[0]), vec![C]);
+    }
+
+    #[test]
+    fn edge_drop_across_parent_axis_wraps_target() {
+        let (mut layout, left, right) = two_leaves();
+        layout.move_panel(B, right, DropZone::Bottom);
+        let DockNode::Split { children, .. } = layout.node(layout.root()) else {
+            panic!("root should be a split")
+        };
+        assert_eq!(children[0], left);
+        let DockNode::Split {
+            axis,
+            children: inner,
+            ..
+        } = layout.node(children[1])
+        else {
+            panic!("right side should be a vertical split")
+        };
+        assert_eq!(*axis, Axis::Vertical);
+        assert_eq!(inner[0], right);
+        assert_eq!(tabs(&layout, inner[1]), vec![B]);
+    }
+
+    #[test]
+    fn dropping_a_lone_panel_on_its_own_leaf_does_nothing() {
+        let (mut layout, _left, right) = two_leaves();
+        assert!(!layout.move_panel(C, right, DropZone::Left));
+        assert_eq!(tabs(&layout, right), vec![C]);
+    }
+
+    #[test]
+    fn splitting_a_panel_off_its_own_leaf() {
+        let (mut layout, left, _right) = two_leaves();
+        assert!(layout.move_panel(B, left, DropZone::Right));
+        assert_eq!(tabs(&layout, left), vec![A]);
+        let new_leaf = layout.leaf_of(B).unwrap();
+        assert_ne!(new_leaf, left);
+        assert_eq!(layout.leaves().len(), 3);
+    }
 }
