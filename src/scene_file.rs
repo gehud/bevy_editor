@@ -1248,6 +1248,21 @@ fn open(
         &world.resource::<AppTypeRegistry>().read(),
     )
     .map_err(|error| error.to_string())?;
+    let missing: std::collections::BTreeSet<_> = scene
+        .entities
+        .iter()
+        .flat_map(|entity| &entity.components)
+        .filter_map(|component| component.try_downcast_ref::<MissingComponents>())
+        .flat_map(|missing| &missing.0)
+        .map(|missing| missing.type_path.clone())
+        .collect();
+    let name = path.map_or_else(|| "A scene".into(), |path| path.display().to_string());
+    for component in missing {
+        crate::console::append_log(
+            world,
+            &format!("WARN {name}: cannot read {component}. It is kept in the file unchanged."),
+        );
+    }
     if !references.is_empty() {
         let authored: EntityHashSet = scene.entities.iter().map(|entry| entry.entity).collect();
         let mut targets = EntityHashSet::default();

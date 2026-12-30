@@ -7,8 +7,7 @@ cargo run -p sample_project -- --editor   # editor on the sample project
 cargo run -p sample_project               # the game alone
 ```
 
-The editor's **Play** button starts the same executable without `--editor`. There is no in-editor
-build step: rebuild with Cargo and relaunch when Rust registrations change.
+The editor's **Play** button starts the same executable without `--editor`.
 
 ## Set up a project
 
@@ -103,6 +102,39 @@ effect when the project reopens. The same dialog edits the local shortcuts.
 
 The `project` folder is also Bevy's default asset source, in the editor and in the game. Code can
 load `"textures/a.png"` or `"project://textures/a.png"`. The editor saves the second form.
+
+## Change Rust code
+
+**Project → Build and Restart** compiles the project, with Cargo's output in the Console. If that
+succeeds, the editor restarts with the same scenes, unsaved edits and selection. It runs
+`cargo build` for the running program. If your project needs another command, for example for
+certain features, set it in `bevy-editor.ron`:
+
+```ron
+build_command: ["cargo", "build", "--bin", "my_game", "--features", "editor"],
+```
+
+On Windows, a running program cannot be replaced, so build from a terminal there.
+
+A component that the program cannot read, because it was renamed, removed or changed, stays in the
+scene file unchanged. The Inspector lists it under **MissingComponents**. After renaming a component
+or one of its fields, register the former names in the shared plugin:
+
+```rust
+use bevy_editor_runtime::SceneCompatibilityExt;
+
+app.register_former_name::<Vitality>("my_game::Health")
+    .register_former_field::<Vitality>("hp", "current");
+```
+
+Scenes switch to the new names when they are saved.
+
+**Project → Check All Scenes** lists every component that cannot be read and every asset that does
+not exist. The same check runs without a window, and fails if it finds problems:
+
+```sh
+cargo run -- --check-scenes
+```
 
 ## Ship the game
 

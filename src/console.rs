@@ -57,7 +57,9 @@ pub(crate) fn append_log(world: &mut World, message: &str) {
         return;
     }
     const LIMIT: usize = 64 * 1024;
-    let mut log = world.resource_mut::<ConsoleLog>();
+    let Some(mut log) = world.get_resource_mut::<ConsoleLog>() else {
+        return;
+    };
     log.text.push_str(&strip_colors(message));
     log.text.push('\n');
     if log.text.len() > LIMIT {

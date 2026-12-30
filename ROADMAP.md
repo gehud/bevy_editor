@@ -20,7 +20,7 @@ All of this has to stay responsive with 10,000 entities in a scene.
 
 ## Status at a glance
 
-Thirteen milestones are complete and eleven are pending. Milestone numbers never change, so
+Fourteen milestones are complete and ten are pending. Milestone numbers never change, so
 they can be used in issues and commits.
 
 ### Completed
@@ -40,6 +40,7 @@ they can be used in issues and commits.
 | [M11 Transform clips](#m11-transform-clips) | 1 |
 | [M13 Split the runtime from the editor](#m13-split-the-runtime-from-the-editor) | 0 |
 | [M14 Large scenes](#m14-large-scenes) | 3 |
+| [M15 Rust iteration and scene compatibility](#m15-rust-iteration-and-scene-compatibility) | 6 |
 
 "Complete" means the listed features exist from the UI down to saved files. Missing parts are
 listed as tasks in the pending milestones.
@@ -49,7 +50,6 @@ listed as tasks in the pending milestones.
 | Milestone | Size | Needs | Suggested version |
 | --- | --- | --- | --- |
 | [M12 Stabilize the baseline](#m12-stabilize-the-baseline) (in progress) | M | | 0.2 |
-| [M15 Rust iteration and scene compatibility](#m15-rust-iteration-and-scene-compatibility) | L | M13 | 0.2 |
 | [M16 Everyday scene editing](#m16-everyday-scene-editing) | L | M12, D2 | 0.3 |
 | [M17 Play, inspect and debug](#m17-play-inspect-and-debug) | L | M13, D2 | 0.3 |
 | [M18 Assets and materials](#m18-assets-and-materials) | XL | M16 | 0.4 |
@@ -73,8 +73,6 @@ them on.
 ### Why this order
 
 - **M12 first.** Known defects make everything else hard to judge.
-- **M15 protects users' work.** Today, renaming a component stops every scene that uses it from
-  opening.
 - **D2 before Phase 2.** Bevy is already building an inspector, docking and shared commands, which
   overlap with M16 and M17.
 - **M18 to M21 are the largest block and can be reordered.** Decision D4 settles which comes
@@ -87,7 +85,7 @@ Measured on 2026-12-29 on Linux (Wayland, RTX 3050 laptop GPU, 144 Hz display).
 | Check | Result |
 | --- | --- |
 | Code size | 22,828 lines of Rust in `src`, `crates` and `examples` |
-| `cargo test --workspace` | 83 passed, 0 failed |
+| `cargo test --workspace` | 89 passed, 0 failed |
 | `cargo clippy --workspace --all-targets` | No warnings |
 | `cargo fmt --check` on the workspace crates | Clean |
 | Editor on the sample project | Starts and renders |
@@ -257,6 +255,19 @@ Code: [bevy_editor_runtime](crates/bevy_editor_runtime/src/lib.rs), [assets.rs](
 Code: [hierarchy.rs](src/ui/hierarchy.rs), [redraw.rs](src/redraw.rs), [dialog.rs](src/dialog.rs),
 [benchmark.rs](src/benchmark.rs)
 
+### M15. Rust iteration and scene compatibility
+
+- [x] Components that cannot be read are kept in the scene file unchanged, and listed in the
+  Inspector.
+- [x] Projects can register former names of components and fields.
+- [x] Scene files have one version number. Files from a newer editor are refused.
+- [x] A check of every scene in a project, from the menu or with `--check-scenes` in CI.
+- [x] Build and Restart: compiler output in the Console, then the same scenes, unsaved edits and
+  selection in the new program. Not yet on Windows, where a running program cannot be replaced.
+
+Code: [compat.rs](crates/bevy_editor_runtime/src/compat.rs),
+[check.rs](crates/bevy_editor_runtime/src/check.rs), [rebuild.rs](src/rebuild.rs)
+
 ## Phase 1: Foundation
 
 ### M12. Stabilize the baseline
@@ -304,23 +315,6 @@ Project hygiene:
   It needs a display, so CI does not run it.
 
 **Done when** this list is empty and CI passes on all three platforms.
-
-### M15. Rust iteration and scene compatibility
-
-**Goal:** changing Rust code never costs the user a scene or their place in the editor.
-
-- [ ] Open scenes that contain unknown components. Keep their data, show them as missing, and write
-  them back unchanged.
-- [ ] Support renamed components and fields through aliases and migrations.
-- [ ] Give the scene format one version number, and upgrade old files when they open.
-- [ ] A command that checks every scene in the project, for use in the editor and in CI.
-- [ ] Build from the editor, with compiler errors in the Console.
-- [ ] Rebuild and reopen with the same scenes, selection and unsaved changes. Saved workspaces and
-  recovery snapshots already cover part of this.
-- [ ] Try Bevy's `hotpatching` feature for changing game systems without a restart.
-
-**Done when** a component in the sample project can be renamed and rebuilt from the editor without
-losing scene data or open tabs.
 
 ## Phase 2: Daily tool
 
@@ -380,6 +374,9 @@ shortcuts, and every object in it can be selected in the viewport.
   Bevy's main branch and planned for 0.21, but is not part of 0.20.
 - [ ] Console with separate entries, levels, filters, search, clear and copy. It is one block of
   text today, laid out again for each new line.
+- [ ] Try Bevy's `hotpatching` feature for changing game systems without a restart. It needs the
+  Dioxus command line tool.
+- [ ] Build and Restart on Windows.
 - [ ] Pause, single step and time scale. Bevy's inspector has controls for all three.
 - [ ] Play the open scene, not only the startup scene.
 - [ ] Live entity tree and Inspector for the running game. If Bevy's inspector does not fit, the
