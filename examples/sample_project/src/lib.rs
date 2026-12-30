@@ -6,7 +6,7 @@ mod scene;
 
 #[cfg(feature = "editor")]
 pub use editor::SampleEditor;
-pub use scene::{Health, SampleShared, Weapon, WeaponStats};
+pub use scene::{Health, Pace, SampleShared, Weapon, WeaponStats};
 
 use bevy::prelude::*;
 
@@ -15,9 +15,13 @@ pub struct SampleRuntime;
 
 impl Plugin for SampleRuntime {
     fn build(&self, app: &mut App) {
-        app.add_systems(bevy_editor_runtime::GameUpdate, scene::spin)
-            .add_systems(Startup, spawn_camera)
-            .add_systems(Update, prefer_scene_cameras);
+        app.add_systems(
+            bevy_editor_runtime::GameUpdate,
+            (scene::spin, scene::change_pace, scene::settle_dust),
+        )
+        .add_observer(scene::raise_dust)
+        .add_systems(Startup, spawn_camera)
+        .add_systems(Update, prefer_scene_cameras);
     }
 }
 

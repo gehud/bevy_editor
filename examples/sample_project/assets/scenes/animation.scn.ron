@@ -1,0 +1,99 @@
+// bevy_editor_scene_key_cursor_v1 12
+(
+  resources: {},
+  entities: {
+    1: (
+      components: {
+        "bevy_ecs::name::Name": "Camera",
+        "bevy_transform::components::transform::Transform": (translation: (1.0, 3.0, 8.5), rotation: (-0.114818, 0.0408, 0.00472, 0.992537), scale: (1.0, 1.0, 1.0)),
+        "bevy_camera::components::Camera3d": (),
+      },
+    ),
+    2: (
+      components: {
+        "bevy_ecs::name::Name": "Sun",
+        "bevy_transform::components::transform::Transform": (translation: (5.0, 10.0, 4.0), rotation: (-0.43260664, 0.3800278, 0.20792149, 0.79069537), scale: (1.0, 1.0, 1.0)),
+        "bevy_light::directional_light::DirectionalLight": (illuminance: 5000.0, shadow_maps_enabled: true),
+      },
+    ),
+    3: (
+      components: {
+        "bevy_ecs::name::Name": "Ground",
+        "bevy_transform::components::transform::Transform": (translation: (0.0, 0.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
+        "bevy_mesh::components::Mesh3d": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28005")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28003")),
+      },
+    ),
+    4: (
+      components: {
+        "bevy_ecs::name::Name": "Gate",
+        "bevy_transform::components::transform::Transform": (translation: (-2.0, 0.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
+        "bevy_editor_runtime::clip::ClipPlayer": (clip: Clip(Path("project://animations/door.clip.ron")), playing: true, repeat: true, speed: 1.0),
+        "bevy_camera::visibility::Visibility": Inherited,
+        "bevy_ecs::hierarchy::Children": ([5, 6, 7, 8, 10]),
+      },
+    ),
+    5: (
+      components: {
+        "bevy_ecs::name::Name": "Left Post",
+        "bevy_transform::components::transform::Transform": (translation: (-0.8, 1.1, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (0.3, 2.2, 0.3)),
+        "bevy_mesh::components::Mesh3d": (Uuid("6d1c0a52-3f0e-4a43-9c1f-2f6d1b7e0001")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28001")),
+        "bevy_ecs::hierarchy::ChildOf": (4),
+      },
+    ),
+    6: (
+      components: {
+        "bevy_ecs::name::Name": "Right Post",
+        "bevy_transform::components::transform::Transform": (translation: (0.8, 1.1, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (0.3, 2.2, 0.3)),
+        "bevy_mesh::components::Mesh3d": (Uuid("6d1c0a52-3f0e-4a43-9c1f-2f6d1b7e0001")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28001")),
+        "bevy_ecs::hierarchy::ChildOf": (4),
+      },
+    ),
+    7: (
+      components: {
+        "bevy_ecs::name::Name": "Beam",
+        "bevy_transform::components::transform::Transform": (translation: (0.0, 2.35, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (2.2, 0.3, 0.4)),
+        "bevy_mesh::components::Mesh3d": (Uuid("6d1c0a52-3f0e-4a43-9c1f-2f6d1b7e0001")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28001")),
+        "bevy_ecs::hierarchy::ChildOf": (4),
+      },
+    ),
+    8: (
+      components: {
+        "bevy_ecs::name::Name": "Hinge",
+        "bevy_transform::components::transform::Transform": (translation: (-0.65, 0.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
+        "bevy_camera::visibility::Visibility": Inherited,
+        "bevy_ecs::hierarchy::ChildOf": (4),
+        "bevy_ecs::hierarchy::Children": ([9]),
+      },
+    ),
+    9: (
+      components: {
+        "bevy_ecs::name::Name": "Door",
+        "bevy_transform::components::transform::Transform": (translation: (0.65, 1.1, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.28, 2.16, 0.1)),
+        "bevy_mesh::components::Mesh3d": (Uuid("6d1c0a52-3f0e-4a43-9c1f-2f6d1b7e0001")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28002")),
+        "bevy_ecs::hierarchy::ChildOf": (8),
+      },
+    ),
+    10: (
+      components: {
+        "bevy_ecs::name::Name": "Lamp",
+        "bevy_transform::components::transform::Transform": (translation: (0.0, 2.0, 0.9), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
+        "bevy_light::point_light::PointLight": (intensity: 2000.0, range: 8.0, color: Srgba((red: 1.0, green: 0.25, blue: 0.2, alpha: 1.0))),
+        "bevy_ecs::hierarchy::ChildOf": (4),
+      },
+    ),
+    11: (
+      components: {
+        "bevy_ecs::name::Name": "Fox",
+        "bevy_transform::components::transform::Transform": (translation: (1.6, 0.0, 0.6), rotation: (0.0, 0.258819, 0.0, 0.965926), scale: (0.018, 0.018, 0.018)),
+        "bevy_world_serialization::components::WorldAssetRoot": (Path("project://models/fox.glb#Scene0")),
+        "bevy_editor_runtime::animator::AnimatorPlayer": (animator: Path("project://animations/fox.animator.ron"), parameters: []),
+        "sample_project::scene::Pace": (fastest: 3.0),
+      },
+    ),
+  },
+)

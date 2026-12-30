@@ -12,7 +12,7 @@ use bevy::{
 
 use crate::{
     AssetFileExt,
-    clip::{BakedClips, ClipSource, connect_targets},
+    clip::{BakedClips, ClipSource, animated_root, connect_targets},
 };
 
 pub const ANIMATOR_EXTENSION: &str = "animator.ron";
@@ -231,7 +231,7 @@ impl Animator {
     }
 
     /// All clips, in the order of the graph's nodes.
-    fn clips(&self) -> impl Iterator<Item = &ClipSource> {
+    pub fn clips(&self) -> impl Iterator<Item = &ClipSource> {
         (self.layers.iter())
             .flat_map(|layer| &layer.states)
             .flat_map(|state| state.motion.clips())
@@ -626,12 +626,13 @@ pub fn build_animator(world: &mut World, entity: Entity) -> bool {
 
 /// Connects a player to the entities that its clips animate, and finds out which of them belong to
 /// each layer.
-pub(crate) fn connect_animator(world: &mut World, entity: Entity) {
+pub fn connect_animator(world: &mut World, entity: Entity) {
     let Some(playback) = world.get::<AnimatorPlayback>(entity) else {
         return;
     };
     let (animator, clips) = (playback.animator, playback.clips.clone());
     let targets = connect_targets(world, entity, &clips);
+    let root = animated_root(world, entity);
     let Some(animator) = world.resource::<Assets<Animator>>().get(animator) else {
         return;
     };
@@ -646,7 +647,7 @@ pub(crate) fn connect_animator(world: &mut World, entity: Entity) {
         for &target in &targets {
             if !parts
                 .iter()
-                .any(|part| is_inside(world, entity, target, part))
+                .any(|part| is_inside(world, root, target, part))
                 && let Some(&id) = world.get::<AnimationTargetId>(target)
             {
                 *masks.entry(id).or_default() |= 1 << index;

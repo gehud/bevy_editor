@@ -154,6 +154,9 @@ impl Recovery {
                 })
                 .collect();
 
+            if !candidates.is_empty() {
+                crate::clip_preview::leave_pose(world);
+            }
             for (id, active, revision, path, inactive_order, detached) in candidates {
                 let (entities, order) = if active {
                     RootOrder::refresh(world);

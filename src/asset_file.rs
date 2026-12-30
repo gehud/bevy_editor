@@ -192,6 +192,22 @@ pub(crate) fn create(
     write(path, &text, false).map_err(|error| error.to_string())
 }
 
+/// Writes new values to the file of an asset.
+pub(crate) fn replace(
+    world: &World,
+    path: &AssetPath<'_>,
+    asset: &dyn Reflect,
+) -> Result<(), String> {
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let kind = registry
+        .get_type_data::<AssetFile>(asset.as_any().type_id())
+        .ok_or("This type has no file format.")?;
+    let file = crate::scene_instance::scene_asset_file(world, path)
+        .ok_or_else(|| format!("{path} is not a file of the project."))?;
+    let text = kind.encode(&registry, asset)?;
+    write(&file, &text, true).map_err(|error| error.to_string())
+}
+
 fn apply(world: &mut World, entity: Entity) {
     if let Some(open) = world.get::<OpenAsset>(entity) {
         let (kind, id) = (open.kind.clone(), open.handle.id());

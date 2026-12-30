@@ -176,7 +176,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 68] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 70] = [
         (
             "File",
             "bevy.new-scene",
@@ -237,22 +237,28 @@ pub(crate) fn register(extensions: &mut Extensions) {
             |world| step_history(world, true),
         ),
         ("Edit", "bevy.cut", "Cut", Some(command(KeyX)), |world| {
-            SceneClipboard::copy(world);
-            ui::delete_selection(world);
+            if ui::copy_keys(world) {
+                ui::delete_keys(world);
+            } else {
+                SceneClipboard::copy(world);
+                ui::delete_selection(world);
+            }
         }),
-        (
-            "Edit",
-            "bevy.copy",
-            "Copy",
-            Some(command(KeyC)),
-            SceneClipboard::copy,
-        ),
+        ("Edit", "bevy.copy", "Copy", Some(command(KeyC)), |world| {
+            if !ui::copy_keys(world) {
+                SceneClipboard::copy(world);
+            }
+        }),
         (
             "Edit",
             "bevy.paste",
             "Paste",
             Some(command(KeyV)),
-            SceneClipboard::paste,
+            |world| {
+                if !ui::paste_keys(world) {
+                    SceneClipboard::paste(world);
+                }
+            },
         ),
         (
             "Edit",
@@ -273,7 +279,11 @@ pub(crate) fn register(extensions: &mut Extensions) {
             "bevy.delete",
             "Delete",
             Some(key(Delete)),
-            ui::delete_selection,
+            |world| {
+                if !ui::delete_keys(world) {
+                    ui::delete_selection(world);
+                }
+            },
         ),
         (
             "Edit",
@@ -329,6 +339,16 @@ pub(crate) fn register(extensions: &mut Extensions) {
         ("View", "bevy.show-ui", "UI Canvas", None, |world| {
             ui::show_panel(world, "bevy.ui")
         }),
+        ("View", "bevy.show-timeline", "Timeline", None, |world| {
+            ui::show_panel(world, "bevy.animation")
+        }),
+        (
+            "View",
+            "bevy.play-animation",
+            "Play or Pause Animation",
+            None,
+            ui::play_animation,
+        ),
         (
             "View",
             "bevy.tool-paint",

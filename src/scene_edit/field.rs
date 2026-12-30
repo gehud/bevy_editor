@@ -19,6 +19,8 @@ use serde::de::DeserializeSeed;
 pub(crate) use bevy_editor_runtime::field::{MapKey, clone_value, field_value};
 use bevy_editor_runtime::field::{read_field, same, write_field};
 
+use crate::clip_preview::{before_edit, leave_pose, record_keys};
+
 use super::{HistoryEntry, TransformPreview, is_active, record};
 
 #[derive(PartialEq)]
@@ -285,7 +287,8 @@ impl SceneField {
         world: &mut World,
         mut update: impl FnMut(&mut dyn PartialReflect),
     ) {
-        cancel_previews(world);
+        cancel_pending(world);
+        before_edit(world);
         let Some(mut edits) = fields
             .into_iter()
             .map(|field| {
@@ -332,6 +335,7 @@ impl SceneField {
             return;
         }
         TransformPreview::finish(world, false);
+        before_edit(world);
         let mut pending = world.remove_resource::<FieldPreview>();
         if pending
             .as_ref()
@@ -383,6 +387,9 @@ impl SceneField {
         if final_value {
             if !same(&*edit.before, &*edit.after) {
                 if let (Some(owner), Some(entry)) = (owner, entry) {
+                    if record_keys(world, vec![edit.for_keys(world)])[0] {
+                        return;
+                    }
                     super::set_override(world, owner, entry);
                 } else {
                     record(world, HistoryEntry::Field(edit));
@@ -555,6 +562,19 @@ pub(crate) struct FieldChange {
 }
 
 impl FieldChange {
+    /// The field and its value before the change.
+    pub fn for_keys(&self, world: &World) -> (SceneField, Box<dyn Reflect>) {
+        let field = SceneField {
+            entity: self.field.entity,
+            component: self.field.component,
+            path: self.field.path.clone(),
+            map_keys: self.field.map_keys.clone(),
+        };
+        let registry = world.resource::<AppTypeRegistry>().read();
+        let before = clone_value(self.before.as_partial_reflect(), &registry);
+        (field, before.unwrap_or_else(|| Box::new(())))
+    }
+
     pub fn entity(&self) -> Entity {
         self.field.entity
     }
@@ -657,9 +677,16 @@ impl FieldPreview {
     }
 }
 
-pub(crate) fn cancel_previews(world: &mut World) {
+/// Ends unfinished edits.
+pub(super) fn cancel_pending(world: &mut World) {
     TransformPreview::finish(world, false);
     FieldPreview::cancel(world);
+}
+
+/// Ends unfinished edits, and shows the scene as it is saved.
+pub(crate) fn cancel_previews(world: &mut World) {
+    cancel_pending(world);
+    leave_pose(world);
 }
 
 #[cfg(test)]

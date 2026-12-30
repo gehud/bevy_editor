@@ -46,6 +46,10 @@ pub fn register_scene_loader(app: &mut App) {
     crate::material::register(app);
     crate::model_materials::register(app);
     app.register_type::<crate::environment::SceneEnvironment>();
+    // The color grading of every 3D camera has one, and Bevy cannot save it.
+    app.register_type::<std::ops::Range<f32>>()
+        .register_type_data::<std::ops::Range<f32>, ReflectSerialize>()
+        .register_type_data::<std::ops::Range<f32>, ReflectDeserialize>();
     crate::clip::register(app);
     crate::animator::register(app);
     crate::sprites::register(app);

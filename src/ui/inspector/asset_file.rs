@@ -233,6 +233,34 @@ fn show(world: &mut World, error: &str) {
 
 /// Asks for a file name, starting in the folder that the Assets panel shows.
 fn create(world: &mut World, kind: AssetFile, value: Box<dyn Reflect>, name: &str) {
+    create_then(world, kind, value, name, show_asset);
+}
+
+/// Asks for the name of a new asset file and goes on with its path.
+pub(in crate::ui) fn new_file<T: Asset + Reflect>(
+    world: &mut World,
+    value: T,
+    name: &str,
+    then: impl FnOnce(&mut World, AssetPath<'static>) + Send + Sync + 'static,
+) {
+    let kind = {
+        let registry = world.resource::<AppTypeRegistry>().read();
+        registry
+            .get_type_data::<AssetFile>(TypeId::of::<T>())
+            .cloned()
+    };
+    if let Some(kind) = kind {
+        create_then(world, kind, Box::new(value), name, then);
+    }
+}
+
+fn create_then(
+    world: &mut World,
+    kind: AssetFile,
+    value: Box<dyn Reflect>,
+    name: &str,
+    then: impl FnOnce(&mut World, AssetPath<'static>) + Send + Sync + 'static,
+) {
     use crate::project_assets::{asset_file as file_in, relative_to};
     let root = match project_assets_folder(world) {
         Ok(root) => root,
@@ -261,7 +289,7 @@ fn create(world: &mut World, kind: AssetFile, value: Box<dyn Reflect>, name: &st
             Ok(AssetPath::from_path_buf(relative).with_source(PROJECT_ASSET_SOURCE))
         })();
         match result {
-            Ok(path) => show_asset(world, path),
+            Ok(path) => then(world, path),
             Err(error) => show(world, &error),
         }
     });

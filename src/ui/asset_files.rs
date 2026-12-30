@@ -319,6 +319,30 @@ fn selected(world: &mut World) -> Option<Vec<PathBuf>> {
     Some(paths)
 }
 
+/// The files of the project whose names end with `ending`, relative to its assets folder.
+pub(super) fn project_files(world: &World, ending: &str) -> Vec<String> {
+    let Ok(root) = project_assets_folder(world) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut folders = vec![root.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            // Links could lead back to a folder above.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push(path);
+            } else if let Some(path) = path.strip_prefix(&root).ok().and_then(Path::to_str)
+                && path.ends_with(ending)
+            {
+                found.push(path.replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 /// Marks an entry, for screenshots.
 pub(crate) fn mark(world: &mut World, path: &str) {
     let folder = Path::new(path).parent().unwrap_or(Path::new(""));

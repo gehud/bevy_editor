@@ -80,7 +80,7 @@ use instances::InstanceView;
 pub(super) use model_preview::{Stage, render_preview_models, sphere_mesh};
 
 pub(crate) use asset_file::new_asset;
-pub(super) use asset_file::{new_asset_button, sync_asset_fields};
+pub(super) use asset_file::{new_asset_button, new_file, sync_asset_fields};
 pub(super) use import::selected_project_asset;
 pub(super) use import::{
     AssetSelection, AssetTarget, ImportQueue, activate_asset, asset_menu, create_scene_asset,

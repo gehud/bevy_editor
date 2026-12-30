@@ -283,7 +283,8 @@ impl KeyValue {
             Self::Vec3(value) => value.to_array().into(),
             Self::Vec4(value) => value.to_array().into(),
             Self::Rotation(value) => {
-                let (x, y, z) = value.to_euler(EulerRot::XYZ);
+                // Most things turn around Y, which has the whole range in this order.
+                let (y, x, z) = value.to_euler(EulerRot::YXZ);
                 [x, y, z].map(f32::to_degrees).into()
             }
             Self::Color(value) => value.to_srgba().to_f32_array().into(),
@@ -302,10 +303,10 @@ impl KeyValue {
             Self::Vec3(value) if channel < 3 => value[channel] = number,
             Self::Vec4(value) if channel < 4 => value[channel] = number,
             Self::Rotation(value) if channel < 3 => {
-                let (x, y, z) = value.to_euler(EulerRot::XYZ);
+                let (y, x, z) = value.to_euler(EulerRot::YXZ);
                 let mut angles = [x, y, z];
                 angles[channel] = number.to_radians();
-                *value = Quat::from_euler(EulerRot::XYZ, angles[0], angles[1], angles[2]);
+                *value = Quat::from_euler(EulerRot::YXZ, angles[1], angles[0], angles[2]);
             }
             Self::Color(value) if channel < 4 => {
                 let mut color = value.to_srgba().to_f32_array();
@@ -454,7 +455,8 @@ impl Track {
         }
         keys.sort_by(|a, b| a.seconds.total_cmp(&b.seconds));
         let end = keys.last().map_or(0.0, |key| key.seconds);
-        let domain = Interval::new(keys[0].seconds.min(end), end)
+        // A curve cannot have a length of zero, not even with only one key.
+        let domain = Interval::new(0.0, end.max(f32::MIN_POSITIVE))
             .map_err(|_| "the times of the keys are wrong".to_owned())?;
         let component = registry
             .get_with_type_path(&self.component)
@@ -1005,6 +1007,15 @@ impl ClipPlayer {
     }
 }
 
+/// Makes a player animate another entity and those inside it, for previews in the editor.
+#[derive(Component)]
+pub struct PlaysFor(pub Entity);
+
+/// The entity whose clips a player plays.
+pub(crate) fn animated_root(world: &World, player: Entity) -> Entity {
+    (world.get::<PlaysFor>(player)).map_or(player, |target| target.0)
+}
+
 /// Finds the entities that the clips of a player animate, and connects them to it. `clips` are the
 /// played ones.
 pub fn connect_targets(
@@ -1019,7 +1030,7 @@ pub fn connect_targets(
         .flat_map(|clip| clip.curves().keys().copied())
         .collect();
     let mut found = Vec::new();
-    let mut next = vec![(player, Vec::<String>::new())];
+    let mut next = vec![(animated_root(world, player), Vec::<String>::new())];
     while let Some((entity, path)) = next.pop() {
         let imported = world.get::<AnimationTargetId>(entity).copied();
         let id = match imported {
@@ -1047,7 +1058,12 @@ pub fn connect_targets(
     let mut used: HashSet<AnimationTargetId> = HashSet::default();
     found.retain(|(_, id)| used.insert(*id));
     for (entity, id) in &found {
-        world.entity_mut(*entity).insert((*id, AnimatedBy(player)));
+        let mut entity = world.entity_mut(*entity);
+        if entity.get::<AnimatedBy>().map(|by| by.0) != Some(player)
+            || entity.get::<AnimationTargetId>() != Some(id)
+        {
+            entity.insert((*id, AnimatedBy(player)));
+        }
     }
     found.into_iter().map(|(entity, _)| entity).collect()
 }
@@ -1078,7 +1094,7 @@ fn start_players(world: &mut World, players: &mut QueryState<Entity, NewPlayer>)
     }
 }
 
-fn connect_player(world: &mut World, entity: Entity) {
+pub fn connect_player(world: &mut World, entity: Entity) {
     if let Some(player) = world.get::<ClipPlayer>(entity)
         && let Some(clip) = world.resource::<BakedClips>().get(&player.clip)
     {
@@ -1213,6 +1229,7 @@ mod tests {
                         key(0.5, KeyValue::Text("Visible".into())),
                     ],
                 ),
+                track::<PointLight>("Door/Lamp", ".range", vec![key(0.0, KeyValue::Number(3.0))]),
                 track::<Name>("Door", ".nothing", numbers(0.0, 1.0)),
             ],
             events: vec![ClipMarker {
@@ -1266,6 +1283,7 @@ mod tests {
         assert!(place.abs_diff_eq(Vec3::X * 4.0 * time, 1e-4), "{place}");
         let light = world.get::<PointLight>(lamp).unwrap().intensity;
         assert!((light - 100.0 * time).abs() < 1e-3);
+        assert_eq!(world.get::<PointLight>(lamp).unwrap().range, 3.0);
         assert_eq!(world.get::<Visibility>(lamp), Some(&Visibility::Visible));
         let heard = &world.resource::<Heard>().0;
         assert_eq!(heard[..], [(house, "creak wood".to_owned())]);
@@ -1371,6 +1389,10 @@ mod tests {
         value.set_channel(1, 5.0);
         value.set_channel(7, 5.0);
         assert_eq!(value.channels(), [1.0, 5.0, 1.0]);
+        let mut turn = KeyValue::Rotation(Quat::from_rotation_y(-110_f32.to_radians()));
+        turn.set_channel(0, 20.0);
+        let angles = turn.channels();
+        assert!((angles[0] - 20.0).abs() < 1e-3 && (angles[1] + 110.0).abs() < 1e-3);
         let mut length = KeyValue::Length(percent(5));
         length.set_channel(0, 50.0);
         assert_eq!(length, KeyValue::Length(percent(50)));

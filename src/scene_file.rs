@@ -1103,6 +1103,7 @@ pub(crate) fn discard_derived_scene_components(
         .deny_component::<VisibilityClass>()
         .deny_component::<bevy::render::camera::CameraRenderGraph>()
         .deny_component::<bevy::camera::CameraMainTextureUsages>()
+        .deny_component::<bevy::camera::primitives::Aabb>()
         .deny_component::<bevy::camera::primitives::Frustum>()
         .deny_component::<bevy::camera::visibility::VisibleEntities>()
         .deny_component::<bevy::ui::ComputedNode>()
@@ -1135,6 +1136,15 @@ pub(crate) fn strip_generated_2d_render_data(world: &World, scene: &mut DynamicW
                 {
                     rect.apply(&None::<Rect>);
                 }
+            }
+        }
+        for component in &mut entry.components {
+            // The size of the window is not part of the scene.
+            if component.represents::<Camera>()
+                && let ReflectMut::Struct(camera) = component.reflect_mut()
+                && let Some(computed) = camera.field_mut("computed")
+            {
+                computed.apply(&bevy::camera::ComputedCameraValues::default());
             }
         }
         if world.get::<Sprite>(entry.entity).is_some() {
@@ -1981,6 +1991,44 @@ mod tests {
             assert_eq!(link.1, world.get::<Children>(root).unwrap()[0]);
             assert_ne!(link.1, child);
         }
+    }
+
+    #[test]
+    fn cameras_are_saved_without_computed_values() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::world_serialization::WorldSerializationPlugin,
+        ))
+        .init_resource::<SceneDocuments>();
+        bevy_editor_runtime::scene::register_scene_loader(&mut app);
+        bevy_editor_runtime::scene::register_scene_types(&mut app);
+        let world = app.world_mut();
+        let camera = world
+            .spawn((
+                Camera3d::default(),
+                bevy::render::view::ColorGrading::default(),
+            ))
+            .id();
+        world
+            .get_mut::<Camera>(camera)
+            .unwrap()
+            .computed
+            .clip_from_view = Mat4::from_scale(Vec3::splat(7.5));
+        world
+            .entity_mut(camera)
+            .insert(bevy::camera::primitives::Aabb::default());
+        let entities = EntityHashSet::from_iter([camera]);
+        let text = encode_scene(world, &entities, &[camera], None).unwrap();
+        assert!(text.contains("midtones_range"));
+        assert!(!text.contains("7.5") && !text.contains("Aabb"));
+        let roots = open(world, None, text.as_bytes()).unwrap();
+        assert!(
+            world
+                .get::<bevy::render::view::ColorGrading>(roots[0])
+                .is_some()
+        );
     }
 
     #[test]

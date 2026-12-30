@@ -7,6 +7,7 @@
 mod asset_file;
 mod assets;
 mod benchmark;
+mod clip_preview;
 mod commands;
 mod console;
 mod dev;
@@ -124,6 +125,7 @@ impl Plugin for EditorPlugin {
         app.add_plugins((
             ui::EditorUiPlugin,
             editing::EditingPlugin,
+            clip_preview::ClipPreviewPlugin,
             scene_file::SceneFilePlugin,
             scene_selection::SceneSelectionPlugin,
             editor_camera::EditorCameraPlugin,

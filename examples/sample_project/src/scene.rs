@@ -6,7 +6,7 @@ use bevy::{
     asset::{io::embedded::EmbeddedAssetRegistry, uuid_handle},
     prelude::*,
 };
-use bevy_editor_runtime::AssetFileExt;
+use bevy_editor_runtime::{AnimatorPlayer, AssetFileExt, ClipEvent};
 
 /// Registration shared by the editor and the runtime.
 pub struct SampleShared;
@@ -17,6 +17,7 @@ impl Plugin for SampleShared {
             .register_type::<Health>()
             .register_type::<Unit>()
             .register_type::<Weapon>()
+            .register_type::<Pace>()
             .register_asset_file::<WeaponStats>("weapon.ron")
             .add_systems(Startup, register_procedural_assets);
     }
@@ -134,6 +135,69 @@ pub struct Weapon {
     pub stats: Handle<WeaponStats>,
 }
 
+/// A character that stands, walks and runs in turn.
+#[derive(Component, Reflect, Clone)]
+#[reflect(Component, Default)]
+#[type_path = "sample_project::scene"]
+pub struct Pace {
+    /// The `speed` of its animator when it runs.
+    pub fastest: f32,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self { fastest: 3.0 }
+    }
+}
+
+pub(super) fn change_pace(time: Res<Time>, mut characters: Query<(&Pace, &mut AnimatorPlayer)>) {
+    // A pause at both ends of the wave.
+    let wave = (time.elapsed_secs() * 0.5 - 1.2).sin() * 0.75 + 0.5;
+    for (pace, mut animator) in &mut characters {
+        animator.set_number("speed", wave.clamp(0.0, 1.0) * pace.fastest);
+    }
+}
+
+/// Shrinks until it is gone.
+#[derive(Component)]
+pub(super) struct Dust;
+
+/// Footsteps are events in the animation clips of the character.
+pub(super) fn raise_dust(
+    step: On<ClipEvent>,
+    places: Query<&GlobalTransform>,
+    mut commands: Commands,
+) {
+    // While two animations blend, only the steps of the stronger one count.
+    if step.name != "footstep" || step.weight < 0.5 {
+        return;
+    }
+    let Ok(place) = places.get(step.entity) else {
+        return;
+    };
+    let along = if step.value == "front" { 0.7 } else { -0.5 };
+    let at = place.translation() + place.rotation() * Vec3::new(0.0, 0.05, along);
+    commands.spawn((
+        Dust,
+        Mesh3d(DUST_MESH),
+        MeshMaterial3d(METAL),
+        Transform::from_translation(at).with_scale(Vec3::splat(0.12)),
+    ));
+}
+
+pub(super) fn settle_dust(
+    time: Res<Time>,
+    mut dust: Query<(Entity, &mut Transform), With<Dust>>,
+    mut commands: Commands,
+) {
+    for (entity, mut place) in &mut dust {
+        place.scale -= time.delta_secs() * 0.3;
+        if place.scale.x <= 0.0 {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
 /// Turns every [`Spinner`].
 pub(super) fn spin(time: Res<Time>, mut spinners: Query<(&Spinner, &mut Transform)>) {
     for (spinner, mut transform) in &mut spinners {
@@ -143,6 +207,9 @@ pub(super) fn spin(time: Res<Time>, mut spinners: Query<(&Spinner, &mut Transfor
     }
 }
 
+const METAL: Handle<StandardMaterial> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28001");
+const DUST_MESH: Handle<Mesh> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28009");
+
 /// UUID assets referenced by the saved startup scene.
 fn register_procedural_assets(
     asset_server: Res<AssetServer>,
@@ -150,12 +217,11 @@ fn register_procedural_assets(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     // These procedural assets are referenced by saved scenes, so give them stable handles.
-    let metal: Handle<StandardMaterial> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28001");
     let red: Handle<StandardMaterial> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28002");
     let stone: Handle<StandardMaterial> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28003");
     let blue: Handle<StandardMaterial> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28004");
     for (handle, color) in [
-        (&metal, Color::srgb(0.35, 0.38, 0.42)),
+        (&METAL, Color::srgb(0.35, 0.38, 0.42)),
         (&red, Color::srgb(0.8, 0.25, 0.2)),
     ] {
         materials
@@ -209,5 +275,8 @@ fn register_procedural_assets(
         .unwrap();
     meshes
         .insert(capsule.id(), Capsule3d::new(0.35, 0.8).into())
+        .unwrap();
+    meshes
+        .insert(DUST_MESH.id(), Sphere::new(0.5).into())
         .unwrap();
 }

@@ -368,7 +368,7 @@ fn valid_requirements(components: &Components, id: ComponentId) -> bool {
     })
 }
 
-fn editor_managed(type_id: TypeId) -> bool {
+pub(crate) fn editor_managed(type_id: TypeId) -> bool {
     [
         TypeId::of::<Aabb>(),
         TypeId::of::<ChildOf>(),

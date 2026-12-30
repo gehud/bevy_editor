@@ -15,7 +15,7 @@ use bevy::{
     reflect::TypeRegistry,
 };
 
-pub(crate) use component::{ComponentAction, replace_component, set_component};
+pub(crate) use component::{ComponentAction, editor_managed, replace_component, set_component};
 use deletion::Deletion;
 pub(crate) use deletion::{DeletedScene, quarantine_deleted_children};
 pub(crate) use field::{
@@ -27,6 +27,7 @@ use hierarchy::HierarchyMove;
 pub(crate) use hierarchy::{HierarchyDrop, RootOrder};
 
 use crate::{
+    clip_preview::{ClipChange, before_edit, leave_pose, record_keys},
     editing::{SceneContent, Selection, belongs_to_scene},
     scene_file::{InactiveScene, SceneDocuments},
     scene_instance::{FieldOverride, InstanceMember, remove_from_instance},
@@ -102,6 +103,8 @@ enum HistoryEntry {
         edit: Deletion,
         previous_selection: Selection,
     },
+    /// A change of an animation clip, which has a file of its own.
+    Clip(ClipChange),
     /// Several edits that are one step for the user.
     Group(&'static str, Vec<HistoryEntry>),
 }
@@ -134,6 +137,7 @@ impl HistoryEntry {
             }),
             Self::Deletion(edit) => count("Delete", edit.count(), "object"),
             Self::Creation { edit, .. } => count("Add", edit.count(), "object"),
+            Self::Clip(_) => "Edit animation".into(),
             Self::Group(title, _) => (*title).into(),
         }
     }
@@ -172,6 +176,7 @@ impl HistoryEntry {
                 edit.remap_entities(&mut mapper);
                 previous_selection.remap(replacements);
             }
+            Self::Clip(_) => {}
             Self::Group(_, entries) => {
                 for entry in entries {
                     entry.remap(replacements, registry);
@@ -200,6 +205,7 @@ impl HistoryEntry {
             Self::Field(edit) => edit.apply(world, redo),
             Self::Fields(edits) => field::apply_fields(world, edits, redo),
             Self::Components(edits) => component::apply_components(world, edits, redo),
+            Self::Clip(change) => change.apply(world, redo),
             Self::Deletion(edit) => {
                 RootOrder::refresh(world);
                 edit.apply(world, redo)
@@ -301,7 +307,13 @@ impl SceneHistory {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.saved != Some(self.cursor)
+        let Some(saved) = self.saved else {
+            return true;
+        };
+        // Clips are saved already.
+        self.entries[saved.min(self.cursor)..saved.max(self.cursor)]
+            .iter()
+            .any(|entry| !matches!(entry, HistoryEntry::Clip(_)))
     }
 }
 
@@ -361,6 +373,7 @@ impl SceneEdit {
         if !authored {
             return false;
         }
+        leave_pose(world);
         let mut changes = match self {
             Self::Rename(entities, name) => entities
                 .into_iter()
@@ -494,11 +507,14 @@ fn record(world: &mut World, entry: HistoryEntry) {
         }
         entry => entry,
     };
+    let Some(entry) = record_as_keys(world, entry) else {
+        return;
+    };
     let (discarded, expired) = {
         let mut documents = world.resource_mut::<SceneDocuments>();
         let history = documents.active_history_mut();
         if history.saved.is_some_and(|saved| saved > history.cursor) {
-            history.saved = None;
+            history.saved = (!history.is_dirty()).then_some(history.cursor);
         }
         let discarded = history.entries.split_off(history.cursor);
         history.entries.push(entry);
@@ -518,9 +534,61 @@ fn record(world: &mut World, entry: HistoryEntry) {
     }
 }
 
+pub(crate) fn record_clip(world: &mut World, change: ClipChange) {
+    record(world, HistoryEntry::Clip(change));
+}
+
+/// While an animation is recorded, edits of its objects become keys. Returns what is left.
+fn record_as_keys(world: &mut World, entry: HistoryEntry) -> Option<HistoryEntry> {
+    match entry {
+        HistoryEntry::Field(change) => {
+            let taken = record_keys(world, vec![change.for_keys(world)]);
+            (!taken[0]).then_some(HistoryEntry::Field(change))
+        }
+        HistoryEntry::Fields(mut changes) => {
+            let edits = changes.iter().map(|change| change.for_keys(world));
+            let edits = edits.collect();
+            let mut taken = record_keys(world, edits).into_iter();
+            changes.retain(|_| taken.next() != Some(true));
+            (!changes.is_empty()).then_some(HistoryEntry::Fields(changes))
+        }
+        HistoryEntry::Values(mut changes) => {
+            changes.retain(|change| {
+                let (Value::Transform(before, _), Value::Transform(after, _)) =
+                    (&change.before, &change.after)
+                else {
+                    return true;
+                };
+                let mut edits: Vec<(SceneField, Box<dyn Reflect>)> = Vec::new();
+                let mut add = |path: &str, value: Box<dyn Reflect>| {
+                    let field = SceneField {
+                        entity: change.entity,
+                        component: std::any::TypeId::of::<Transform>(),
+                        path: path.into(),
+                        map_keys: Vec::new(),
+                    };
+                    edits.push((field, value));
+                };
+                if before.translation != after.translation {
+                    add(".translation", Box::new(before.translation));
+                }
+                if before.rotation != after.rotation {
+                    add(".rotation", Box::new(before.rotation));
+                }
+                if before.scale != after.scale {
+                    add(".scale", Box::new(before.scale));
+                }
+                !record_keys(world, edits).contains(&true)
+            });
+            (!changes.is_empty()).then_some(HistoryEntry::Values(changes))
+        }
+        entry => Some(entry),
+    }
+}
+
 /// Makes one undo step of all the steps that `edits` records. If it returns an error, they are
 /// undone.
-fn grouped<T, E>(
+pub(crate) fn grouped<T, E>(
     world: &mut World,
     title: &'static str,
     edits: impl FnOnce(&mut World) -> Result<T, E>,
@@ -561,9 +629,15 @@ impl TransformPreview {
     }
 
     pub fn begin_group(world: &mut World, initial: Vec<(Entity, Transform, Option<Entity>)>) {
-        cancel_previews(world);
+        field::cancel_pending(world);
+        before_edit(world);
         let changes: Vec<_> = initial
             .into_iter()
+            .map(|(entity, transform, parent)| {
+                // The preview of an animation may have shown another place.
+                let transform = world.get::<Transform>(entity).copied().unwrap_or(transform);
+                (entity, transform, parent)
+            })
             .map(|(entity, transform, parent)| Change {
                 entity,
                 before: Value::Transform(transform, parent),
@@ -697,7 +771,7 @@ pub(crate) fn is_authored(world: &World, entity: Entity) -> bool {
             .is_none()
 }
 
-fn is_active(world: &World, entity: Entity) -> bool {
+pub(crate) fn is_active(world: &World, entity: Entity) -> bool {
     world.get_entity(entity).is_ok_and(|entity| {
         (belongs_to_scene(entity) || entity.contains::<crate::asset_file::OpenAsset>())
             && !entity.contains::<InactiveScene>()
