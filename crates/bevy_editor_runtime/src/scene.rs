@@ -45,6 +45,7 @@ pub fn register_scene_loader(app: &mut App) {
     );
     app.init_asset_loader::<crate::material::MaterialLoader>();
     crate::model_materials::register(app);
+    app.register_type::<crate::environment::SceneEnvironment>();
     register_ui_camera_mapping(app);
 }
 

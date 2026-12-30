@@ -413,7 +413,7 @@ changing a value.
 - [ ] Show where an asset is used, and report unused assets and broken references.
 - [ ] Update references in every asset type, not only scenes and glTF.
 - [ ] Shader errors shown in the Console, with reload on save.
-- [ ] Sky, environment lighting, fog and post-processing for a scene.
+- [x] Sky, environment lighting, fog and post-processing for a scene.
 
 **Done when** a glTF model can be imported with all its files, given a new textured material and
 placed in a lit scene, using only the editor.

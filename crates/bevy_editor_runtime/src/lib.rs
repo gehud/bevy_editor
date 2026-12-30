@@ -14,6 +14,8 @@ pub mod check;
 #[doc(hidden)]
 pub mod compat;
 #[doc(hidden)]
+pub mod environment;
+#[doc(hidden)]
 pub mod field;
 #[doc(hidden)]
 pub mod instance;
@@ -40,6 +42,7 @@ use bevy::prelude::*;
 
 pub use animation::{TransformClip, TransformKeyframe};
 pub use compat::SceneCompatibilityExt;
+pub use environment::{SceneEnvironment, Sky, SkyImage};
 #[doc(hidden)]
 pub use game::PROJECT_ENV;
 pub use game::{GameUpdate, configure_game};

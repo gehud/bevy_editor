@@ -259,6 +259,16 @@ Games that start through `bevy_editor_runtime::run` can load these files as `Sta
 Textures that hold numbers, such as normal maps, are loaded without sRGB conversion. If the same
 image was loaded for a color first, Bevy keeps that version until the program restarts.
 
+## Sky, fog and post-processing
+
+**Add Entity → Environment** adds an entity with a `SceneEnvironment` component. It gives every 3D
+camera of the scene its sky, light from the sky, fog, exposure, tone mapping and bloom. The
+viewports show the same. A camera keeps what it has itself, such as its own `Bloom`.
+
+The sky is a color, an image or the air of the earth, which the directional lights color. An image
+can be a panorama twice as wide as high, such as an `.hdr` file, a cube map, or six square images
+below each other. A scene uses one environment. If it has several, only one of them applies.
+
 ## Game UI, sprites and transform clips
 
 Scene documents include game UI nodes, sprites and entities with no transform. Loaded

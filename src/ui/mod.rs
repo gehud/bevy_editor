@@ -189,6 +189,13 @@ impl Plugin for EditorUiPlugin {
                 .before(bevy::transform::TransformSystems::Propagate)
                 .before(bevy::ui::UiSystems::Prepare),
         );
+        // The cameras of the scene do not render here, so they stay as they are saved.
+        bevy_editor_runtime::environment::add_systems::<
+            Or<(
+                With<crate::editor_camera::EditorCamera>,
+                With<view_menu::PreviewCamera>,
+            )>,
+        >(app);
         // Icons come first, so that the gizmo stays on top of them.
         app.register_viewport_tool("bevy.icons", |_| scene_icons::layer())
             .register_viewport_tool("bevy.transform", |_| transform_gizmo::handles());

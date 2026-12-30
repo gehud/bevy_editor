@@ -69,6 +69,7 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
         }),
     );
     scene::register_scene_loader(app);
+    crate::environment::add_systems::<()>(app);
     app.add_systems(Startup, crate::primitives::register);
     app.register_type::<animation::TransformClip>()
         .add_systems(GameUpdate, animation::play_scene_clips)

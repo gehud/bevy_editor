@@ -1,7 +1,7 @@
 //! **Add Entity**: lights, cameras, shapes, 2D and UI entities with sensible defaults.
 
 use bevy::prelude::*;
-use bevy_editor_runtime::primitives;
+use bevy_editor_runtime::{SceneEnvironment, primitives};
 
 use crate::{editing::Selection, scene_edit::SceneEdit};
 
@@ -67,6 +67,7 @@ pub(crate) const PRESETS: &[Preset] = presets! {
     );
     "Camera", "Camera 3D" => (Camera3d::default(), looking_at_origin(-5.0, 4.0, 8.0));
     "Camera", "Camera 2D" => (Camera2d, Transform::default());
+    "3D", "Environment" => SceneEnvironment::default();
     "2D", "Sprite" => (
         Sprite::from_color(Color::WHITE, Vec2::splat(100.0)),
         Transform::default(),
