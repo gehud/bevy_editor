@@ -11,7 +11,7 @@ use std::{
 };
 
 use bevy::prelude::*;
-use rfd::FileDialog;
+use rfd::AsyncFileDialog;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -20,8 +20,8 @@ use crate::{
 };
 
 use super::{
-    InactiveScene, SceneDocuments, add_tab, encode_scene, open, scene_entities, suspend_active,
-    write_temp,
+    InactiveScene, SceneDocuments, add_tab, encode_scene, open, scene_entities, show_file_error,
+    suspend_active, write_temp,
 };
 
 const INTERVAL: Duration = Duration::from_secs(15);
@@ -240,13 +240,14 @@ pub(super) fn recover_from_dialog(world: &mut World) -> Result<(), Box<dyn std::
     if !directory.is_dir() {
         return Err("No recovery snapshots are available for this project".into());
     }
-    if let Some(path) = FileDialog::new()
+    let picker = AsyncFileDialog::new()
         .set_title("Recover Scene")
         .set_directory(&directory)
-        .add_filter("Scene recovery", &["recovery.ron", "ron"])
-        .pick_file()
-    {
-        recover(world, &path)?;
+        .add_filter("Scene recovery", &["recovery.ron", "ron"]);
+    crate::dialog::open_file(world, picker, move |world, path| {
+        if let Err(error) = recover(world, &path) {
+            return show_file_error(world, error.as_ref());
+        }
         if path.parent() == Some(&directory)
             && let Some(session) = session_of(&path)
             && let Ok(lock) = SessionLock::acquire(&directory, session)
@@ -254,7 +255,7 @@ pub(super) fn recover_from_dialog(world: &mut World) -> Result<(), Box<dyn std::
             adopt(world, path, &directory);
             world.resource_mut::<Recovery>().adopted.push(lock);
         }
-    }
+    });
     Ok(())
 }
 
@@ -316,43 +317,34 @@ fn crashed_snapshots(
 
 /// After a crash, asks what to do with the unsaved scenes of the previous session.
 pub(crate) fn offer(world: &mut World) {
-    use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
-
-    if std::env::var_os(crate::dev::SCREENSHOT_ENV).is_some() {
-        return;
-    }
     let directory = directory(world);
     let (snapshots, locks) = crashed_snapshots(world, &directory);
     if snapshots.is_empty() {
         return;
     }
     let names: Vec<_> = snapshots.iter().map(|(_, name)| name.as_str()).collect();
-    let choice = MessageDialog::new()
-        .set_title("Recover unsaved scenes?")
-        .set_description(format!(
-            "The editor did not close normally. These scenes had unsaved changes:\n\n{}\n\n\
-             Recovered scenes open in new tabs. The original files stay unchanged until you save.",
-            names.join("\n")
-        ))
-        .set_buttons(MessageButtons::YesNoCancelCustom(
-            "Recover".into(),
-            "Discard".into(),
-            "Later".into(),
-        ))
-        .show();
-    match choice {
-        MessageDialogResult::Custom(choice) if choice == "Recover" => {
-            recover_all(world, snapshots, locks, &directory);
-        }
-        MessageDialogResult::Custom(choice) if choice == "Discard" => {
-            for (path, _) in snapshots {
-                if let Err(error) = fs::remove_file(&path) {
-                    warn!("Could not remove {}: {error}", path.display());
+    let text = format!(
+        "The editor did not close normally. These scenes had unsaved changes:\n\n{}\n\n\
+         Recovered scenes open in new tabs. The original files stay unchanged until you save.",
+        names.join("\n")
+    );
+    crate::dialog::ask(
+        world,
+        "Recover unsaved scenes?",
+        text,
+        &["Recover", "Discard", "Later"],
+        move |world, choice| match choice {
+            Some(0) => recover_all(world, snapshots, locks, &directory),
+            Some(1) => {
+                for (path, _) in snapshots {
+                    if let Err(error) = fs::remove_file(&path) {
+                        warn!("Could not remove {}: {error}", path.display());
+                    }
                 }
             }
-        }
-        _ => {}
-    }
+            _ => {}
+        },
+    );
 }
 
 fn recover_all(

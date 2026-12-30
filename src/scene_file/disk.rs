@@ -8,7 +8,6 @@ use std::{
 };
 
 use bevy::prelude::*;
-use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
 
 use super::{SceneDocuments, discard_tab, select_tab, show_file_error, try_open_tab};
 use crate::scene_edit::{FieldPreview, TransformPreview};
@@ -38,6 +37,9 @@ pub(crate) fn watch_open_scenes(world: &mut World, mut watch: Local<DiskWatch>) 
     if elapsed < watch.next
         || world.contains_resource::<TransformPreview>()
         || world.contains_resource::<FieldPreview>()
+        || world
+            .get_resource::<crate::dialog::Dialogs>()
+            .is_some_and(|dialogs| dialogs.is_busy())
     {
         return;
     }
@@ -60,26 +62,28 @@ pub(crate) fn watch_open_scenes(world: &mut World, mut watch: Local<DiskWatch>) 
             format!("{}{unsaved}", tab.title())
         })
         .collect();
-    let choice = MessageDialog::new()
-        .set_title("Scenes changed on disk")
-        .set_description(format!(
-            "Another program changed these open scenes:\n\n{}\n\n\
-             Reloading discards unsaved edits and the undo history. If you keep your version, use \
-             Save Scene As to save it.",
-            names.join("\n")
-        ))
-        .set_buttons(MessageButtons::OkCancelCustom(
-            "Reload".into(),
-            "Keep Mine".into(),
-        ))
-        .show();
-    if matches!(choice, MessageDialogResult::Custom(choice) if choice == "Reload") {
-        for id in changed {
-            if let Err(error) = reload_tab(world, id) {
-                show_file_error(error.as_ref());
+    let text = format!(
+        "Another program changed these open scenes:\n\n{}\n\n\
+         Reloading discards unsaved edits and the undo history. If you keep your version, use \
+         Save Scene As to save it.",
+        names.join("\n")
+    );
+    crate::dialog::ask(
+        world,
+        "Scenes changed on disk",
+        text,
+        &["Reload", "Keep Mine"],
+        move |world, choice| {
+            if choice != Some(0) {
+                return;
             }
-        }
-    }
+            for id in changed {
+                if let Err(error) = reload_tab(world, id) {
+                    show_file_error(world, error.as_ref());
+                }
+            }
+        },
+    );
 }
 
 impl DiskWatch {

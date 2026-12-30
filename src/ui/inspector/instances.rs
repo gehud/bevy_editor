@@ -4,7 +4,6 @@ use bevy::{
     input_focus::tab_navigation::TabIndex, prelude::*, ui::InteractionDisabled,
     ui_widgets::Activate,
 };
-use rfd::{MessageDialog, MessageLevel};
 
 use crate::{
     scene_edit::{cancel_previews, change_overrides},
@@ -162,11 +161,7 @@ fn run_action(event: On<Activate>, actions: Query<&InstanceAction>, mut commands
     };
     commands.queue(move |world: &mut World| {
         if let Err(error) = action.run(world) {
-            MessageDialog::new()
-                .set_title("Could not edit linked scene")
-                .set_description(error.to_string())
-                .set_level(MessageLevel::Error)
-                .show();
+            crate::dialog::message(world, "Could not edit linked scene", error.to_string());
         }
     });
 }

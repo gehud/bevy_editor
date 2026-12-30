@@ -8,7 +8,10 @@ use bevy::{
         },
         theme::InheritableThemeTextColor,
     },
-    input_focus::{FocusGained, tab_navigation::NavAction},
+    input_focus::{
+        FocusGained,
+        tab_navigation::{NavAction, TabIndex},
+    },
     prelude::*,
     ui::UiGlobalTransform,
     ui_widgets::{
@@ -89,6 +92,49 @@ pub fn wide_button(icon_path: &'static str, caption: &'static str) -> impl Scene
             --
             @text(caption, 12.0, Weight::Medium, ink::E6)
         ]
+    }
+}
+
+/// A dimmed layer over the whole editor that keeps input away from it.
+pub(crate) fn dialog_layer(content: Vec<Box<dyn Scene>>) -> impl Scene {
+    bsn! {
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            height: percent(100),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+        }
+        GlobalZIndex(200)
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.58))
+        Children [ {content} ]
+    }
+}
+
+/// The position of a button in its dialog.
+#[derive(Component, Clone, Copy, Default)]
+pub(crate) struct DialogButton(pub usize);
+
+pub(crate) fn dialog_button(title: String) -> impl Scene {
+    bsn! {
+        Button
+        TabIndex(0)
+        Node { padding: UiRect::axes(px(12), px(6)), border_radius: BorderRadius::all(px(4)) }
+        BackgroundColor(colors::ITEM_BG)
+        HoverBackground { normal: colors::ITEM_BG, hover: colors::ITEM_BG_ACTIVE }
+        Children [ @text(title, 12.0, Weight::Medium, ink::E6) Pickable::IGNORE ]
+    }
+}
+
+pub(crate) fn dialog_title(title: String) -> impl Scene {
+    text(title, 16.0, Weight::Medium, ink::E6)
+}
+
+/// Text that wraps.
+pub(crate) fn dialog_text(value: String) -> impl Scene {
+    bsn! {
+        @text(value, 12.0, Weight::Regular, ink::DADA)
+        TextLayout { linebreak: LineBreak::WordOrCharacter }
     }
 }
 

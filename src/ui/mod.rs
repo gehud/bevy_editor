@@ -51,8 +51,10 @@ use style::colors;
 
 pub(crate) use asset_browser::register_asset_inspection_source;
 pub(crate) use hierarchy::SceneTreeRows;
+pub(crate) use project_menu::EditorRoot;
 pub(crate) use style::colors as editor_colors;
 pub use viewport::{ViewportSlot, register_demo_assets, spawn_demo_scene};
+pub(crate) use widgets::{DialogButton, dialog_button, dialog_layer, dialog_text, dialog_title};
 
 /// Theme tokens the editor adds on top of the feathers dark theme.
 pub mod tokens {
@@ -98,11 +100,7 @@ fn drop_scene_asset(
     let asset = asset.clone();
     commands.queue(move |world: &mut World| {
         if let Err(err) = asset.instantiate(world, parent, position) {
-            rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Error)
-                .set_title("Cannot instantiate scene")
-                .set_description(err.to_string())
-                .show();
+            crate::dialog::message(world, "Cannot place the scene", err.to_string());
         } else if let Some(parent) = parent {
             world.resource_mut::<SceneTreeState>().expand(parent);
         }
@@ -149,12 +147,13 @@ impl Plugin for EditorUiPlugin {
                 Update,
                 (
                     style::update_hover_backgrounds,
-                    crate::extensions::shortcuts.run_if(not(project_menu::settings_open)),
+                    crate::extensions::shortcuts.run_if(accepts_shortcuts),
                     project_menu::init_settings_fields,
                     project_menu::refresh_console,
                     title_bar::update_scene_tabs,
                     title_bar::update_game_controls,
                     game_debug::refresh,
+                    crate::dialog::update,
                     (
                         status_bar::update_project_label,
                         status_bar::update_branch,
@@ -162,7 +161,7 @@ impl Plugin for EditorUiPlugin {
                     ),
                     handle_window_close,
                     (
-                        hierarchy::scene_tree_shortcuts.run_if(not(project_menu::settings_open)),
+                        hierarchy::scene_tree_shortcuts.run_if(accepts_shortcuts),
                         hierarchy::cancel_lost_drag,
                         hierarchy::read_scene_tree_filter,
                         RootOrder::sync,
@@ -196,6 +195,13 @@ impl Plugin for EditorUiPlugin {
                 ),
             );
     }
+}
+
+fn accepts_shortcuts(
+    settings: Query<(), With<project_menu::SettingsWindow>>,
+    dialogs: Option<Res<crate::dialog::Dialogs>>,
+) -> bool {
+    settings.is_empty() && !crate::dialog::is_open(dialogs)
 }
 
 /// The feathers dark theme plus the editor's own tokens.

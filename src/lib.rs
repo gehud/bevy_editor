@@ -8,6 +8,7 @@ mod assets;
 mod benchmark;
 mod console;
 mod dev;
+mod dialog;
 pub mod editing;
 mod editor_camera;
 pub mod extensions;

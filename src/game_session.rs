@@ -73,8 +73,7 @@ pub(crate) fn play(world: &mut World) {
         return;
     }
     if let Err(error) = begin_play(world) {
-        console::report(world, format!("Could not play: {error}"));
-        crate::ui::project_menu::show_console(world);
+        report_play_error(world, error.as_ref());
     }
 }
 
@@ -97,14 +96,22 @@ fn begin_play(world: &mut World) -> ProjectResult<()> {
         )
         .into());
     }
-    if !scene_file::confirm_play(world, &scene) {
-        return Ok(());
-    }
-    console::append_log(world, &format!("Playing {}…", scene.display()));
-    let running = launch(&root)?;
-    world.resource_mut::<GameSession>().running = Some(running);
-    console::append_log(world, "Game launched.");
+    scene_file::confirm_play(world, &scene.clone(), move |world| {
+        console::append_log(world, &format!("Playing {}…", scene.display()));
+        match launch(&root) {
+            Ok(running) => {
+                world.resource_mut::<GameSession>().running = Some(running);
+                console::append_log(world, "Game launched.");
+            }
+            Err(error) => report_play_error(world, error.as_ref()),
+        }
+    });
     Ok(())
+}
+
+fn report_play_error(world: &mut World, error: &dyn std::error::Error) {
+    console::report(world, format!("Could not play: {error}"));
+    crate::ui::project_menu::show_console(world);
 }
 
 pub(crate) fn stop(world: &mut World) {

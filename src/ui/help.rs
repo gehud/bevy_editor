@@ -31,6 +31,7 @@ pub(super) fn show_shortcuts(world: &mut World) {
     ];
     let text = lines.map(|(action, keys)| format!("{action}: {keys}"));
     show(
+        world,
         "Keyboard Shortcuts",
         &format!(
             "{}\n\nChange the editing keys in Project → Project Settings.",
@@ -39,8 +40,9 @@ pub(super) fn show_shortcuts(world: &mut World) {
     );
 }
 
-pub(super) fn show_about(_: &mut World) {
+pub(super) fn show_about(world: &mut World) {
     show(
+        world,
         "About Bevy Editor",
         concat!(
             "Bevy Editor ",
@@ -50,9 +52,6 @@ pub(super) fn show_about(_: &mut World) {
     );
 }
 
-fn show(title: &str, text: &str) {
-    rfd::MessageDialog::new()
-        .set_title(title)
-        .set_description(text)
-        .show();
+fn show(world: &mut World, title: &str, text: &str) {
+    crate::dialog::message(world, title, text);
 }

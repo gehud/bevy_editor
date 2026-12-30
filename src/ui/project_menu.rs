@@ -28,7 +28,7 @@ use super::{
 };
 
 #[derive(Component, Clone, Default)]
-pub(super) struct EditorRoot;
+pub(crate) struct EditorRoot;
 
 #[derive(Component, Clone)]
 enum Action {
@@ -72,7 +72,7 @@ fn run_action(event: On<Activate>, actions: Query<&Action>, mut commands: Comman
     commands.queue(move |world: &mut World| match action {
         Action::Settings => {
             if let Err(err) = show_settings(world) {
-                show_error(&err.to_string());
+                show_error(world, err.to_string());
             }
         }
         Action::Console => show_console(world),
@@ -80,18 +80,14 @@ fn run_action(event: On<Activate>, actions: Query<&Action>, mut commands: Comman
             let layout = default_layout(world.resource::<Panels>());
             world.insert_resource(layout);
             if let Err(err) = crate::workspace::save_now(world) {
-                show_error(&err.to_string());
+                show_error(world, err.to_string());
             }
         }
     });
 }
 
-fn show_error(message: &str) {
-    rfd::MessageDialog::new()
-        .set_title("Project Settings")
-        .set_level(rfd::MessageLevel::Error)
-        .set_description(message)
-        .show();
+fn show_error(world: &mut World, message: String) {
+    crate::dialog::message(world, "Project Settings", message);
 }
 
 #[derive(Component, Clone, Default)]
@@ -119,10 +115,6 @@ pub(super) fn init_settings_fields(
     for (initial, mut input) in &mut fields {
         input.editor_mut().set_text(&initial.0);
     }
-}
-
-pub(super) fn settings_open(panels: Query<Entity, With<SettingsWindow>>) -> bool {
-    !panels.is_empty()
 }
 
 fn show_settings(world: &mut World) -> ProjectResult<()> {
@@ -255,7 +247,7 @@ fn close_settings(
 fn save(_: On<Activate>, mut commands: Commands) {
     commands.queue(|world: &mut World| {
         if let Err(err) = save_form(world) {
-            show_error(&err.to_string());
+            show_error(world, err.to_string());
         }
     });
 }

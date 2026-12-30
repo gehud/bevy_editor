@@ -69,7 +69,7 @@ pub(in crate::ui) fn activate_asset(
 pub(in crate::ui) fn import_source(_: On<Activate>, mut commands: Commands) {
     commands.queue(|world: &mut World| {
         if let Err(error) = start_source_import(world) {
-            import_error(error.to_string());
+            import_error(world, error.to_string());
         }
     });
 }
@@ -82,23 +82,49 @@ fn start_source_import(world: &mut World) -> Result<(), Box<dyn std::error::Erro
         .get_resource::<ProjectRoot>()
         .ok_or("Open a project to import an asset")?;
     let assets = project.assets(world.get_resource::<ProjectSettings>());
-    let Some(source) = rfd::FileDialog::new()
+    let picker = rfd::AsyncFileDialog::new()
         .add_filter("Textures", ImageLoader::SUPPORTED_FILE_EXTENSIONS)
-        .add_filter("glTF models", &["glb", "gltf"])
-        .pick_file()
-    else {
-        return Ok(());
-    };
-    fs::create_dir_all(&assets)?;
+        .add_filter("glTF models", &["glb", "gltf"]);
+    crate::dialog::open_file(world, picker, move |world, source| {
+        if let Err(error) = choose_import_destination(world, source, &assets) {
+            import_error(world, error.to_string());
+        }
+    });
+    Ok(())
+}
+
+fn choose_import_destination(
+    world: &mut World,
+    source: PathBuf,
+    assets: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    fs::create_dir_all(assets)?;
     let assets = assets.canonicalize()?;
     let name = source.file_name().ok_or("Source has no file name")?;
-    let Some(destination) = rfd::FileDialog::new()
+    let picker = rfd::AsyncFileDialog::new()
         .set_directory(&assets)
-        .set_file_name(name.to_string_lossy())
-        .save_file()
-    else {
-        return Ok(());
-    };
+        .set_file_name(name.to_string_lossy());
+    crate::dialog::save_file(world, picker, move |world, destination| {
+        if let Some(destination) = destination
+            && let Err(error) = import_file(world, source, assets, &destination)
+        {
+            import_error(world, error.to_string());
+        }
+    });
+    Ok(())
+}
+
+fn import_file(
+    world: &mut World,
+    source: PathBuf,
+    assets: PathBuf,
+    destination: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let project = world
+        .get_resource::<ProjectRoot>()
+        .ok_or("Open a project to import an asset")?
+        .0
+        .clone();
     let relative = destination.strip_prefix(&assets)?.to_owned();
     crate::project_assets::asset_file(&assets, &relative)?;
     if source.extension() != relative.extension() {
@@ -112,7 +138,7 @@ fn start_source_import(world: &mut World) -> Result<(), Box<dyn std::error::Erro
     });
     world.insert_resource(SourceImport {
         task,
-        project: project.0.clone(),
+        project,
         entities: world.resource_ref::<Selection>().last_changed(),
         assets: world.resource_ref::<AssetSelection>().last_changed(),
     });
@@ -146,16 +172,12 @@ pub(in crate::ui) fn finish_source_import(world: &mut World) {
                 world.resource_mut::<AssetSelection>().0 = Some((path, import.entities));
             }
         }
-        Err(error) => import_error(error),
+        Err(error) => import_error(world, error),
     }
 }
 
-fn import_error(error: String) {
-    rfd::MessageDialog::new()
-        .set_title("Could not import source")
-        .set_description(error)
-        .set_level(rfd::MessageLevel::Error)
-        .show();
+fn import_error(world: &mut World, error: String) {
+    crate::dialog::message(world, "Could not import source", error);
 }
 
 #[derive(Component, Clone, Default)]
@@ -641,7 +663,7 @@ fn asset_operation(
     let path = path.path().to_owned();
     commands.queue(move |world: &mut World| {
         if let Err(error) = change_asset(world, &path, action) {
-            asset_change_error(error.to_string());
+            asset_change_error(world, error.to_string());
         }
     });
 }
@@ -651,7 +673,7 @@ fn change_asset(
     source: &Path,
     action: FileOperation,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::project_assets::{AssetChangeContext, asset_root};
+    use crate::project_assets::asset_root;
     if world.contains_resource::<PendingAssetChange>() {
         return Err("An asset operation is already indexing project references".into());
     }
@@ -659,22 +681,41 @@ fn change_asset(
         world.resource::<ProjectRoot>(),
         world.get_resource::<ProjectSettings>(),
     )?;
-    let destination = match action {
+    let source = source.to_owned();
+    match action {
         FileOperation::Move => {
-            let Some(destination) = rfd::FileDialog::new()
+            let picker = rfd::AsyncFileDialog::new()
                 .set_title("Move or rename project asset")
                 .set_directory(root.join(source.parent().unwrap_or(Path::new(""))))
-                .set_file_name(source.file_name().unwrap_or_default().to_string_lossy())
-                .save_file()
-            else {
-                return Ok(());
-            };
-            Some(destination.strip_prefix(&root)?.to_owned())
+                .set_file_name(source.file_name().unwrap_or_default().to_string_lossy());
+            crate::dialog::save_file(world, picker, move |world, destination| {
+                let Some(destination) = destination else {
+                    return;
+                };
+                let result = destination
+                    .strip_prefix(&root)
+                    .map_err(Into::into)
+                    .and_then(|path| {
+                        index_asset_change(world, root.clone(), source, Some(path.into()))
+                    });
+                if let Err(error) = result {
+                    asset_change_error(world, error.to_string());
+                }
+            });
+            Ok(())
         }
-        FileOperation::Delete => None,
-    };
+        FileOperation::Delete => index_asset_change(world, root, source, None),
+    }
+}
+
+fn index_asset_change(
+    world: &mut World,
+    root: PathBuf,
+    source: PathBuf,
+    destination: Option<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::project_assets::AssetChangeContext;
     let context = AssetChangeContext::capture(world)?;
-    let source = source.to_owned();
     let task = IoTaskPool::get().spawn(async move {
         let plan = context
             .prepare(&source, destination.as_deref())
@@ -706,33 +747,25 @@ pub(in crate::ui) fn finish_asset_change(world: &mut World) {
         return;
     };
     world.remove_resource::<PendingAssetChange>();
-    let result = result.and_then(|(plan, root, source, destination)| {
-        confirm_asset_change(world, plan, &root, &source, destination)
-            .map_err(|error| error.to_string())
-    });
-    if let Err(error) = result {
-        asset_change_error(error);
+    match result {
+        Ok((plan, root, source, destination)) => {
+            confirm_asset_change(world, plan, root, source, destination);
+        }
+        Err(error) => asset_change_error(world, error),
     }
 }
 
-fn asset_change_error(error: String) {
-    rfd::MessageDialog::new()
-        .set_title("Could not change project asset")
-        .set_description(error)
-        .set_level(rfd::MessageLevel::Error)
-        .show();
+fn asset_change_error(world: &mut World, error: String) {
+    crate::dialog::message(world, "Could not change project asset", error);
 }
 
 fn confirm_asset_change(
     world: &mut World,
     plan: crate::project_assets::AssetChange,
-    root: &Path,
-    source: &Path,
+    root: PathBuf,
+    source: PathBuf,
     destination: Option<PathBuf>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::scene_file::{SceneDocuments, close_tab, open_tab, select_tab};
-    use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
-
+) {
     let mut message = match &destination {
         Some(path) => format!("Move {} to {}?", source.display(), path.display()),
         None => format!("Permanently delete {}?", source.display()),
@@ -759,24 +792,40 @@ fn confirm_asset_change(
     }
     if destination.is_none() && (!plan.documents.is_empty() || !plan.models.is_empty()) {
         message.push_str("\n\nRemove these asset references before deleting the file.");
-        MessageDialog::new()
-            .set_title("Asset is referenced")
-            .set_description(message)
-            .show();
-        return Ok(());
+        crate::dialog::message(world, "Asset is referenced", message);
+        return;
     }
     if !plan.open_tabs.is_empty() {
         message.push_str("\n\nAffected open scenes will reload with a fresh undo history.");
     }
-    if MessageDialog::new()
-        .set_title("Project asset change")
-        .set_description(message)
-        .set_buttons(MessageButtons::YesNo)
-        .show()
-        != MessageDialogResult::Yes
-    {
-        return Ok(());
-    }
+    let action = if destination.is_some() {
+        "Move"
+    } else {
+        "Delete"
+    };
+    crate::dialog::ask(
+        world,
+        "Project asset change",
+        message,
+        &[action, "Cancel"],
+        move |world, choice| {
+            if choice == Some(0)
+                && let Err(error) = apply_asset_change(world, plan, &root, &source, destination)
+            {
+                asset_change_error(world, error.to_string());
+            }
+        },
+    );
+}
+
+fn apply_asset_change(
+    world: &mut World,
+    plan: crate::project_assets::AssetChange,
+    root: &Path,
+    source: &Path,
+    destination: Option<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::scene_file::{SceneDocuments, close_tab, open_tab, select_tab};
 
     let active_id = {
         let docs = world.resource::<SceneDocuments>();
@@ -822,38 +871,50 @@ fn confirm_asset_change(
 }
 
 pub(in crate::ui) fn create_scene_asset(_: On<Activate>, mut commands: Commands) {
-    commands.queue(|world: &mut World| {
-        use crate::project_assets::{asset_file, asset_root, create_scene};
-        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            let project = world
-                .get_resource::<ProjectRoot>()
-                .ok_or("No project is open")?;
-            fs::create_dir_all(project.assets(world.get_resource::<ProjectSettings>()))?;
-            let root = asset_root(project, world.get_resource::<ProjectSettings>())?;
-            let Some(path) = rfd::FileDialog::new()
-                .set_title("Create reusable scene")
-                .set_directory(&root)
-                .set_file_name("New Scene.scn.ron")
-                .add_filter("Bevy scene", &["scn.ron"])
-                .save_file()
-            else {
-                return Ok(());
-            };
-            let path = asset_file(&root, path.strip_prefix(&root)?)?;
-            if !path.to_string_lossy().ends_with(".scn.ron") {
-                return Err("Give the scene a .scn.ron extension".into());
-            }
-            create_scene(world, &path)?;
-            crate::scene_file::open_tab(world, &path);
-            Ok(())
-        })();
-        if let Err(error) = result {
-            rfd::MessageDialog::new()
-                .set_title("Could not create scene asset")
-                .set_description(error.to_string())
-                .set_level(rfd::MessageLevel::Error)
-                .show();
+    use crate::project_assets::{asset_file, asset_root, create_scene};
+
+    fn show(world: &mut World, error: &str) {
+        crate::dialog::message(world, "Could not create scene asset", error);
+    }
+    fn assets(world: &World) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let project = world
+            .get_resource::<ProjectRoot>()
+            .ok_or("No project is open")?;
+        let settings = world.get_resource::<ProjectSettings>();
+        fs::create_dir_all(project.assets(settings))?;
+        Ok(asset_root(project, settings)?)
+    }
+    fn create(
+        world: &mut World,
+        root: &Path,
+        path: &Path,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let path = asset_file(root, path.strip_prefix(root)?)?;
+        if !path.to_string_lossy().ends_with(".scn.ron") {
+            return Err("Give the scene a .scn.ron extension".into());
         }
+        create_scene(world, &path)?;
+        crate::scene_file::open_tab(world, &path);
+        Ok(())
+    }
+
+    commands.queue(|world: &mut World| {
+        let root = match assets(world) {
+            Ok(root) => root,
+            Err(error) => return show(world, &error.to_string()),
+        };
+        let picker = rfd::AsyncFileDialog::new()
+            .set_title("Create reusable scene")
+            .set_directory(&root)
+            .set_file_name("New Scene.scn.ron")
+            .add_filter("Bevy scene", &["scn.ron"]);
+        crate::dialog::save_file(world, picker, move |world, path| {
+            if let Some(path) = path
+                && let Err(error) = create(world, &root, &path)
+            {
+                show(world, &error.to_string());
+            }
+        });
     });
 }
 
