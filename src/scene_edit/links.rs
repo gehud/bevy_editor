@@ -32,9 +32,34 @@ pub(crate) fn scene_name(world: &mut World) -> Result<String, Error> {
     let name = name.unwrap_or_default().replace(['/', '\\', ':'], " ");
     Ok(if name.trim().is_empty() {
         "New Scene".into()
+    } else if roots.len() == 1 && world.get::<DynamicWorldRoot>(roots[0].0).is_some() {
+        // A scene with only a link in it is based on the linked one.
+        format!("{name} Variant")
     } else {
         name
     })
+}
+
+/// Writes a scene that is based on another one: it only has a link to it, whose overrides are the
+/// differences.
+pub(crate) fn create_variant(
+    world: &mut World,
+    base: AssetPath<'static>,
+    file: &Path,
+) -> Result<(), Error> {
+    cancel_previews(world);
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let name = Name::new(name.trim_end_matches(".scn.ron").to_owned());
+    let base: Handle<DynamicWorld> = world.resource::<AssetServer>().load(base);
+    // The link is gone before Bevy fills it.
+    let link = world
+        .spawn((name, Transform::default(), DynamicWorldRoot(base)))
+        .id();
+    let entities = EntityHashSet::from_iter([link]);
+    let roots = [(link, Transform::default())];
+    let result = crate::scene_file::save_part(world, &entities, &roots, file);
+    world.despawn(link);
+    result
 }
 
 type Roots = Vec<(Entity, Transform)>;
@@ -338,6 +363,7 @@ mod tests {
             .collect()
     }
 
+    #[track_caller]
     fn wait_for(app: &mut App, condition: impl Fn(&mut World) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !condition(app.world_mut()) {
@@ -589,6 +615,221 @@ mod tests {
         assert_eq!(place(world, part), 8.0);
         save_tab(world, &main).unwrap();
         crate::scene_file::try_open_tab(world, &main).unwrap();
+    }
+
+    #[test]
+    fn components_and_objects_can_be_added_and_removed_on_a_link() {
+        use crate::scene_edit::ComponentAction;
+
+        #[derive(Component, Reflect, Default)]
+        #[reflect(Component, Default)]
+        struct Shield {
+            strength: f32,
+        }
+
+        let project = tempfile::tempdir().unwrap();
+        let (mut app, assets) = project_app(project.path());
+        app.register_type::<Shield>();
+        let world = app.world_mut();
+        let object = world.spawn((Name::new("Body"), Transform::default())).id();
+        world.spawn((
+            Name::new("Hat"),
+            Transform::from_xyz(1.0, 0.0, 0.0),
+            Shield::default(),
+            ChildOf(object),
+        ));
+        world.resource_mut::<Selection>().select(object);
+        let file = assets.join("unit.scn.ron");
+        extract_scene(world, &file, "project://unit.scn.ron".into()).unwrap();
+        let link = world.resource::<Selection>().primary().unwrap();
+        wait_for(&mut app, |world| members(world).len() == 2);
+        let find = |world: &mut World, name: &str| {
+            world
+                .query_filtered::<(Entity, &Name), With<InstanceMember>>()
+                .iter(world)
+                .find_map(|(entity, found)| (found.as_str() == name).then_some(entity))
+        };
+        let shield = TypeId::of::<Shield>();
+        let strength = |world: &World, entity: Option<Entity>| {
+            world.get::<Shield>(entity?).map(|shield| shield.strength)
+        };
+        let world = app.world_mut();
+        let (body, hat) = (find(world, "Body").unwrap(), find(world, "Hat").unwrap());
+        assert!(ComponentAction::Add.commit(world, &[body], shield));
+        let field = SceneField {
+            entity: body,
+            component: shield,
+            path: ".strength".into(),
+            map_keys: Vec::new(),
+        };
+        field.edit(world, Entity::PLACEHOLDER, true, |value| {
+            value.apply(&4.0_f32)
+        });
+        assert!(ComponentAction::Remove.commit(world, &[hat], shield));
+        assert!(world.get::<Shield>(hat).is_none());
+        let kinds = |world: &World, link| {
+            let data = world.get::<InstanceOverrides>(link).unwrap();
+            data.0
+                .iter()
+                .map(|entry| entry.target.kind)
+                .collect::<Vec<_>>()
+        };
+        use crate::scene_instance::OverrideKind::*;
+        assert_eq!(kinds(world, link), [AddedComponent, RemovedComponent]);
+
+        // Undo loads the contents again, because only the file knows the removed component.
+        step_history(world, false);
+        wait_for(&mut app, |world| {
+            let (body, hat) = (find(world, "Body"), find(world, "Hat"));
+            strength(world, hat) == Some(0.0) && strength(world, body) == Some(4.0)
+        });
+        let world = app.world_mut();
+        let hat = find(world, "Hat").unwrap();
+        assert!(SceneEdit::Delete(vec![hat]).commit(world));
+        assert!(find(world, "Hat").is_none());
+        for _ in 0..5 {
+            app.update();
+        }
+        let world = app.world_mut();
+        assert_eq!(kinds(world, link), [AddedComponent, RemovedEntity]);
+        let problems = world.get::<crate::scene_instance::OverrideProblems>(link);
+        assert!(problems.unwrap().0.is_empty());
+
+        let main = assets.join("main.scn.ron");
+        save_tab(world, &main).unwrap();
+        crate::scene_file::close_active_tab(world);
+        crate::scene_file::try_open_tab(world, &main).unwrap();
+        wait_for(&mut app, |world| {
+            let body = find(world, "Body");
+            strength(world, body) == Some(4.0) && find(world, "Hat").is_none()
+        });
+
+        // Applied to the source, the changes are part of the scene.
+        let world = app.world_mut();
+        let body = find(world, "Body").unwrap();
+        let link = world.get::<InstanceMember>(body).unwrap().root;
+        let documents = world.resource::<crate::scene_file::SceneDocuments>();
+        let tab = documents.tabs[documents.active].id;
+        for entry in world.get::<InstanceOverrides>(link).unwrap().clone().0 {
+            crate::scene_file::apply_override_to_source(world, tab, &file, &entry).unwrap();
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("Shield") && !text.contains("Hat"));
+        crate::scene_edit::change_overrides(world, link, |data| data.0.clear());
+        wait_for(&mut app, |world| {
+            let body = find(world, "Body");
+            strength(world, body) == Some(4.0) && find(world, "Hat").is_none()
+        });
+    }
+
+    #[test]
+    fn a_variant_of_a_nested_scene_follows_changes_of_its_sources() {
+        let project = tempfile::tempdir().unwrap();
+        let (mut app, assets) = project_app(project.path());
+        let x = |world: &mut World, name: &str| {
+            world
+                .query_filtered::<(&Name, &Transform), With<InstanceMember>>()
+                .iter(world)
+                .find_map(|(found, place)| (found.as_str() == name).then_some(place.translation.x))
+        };
+        let edit = |world: &mut World, name: &str, path: &str, value: f32| {
+            let entity = world
+                .query::<(Entity, &Name)>()
+                .iter(world)
+                .find_map(|(entity, found)| (found.as_str() == name).then_some(entity));
+            let field = SceneField {
+                entity: entity.unwrap(),
+                component: TypeId::of::<Transform>(),
+                path: path.into(),
+                map_keys: Vec::new(),
+            };
+            field.edit(world, Entity::PLACEHOLDER, true, |old| old.apply(&value));
+        };
+        let y = |world: &mut World, name: &str| {
+            world
+                .query_filtered::<(&Name, &Transform), With<InstanceMember>>()
+                .iter(world)
+                .find_map(|(found, place)| (found.as_str() == name).then_some(place.translation.y))
+        };
+
+        // An enemy with a weapon that is a scene of its own.
+        let world = app.world_mut();
+        let enemy = world.spawn((Name::new("Enemy"), Transform::default())).id();
+        let weapon = world
+            .spawn((Name::new("Weapon"), Transform::default(), ChildOf(enemy)))
+            .id();
+        world.spawn((Name::new("Blade"), Transform::default(), ChildOf(weapon)));
+        world.resource_mut::<Selection>().select(weapon);
+        let weapon_file = assets.join("weapon.scn.ron");
+        extract_scene(world, &weapon_file, "project://weapon.scn.ron".into()).unwrap();
+        let world = app.world_mut();
+        world.resource_mut::<Selection>().select(enemy);
+        let enemy_file = assets.join("enemy.scn.ron");
+        extract_scene(world, &enemy_file, "project://enemy.scn.ron".into()).unwrap();
+        save_tab(world, &assets.join("start.scn.ron")).unwrap();
+        crate::scene_file::close_active_tab(world);
+
+        // The variant moves the blade.
+        let elite_file = assets.join("elite.scn.ron");
+        let base = || AssetPath::from("project://enemy.scn.ron");
+        create_variant(world, base(), &elite_file).unwrap();
+        assert!(create_variant(world, "project://elite.scn.ron".into(), &elite_file).is_err());
+        crate::scene_file::try_open_tab(world, &elite_file).unwrap();
+        wait_for(&mut app, |world| x(world, "Blade").is_some());
+        edit(app.world_mut(), "Blade", ".translation.x", 1.0);
+        save_tab(app.world_mut(), &elite_file).unwrap();
+        crate::scene_file::close_active_tab(app.world_mut());
+
+        // The level uses the variant, and moves the same blade in another direction.
+        let world = app.world_mut();
+        let server = world.resource::<AssetServer>().clone();
+        let elite = DynamicWorldRoot(server.load("project://elite.scn.ron"));
+        world.spawn((Name::new("Boss"), Transform::default(), elite));
+        wait_for(&mut app, |world| x(world, "Blade") == Some(1.0));
+        edit(app.world_mut(), "Blade", ".translation.y", 2.0);
+        let level = assets.join("level.scn.ron");
+        save_tab(app.world_mut(), &level).unwrap();
+
+        // Changes of the sources arrive, but the differences stay.
+        for (file, name, value) in [(&weapon_file, "Blade", 7.0), (&enemy_file, "Enemy", 3.0)] {
+            let world = app.world_mut();
+            crate::scene_file::try_open_tab(world, file).unwrap();
+            let entity = world
+                .query_filtered::<(Entity, &Name), Without<InstanceMember>>()
+                .iter(world)
+                .find_map(|(entity, found)| (found.as_str() == name).then_some(entity));
+            let field = SceneField {
+                entity: entity.unwrap(),
+                component: TypeId::of::<Transform>(),
+                path: ".translation".into(),
+                map_keys: Vec::new(),
+            };
+            let place = Vec3::splat(value);
+            field.edit(world, Entity::PLACEHOLDER, true, |old| old.apply(&place));
+            save_tab(world, file).unwrap();
+            crate::scene_file::close_active_tab(world);
+        }
+        crate::scene_file::try_open_tab(app.world_mut(), &level).unwrap();
+        let z = |world: &mut World| {
+            world
+                .query_filtered::<(&Name, &Transform), With<InstanceMember>>()
+                .iter(world)
+                .any(|(name, place)| name.as_str() == "Blade" && place.translation.z == 7.0)
+        };
+        let check = |world: &mut World| {
+            z(world)
+                && x(world, "Blade") == Some(1.0)
+                && y(world, "Blade") == Some(2.0)
+                && x(world, "Enemy") == Some(3.0)
+        };
+        wait_for(&mut app, check);
+
+        // The same after the level is saved and opened again.
+        let world = app.world_mut();
+        save_tab(world, &level).unwrap();
+        crate::scene_file::close_active_tab(world);
+        crate::scene_file::try_open_tab(world, &level).unwrap();
+        wait_for(&mut app, check);
     }
 
     fn named(world: &mut World, name: &str) -> Vec<Entity> {

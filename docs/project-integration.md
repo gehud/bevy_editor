@@ -323,6 +323,15 @@ models and for links inside links too, where the outermost scene wins. Select th
 see these overrides, to apply one to the file, or to revert it. Lists, maps and enums are overridden as
 a whole. Fields that refer to entities cannot be overridden.
 
+You can also add components to objects inside a link, remove components, and delete objects. The file
+keeps them. Objects that you add to the link itself belong to your scene. Bevy fills a link again when
+its file changes, so objects cannot be added to the parts inside it.
+
+A variant is a scene that only has a link to another scene. Its overrides are the differences, and
+everything else follows the base. Select a scene file in the Assets panel and use **Project → New Scene
+Variant…**, or select a link that you have changed and use **Make Linked Scene…**. Variants can be based
+on other variants.
+
 **Entity → Make Linked Scene…** saves the selected objects as a scene file and puts a link in their
 place. A single object is moved to the origin of the new scene. References between the objects and
 the rest of the scene cannot reach across the file, except references to a single selected object,

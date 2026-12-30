@@ -383,10 +383,7 @@ impl SceneField {
         if final_value {
             if !same(&*edit.before, &*edit.after) {
                 if let (Some(owner), Some(entry)) = (owner, entry) {
-                    super::change_overrides(world, owner, |data| {
-                        data.0.retain(|old| !old.target.is_inside(&entry.target));
-                        data.0.push(entry);
-                    });
+                    super::set_override(world, owner, entry);
                 } else {
                     record(world, HistoryEntry::Field(edit));
                 }

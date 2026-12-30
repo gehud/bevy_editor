@@ -7,7 +7,7 @@ mod deletion;
 mod field;
 mod hierarchy;
 mod links;
-pub(crate) use links::{extract_scene, scene_name, unpack_link};
+pub(crate) use links::{create_variant, extract_scene, scene_name, unpack_link};
 
 use bevy::{
     ecs::entity::{EntityHashMap, MapEntities},
@@ -29,6 +29,7 @@ pub(crate) use hierarchy::{HierarchyDrop, RootOrder};
 use crate::{
     editing::{SceneContent, Selection, belongs_to_scene},
     scene_file::{InactiveScene, SceneDocuments},
+    scene_instance::{FieldOverride, InstanceMember, remove_from_instance},
 };
 
 pub(crate) enum SceneEdit {
@@ -341,6 +342,14 @@ impl SceneEdit {
     }
 
     pub fn commit(self, world: &mut World) -> bool {
+        if let Self::Delete(entities) = &self {
+            let (members, authored): (Vec<_>, Vec<_>) = entities
+                .iter()
+                .partition(|&&entity| world.get::<InstanceMember>(entity).is_some());
+            if !members.is_empty() {
+                return delete_members(world, members, authored);
+            }
+        }
         let authored = match &self {
             Self::Rename(entities, _)
             | Self::ToggleVisibility(entities)
@@ -418,6 +427,39 @@ impl SceneEdit {
         record(world, HistoryEntry::Values(changes));
         true
     }
+}
+
+/// Deletes entities of linked scenes, which is saved as overrides, together with ordinary ones.
+fn delete_members(world: &mut World, members: Vec<Entity>, authored: Vec<Entity>) -> bool {
+    let overrides: Option<Vec<_>> = members
+        .into_iter()
+        .map(|entity| {
+            let owner = world.get::<InstanceMember>(entity)?.owner?;
+            Some((owner, remove_from_instance(world, entity, None)?))
+        })
+        .collect();
+    let Some(overrides) = overrides else {
+        return false;
+    };
+    grouped(world, "Delete objects", |world| {
+        for (owner, entry) in overrides {
+            set_override(world, owner, entry);
+        }
+        if authored.is_empty() || SceneEdit::Delete(authored).commit(world) {
+            Ok(())
+        } else {
+            Err(())
+        }
+    })
+    .is_ok()
+}
+
+/// Adds an override in place of those it includes.
+pub(crate) fn set_override(world: &mut World, owner: Entity, entry: FieldOverride) {
+    change_overrides(world, owner, |data| {
+        data.0.retain(|old| !old.target.is_inside(&entry.target));
+        data.0.push(entry);
+    });
 }
 
 pub(crate) fn change_overrides(

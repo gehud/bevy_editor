@@ -55,10 +55,10 @@ use crate::{
     ProjectRoot,
     editing::{EditorOnly, SceneContent, SceneFilter, Selection, belongs_to_scene},
     scene_edit::{
-        DeletedScene, RootOrder, SceneField, SceneHistory, cancel_previews, change_overrides,
-        quarantine_deleted_children, step_history,
+        ComponentAction, DeletedScene, RootOrder, SceneEdit, SceneField, SceneHistory,
+        cancel_previews, quarantine_deleted_children, set_component, set_override, step_history,
     },
-    scene_instance::{FieldOverride, InstanceOverrides},
+    scene_instance::{FieldOverride, InstanceOverrides, OverrideKind},
 };
 
 pub struct SceneFilePlugin;
@@ -830,10 +830,24 @@ pub(crate) fn apply_override_to_source(
             // The source scene has the inner link, and stores the value as its override.
             let mut entry = entry.clone();
             entry.target = target;
-            change_overrides(world, entity, |data| {
-                data.0.retain(|old| !old.target.is_inside(&entry.target));
-                data.0.push(entry);
-            });
+            set_override(world, entity, entry);
+            return save_tab(world, &path).inspect_err(|_| step_history(world, false));
+        }
+        if entry.target.kind != OverrideKind::Value {
+            let component = entry.component(world);
+            let done = match (entry.target.kind, component) {
+                (OverrideKind::RemovedEntity, _) => SceneEdit::Delete(vec![entity]).commit(world),
+                (OverrideKind::RemovedComponent, Some(component)) => {
+                    ComponentAction::Remove.commit(world, &[entity], component)
+                }
+                (_, Some(_)) => entry
+                    .value(world)
+                    .is_some_and(|value| set_component(world, entity, value.as_ref())),
+                _ => false,
+            };
+            if !done {
+                return Err("The source scene does not allow this change".into());
+            }
             return save_tab(world, &path).inspect_err(|_| step_history(world, false));
         }
         let field = SceneField {

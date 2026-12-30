@@ -82,7 +82,7 @@ Measured on 2026-12-29 on Linux (Wayland, RTX 3050 laptop GPU, 144 Hz display).
 | Check | Result |
 | --- | --- |
 | Code size | 22,828 lines of Rust in `src`, `crates` and `examples` |
-| `cargo test --workspace` | 122 passed, 0 failed on 2026-12-30 |
+| `cargo test --workspace` | 133 passed, 0 failed on 2026-12-30 |
 | `cargo clippy --workspace --all-targets` | No warnings |
 | `cargo fmt --check` on the workspace crates | Clean |
 | Editor on the sample project | Starts and renders |
@@ -433,14 +433,18 @@ Texture compression moved to [M22](#m22-projects-builds-and-export), which proce
 - [x] Turn a link back into ordinary entities. This also works for glTF models.
 - [x] Override any field type, also lists, maps, enums and assets. References to entities cannot be
   overridden yet.
-- [ ] Add and remove components and entities on an instance.
+- [x] Add and remove components on an instance, delete objects in it, and add objects to the link.
+- [ ] Add objects to parts inside an instance, such as a sword to a hand. Bevy despawns them when
+  the source reloads, so the link has to store and restore them.
 - [x] Override parts of glTF models and of scenes nested inside other scenes.
-- [ ] Variants: a scene based on another scene.
+- [x] Variants: a scene based on another scene.
 - [x] A list of all overrides on an instance, to apply or revert individually.
 - [x] Open or edit the source directly from an instance.
 
 **Done when** an enemy scene with a nested weapon, one variant and per-instance changes survives
 edits to its source, a reload and a save.
+
+This works, and a test covers it.
 
 ### M20. 2D and UI
 

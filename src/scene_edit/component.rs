@@ -8,7 +8,13 @@ use bevy::{
     world_serialization::WorldInstance,
 };
 
-use crate::editing::{EditorOnly, SceneContent};
+use crate::{
+    editing::{EditorOnly, SceneContent},
+    scene_instance::{
+        InstanceMember, InstanceOverrides, OverrideKind, add_component, make_override,
+        remove_from_instance,
+    },
+};
 
 use super::{HistoryEntry, cancel_previews, is_active, record};
 
@@ -60,11 +66,67 @@ impl ComponentAction {
     /// Applies the action to every entity it is available for, as one undo step.
     pub fn commit(self, world: &mut World, entities: &[Entity], type_id: TypeId) -> bool {
         cancel_previews(world);
-        let edits: Vec<_> = entities
+        let (members, entities): (Vec<Entity>, Vec<Entity>) = entities
             .iter()
-            .filter_map(|&entity| self.prepare(world, entity, type_id, None))
-            .collect();
-        finish(world, edits)
+            .partition(|&&entity| world.get::<InstanceMember>(entity).is_some());
+        let edit = |world: &mut World| {
+            let edits: Vec<_> = entities
+                .iter()
+                .filter_map(|&entity| self.prepare(world, entity, type_id, None))
+                .collect();
+            finish(world, edits)
+        };
+        if members.is_empty() {
+            return edit(world);
+        }
+        super::grouped(world, "Change components", |world| -> Result<bool, ()> {
+            let mut changed = false;
+            for entity in members {
+                changed |= self.commit_override(world, entity, type_id).is_some();
+            }
+            Ok(edit(world) || changed)
+        }) == Ok(true)
+    }
+
+    /// Changes a component of an entity in a linked scene, for this link only.
+    fn commit_override(self, world: &mut World, entity: Entity, type_id: TypeId) -> Option<()> {
+        let owner = world.get::<InstanceMember>(entity)?.owner?;
+        let registry = world.resource::<AppTypeRegistry>().clone();
+        let registry = registry.read();
+        let registration = registry.get(type_id)?;
+        if !self.available(world.entity(entity), world.components(), registration) {
+            return None;
+        }
+        let name = registration.type_info().type_path();
+        let gone = remove_from_instance(world, entity, Some(name))?;
+        // The opposite of an earlier change only takes that one back.
+        let opposite = match self {
+            Self::Add => Some(OverrideKind::RemovedComponent),
+            Self::Remove => Some(OverrideKind::AddedComponent),
+            Self::Reset => None,
+        };
+        let taken_back = world.get::<InstanceOverrides>(owner).is_some_and(|data| {
+            let mut targets = data.0.iter().map(|old| &old.target);
+            targets.any(|old| old.is_inside(&gone.target) && Some(old.kind) == opposite)
+        });
+        if taken_back {
+            super::change_overrides(world, owner, |data| {
+                data.0.retain(|old| !old.target.is_inside(&gone.target));
+            });
+            return Some(());
+        }
+        let entry = if matches!(self, Self::Remove) {
+            gone
+        } else {
+            let value = registration.data::<ReflectDefault>()?.default();
+            if matches!(self, Self::Add) {
+                add_component(world, entity, value.as_partial_reflect())?
+            } else {
+                make_override(world, entity, type_id, (&[], ""), value.as_ref())?
+            }
+        };
+        super::set_override(world, owner, entry);
+        Some(())
     }
 
     fn prepare(

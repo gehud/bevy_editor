@@ -46,6 +46,26 @@ pub struct OverrideTarget {
     pub component: String,
     pub field: String,
     value_type: String,
+    #[serde(default, skip_serializing_if = "OverrideKind::is_value")]
+    pub kind: OverrideKind,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OverrideKind {
+    /// A field has another value.
+    #[default]
+    Value,
+    /// The entity has a component that it does not have in the file.
+    AddedComponent,
+    RemovedComponent,
+    /// The entity and everything below it is gone.
+    RemovedEntity,
+}
+
+impl OverrideKind {
+    fn is_value(&self) -> bool {
+        *self == Self::Value
+    }
 }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
@@ -197,8 +217,24 @@ pub fn make_override(
     }
     let whole = read_field(world, entity, component, &[], "")?;
     let registry = world.resource::<AppTypeRegistry>().read();
+    let component_path = registry.get(component)?.type_info().type_path().to_owned();
+    // The file has no values for a component that was added here, so all of them are saved.
+    let added = world
+        .get::<InstanceMember>(entity)
+        .and_then(|member| world.get::<InstanceOverrides>(member.owner?))
+        .is_some_and(|data| {
+            data.0.iter().any(|entry| {
+                entry.target.kind == OverrideKind::AddedComponent
+                    && entry.target.component == component_path
+                    && entry.target.path() == path_to
+            })
+        });
     let start = map_keys.first().map_or(path, |key| key.path.as_str());
-    let field = override_path(whole.as_partial_reflect(), start);
+    let field = if added {
+        ""
+    } else {
+        override_path(whole.as_partial_reflect(), start)
+    };
     let container;
     let value = if map_keys.is_empty() && field.len() == path.len() {
         value
@@ -228,18 +264,68 @@ pub fn make_override(
     if !supports_override(value.as_partial_reflect(), &registry) {
         return None;
     }
-    let component = registry.get(component)?.type_info().type_path().to_owned();
     Some(FieldOverride {
         target: OverrideTarget {
-            component,
+            component: component_path,
             field: field.to_owned(),
             value_type: value.get_represented_type_info()?.type_path().to_owned(),
+            kind: if added {
+                OverrideKind::AddedComponent
+            } else {
+                OverrideKind::Value
+            },
             ..OverrideTarget::at(path_to)
         },
-        source_name: world
-            .get::<Name>(entity)
-            .map(|name| name.as_str().to_owned()),
+        source_name: name_of(world, entity),
         value: write_value(value.as_partial_reflect(), &registry)?,
+    })
+}
+
+fn name_of(world: &World, entity: Entity) -> Option<String> {
+    let name = world.get::<Name>(entity)?;
+    Some(name.as_str().to_owned())
+}
+
+/// The override that adds a component with this value.
+pub fn add_component(
+    world: &World,
+    entity: Entity,
+    value: &dyn PartialReflect,
+) -> Option<FieldOverride> {
+    let path = source_path(|entity| world.get(entity).copied(), entity)?;
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let ty = value.get_represented_type_info()?.type_path();
+    supports_override(value, &registry).then_some(())?;
+    Some(FieldOverride {
+        target: OverrideTarget {
+            component: ty.to_owned(),
+            value_type: ty.to_owned(),
+            kind: OverrideKind::AddedComponent,
+            ..OverrideTarget::at(path)
+        },
+        source_name: name_of(world, entity),
+        value: write_value(value, &registry)?,
+    })
+}
+
+/// The override that removes a component with this type path, or the whole entity.
+pub fn remove_from_instance(
+    world: &World,
+    entity: Entity,
+    component: Option<&str>,
+) -> Option<FieldOverride> {
+    let path = source_path(|entity| world.get(entity).copied(), entity)?;
+    Some(FieldOverride {
+        target: OverrideTarget {
+            component: component.unwrap_or_default().to_owned(),
+            kind: match component {
+                Some(_) => OverrideKind::RemovedComponent,
+                None => OverrideKind::RemovedEntity,
+            },
+            ..OverrideTarget::at(path)
+        },
+        source_name: name_of(world, entity),
+        value: String::new(),
     })
 }
 
@@ -267,6 +353,7 @@ impl OverrideTarget {
             component: String::new(),
             field: String::new(),
             value_type: String::new(),
+            kind: OverrideKind::Value,
         }
     }
 
@@ -287,12 +374,16 @@ impl OverrideTarget {
             component: self.component.clone(),
             field: self.field.clone(),
             value_type: self.value_type.clone(),
+            kind: self.kind,
             ..Self::at(self.inside.clone())
         })
     }
 
     /// Whether this value is the other one or a part of it.
     pub fn is_inside(&self, other: &Self) -> bool {
+        if other.kind == OverrideKind::RemovedEntity {
+            return self.path().starts_with(&other.path());
+        }
         self.source == other.source
             && self.inside == other.inside
             && self.component == other.component
@@ -405,6 +496,39 @@ impl FieldOverride {
     }
 
     fn apply(&self, world: &mut World, entity: Entity) -> bool {
+        match self.target.kind {
+            OverrideKind::Value => self.apply_value(world, entity),
+            OverrideKind::AddedComponent => {
+                let (Some(component), Some(value)) = (self.component(world), self.value(world))
+                else {
+                    return false;
+                };
+                let registry = world.resource::<AppTypeRegistry>().clone();
+                let registry = registry.read();
+                let Some(component) = registry.get_type_data::<ReflectComponent>(component) else {
+                    return false;
+                };
+                let mut entity = world.entity_mut(entity);
+                component.insert(&mut entity, value.as_partial_reflect(), &registry);
+                true
+            }
+            OverrideKind::RemovedComponent => {
+                let id = self
+                    .component(world)
+                    .and_then(|component| world.components().get_id(component));
+                if let Some(id) = id {
+                    world.entity_mut(entity).remove_by_id(id);
+                }
+                id.is_some()
+            }
+            OverrideKind::RemovedEntity => {
+                world.entity_mut(entity).despawn();
+                true
+            }
+        }
+    }
+
+    fn apply_value(&self, world: &mut World, entity: Entity) -> bool {
         let (Some(component), Some(value)) = (self.component(world), self.value(world)) else {
             return false;
         };
@@ -433,7 +557,17 @@ pub fn replace_overrides(world: &mut World, root: Entity, value: &InstanceOverri
         if value.0.iter().any(|other| other.target == entry.target) {
             continue;
         }
-        let Ok(entity) = live_target(world, root, &entry.target.path()) else {
+        let path = entry.target.path();
+        if entry.target.kind != OverrideKind::Value {
+            // Only the file has what was there before.
+            if let Some((_, links)) = path.split_last()
+                && let Ok(link) = live_target(world, root, links)
+            {
+                spawn_again(world, link);
+            }
+            continue;
+        }
+        let Ok(entity) = live_target(world, root, &path) else {
             continue;
         };
         // The other overrides of the component are applied again to the value of the file.
@@ -463,6 +597,16 @@ pub fn replace_overrides(world: &mut World, root: Entity, value: &InstanceOverri
     }
     sync_overrides(world);
     true
+}
+
+/// Makes Bevy replace the contents of a link. Its overrides then apply to the new entities.
+fn spawn_again(world: &mut World, link: Entity) {
+    if let Some(mut root) = world.get_mut::<DynamicWorldRoot>(link) {
+        root.set_changed();
+    }
+    if let Some(mut root) = world.get_mut::<WorldAssetRoot>(link) {
+        root.set_changed();
+    }
 }
 
 pub fn sync_overrides(world: &mut World) {
@@ -506,6 +650,8 @@ pub fn sync_overrides(world: &mut World) {
                         .push((root, entry));
                 }
                 Err(true) => {}
+                // It is gone, as it should be.
+                Err(false) if entry.target.kind == OverrideKind::RemovedEntity => {}
                 Err(false) => missing.push(entry.target),
             }
         }
@@ -517,7 +663,7 @@ pub fn sync_overrides(world: &mut World) {
             _ => {
                 let overrides = component.overrides.iter();
                 overrides
-                    .map(|(_, entry)| entry.apply(world, key.0))
+                    .map(|(_, entry)| world.get_entity(key.0).is_ok() && entry.apply(world, key.0))
                     .collect()
             }
         };

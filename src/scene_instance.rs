@@ -3,9 +3,9 @@
 pub(crate) use bevy_editor_runtime::{
     instance::{restore_instance_references, save_instance_references, stop_recursive_instances},
     overrides::{
-        FieldOverride, InstanceMember, InstanceOverrides, OverrideProblems, OverrideTarget,
-        can_override, is_project_link, make_override, replace_overrides, source_path,
-        supports_override, sync_overrides,
+        FieldOverride, InstanceMember, InstanceOverrides, OverrideKind, OverrideProblems,
+        OverrideTarget, add_component, can_override, is_project_link, make_override,
+        remove_from_instance, replace_overrides, source_path, supports_override, sync_overrides,
     },
 };
 

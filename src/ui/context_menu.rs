@@ -31,6 +31,7 @@ const ENTITY: &[&str] = &[
 const SCENE: &[&str] = &["bevy.add-entity", "bevy.paste", "bevy.select-all"];
 
 pub(super) const ASSET: &[&str] = &[
+    "bevy.new-variant",
     "bevy.find-asset-uses",
     "bevy.rename-asset",
     "bevy.move-asset",

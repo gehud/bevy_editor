@@ -87,7 +87,7 @@ pub(super) use import::{
     refresh_asset_preview, replace_shown_asset, select_asset, sync_import_settings,
 };
 pub(crate) use import::{import_files, import_folder, show_asset};
-pub(crate) use instances::{extract_scene, unpack_link};
+pub(crate) use instances::{extract_scene, new_variant, unpack_link};
 
 pub(super) fn register_extensions(app: &mut App) {
     app.register_asset_preview::<WorldAsset, _>(|server, path| {
@@ -519,7 +519,10 @@ pub(crate) fn pick_component(world: &mut World) {
         .entities()
         .iter()
         .copied()
-        .filter(|&entity| world.get::<InstanceMember>(entity).is_none())
+        .filter(|&entity| {
+            let member = world.get::<InstanceMember>(entity);
+            member.is_none_or(|member| member.owner.is_some())
+        })
         .collect();
     if targets.is_empty() {
         return crate::dialog::message(world, "Add Component", "Select an entity first.");
@@ -750,7 +753,9 @@ fn card(
         icons::CHEVRON_DOWN
     };
     let toggle = CardToggle(type_id.unwrap_or(TypeId::of::<()>()));
-    let actions: Box<dyn Scene> = if let Some(type_id) = type_id.filter(|_| member.is_none()) {
+    let actions: Box<dyn Scene> = if let Some(type_id) =
+        type_id.filter(|_| member.is_none_or(|member| member.owner.is_some()))
+    {
         let target = CardActions {
             entity: entity.id(),
             type_id,

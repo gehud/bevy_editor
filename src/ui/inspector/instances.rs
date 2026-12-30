@@ -1,5 +1,7 @@
 //! Source and field-override actions for the Inspector.
 
+use std::path::Path;
+
 use bevy::{
     asset::AssetPath, input_focus::tab_navigation::TabIndex, prelude::*, ui::InteractionDisabled,
     ui_widgets::Activate,
@@ -10,8 +12,8 @@ use crate::{
     scene_edit::{self, cancel_previews, change_overrides},
     scene_file::{SceneDocuments, apply_override_to_source, try_open_tab},
     scene_instance::{
-        InstanceMember, InstanceOverrides, OverrideProblems, OverrideTarget, can_override,
-        is_project_link, scene_asset_file, source_path,
+        InstanceMember, InstanceOverrides, OverrideKind, OverrideProblems, OverrideTarget,
+        can_override, is_project_link, scene_asset_file, source_path,
     },
     ui::{
         icons,
@@ -107,10 +109,12 @@ impl InstanceView {
                 .rsplit("::")
                 .next()
                 .unwrap_or(&target.component);
-            let status = if *missing {
-                "Missing source field"
-            } else {
-                "Override"
+            let status = match target.kind {
+                _ if *missing => "Missing in the source",
+                OverrideKind::Value => "Override",
+                OverrideKind::AddedComponent => "Added",
+                OverrideKind::RemovedComponent => "Removed",
+                OverrideKind::RemovedEntity => "Deleted",
             };
             let caption = if self.member.is_none() {
                 let name = source_name.clone().unwrap_or_else(|| {
@@ -118,7 +122,11 @@ impl InstanceView {
                         .file_id()
                         .map_or_else(|| "Unnamed".into(), |id| format!("Entity {id}"))
                 });
-                format!("{status} · {name} · {component}{}", target.field)
+                let field = match target.kind {
+                    OverrideKind::RemovedEntity => String::new(),
+                    _ => format!(" · {component}{}", target.field),
+                };
+                format!("{status} · {name}{field}")
             } else {
                 format!("{status} · {component}{}", target.field)
             };
@@ -219,19 +227,60 @@ impl InstanceAction {
 
 /// Asks for a file name and moves the selection to a scene of its own.
 pub(crate) fn extract_scene(world: &mut World) {
-    use crate::project_assets::{asset_file, relative_to};
-    const TITLE: &str = "Could not make a linked scene";
+    const ERROR: &str = "Could not make a linked scene";
+    match scene_edit::scene_name(world) {
+        Ok(name) => save_scene(
+            world,
+            "Make a linked scene",
+            ERROR,
+            &name,
+            scene_edit::extract_scene,
+        ),
+        Err(error) => crate::dialog::message(world, ERROR, error.to_string()),
+    }
+}
 
-    let start = |world: &mut World| -> Result<_, Box<dyn std::error::Error>> {
-        let name = scene_edit::scene_name(world)?;
-        Ok((name, super::project_assets_folder(world)?))
+/// Asks for a file name and makes a scene there that is based on the selected scene file.
+pub(crate) fn new_variant(world: &mut World) {
+    const ERROR: &str = "Could not make a variant";
+    let base = world.resource::<super::AssetSelection>().path().cloned();
+    let name = base.as_ref().and_then(|base| {
+        let name = base.path().file_name()?.to_str()?;
+        name.strip_suffix(".scn.ron").map(ToOwned::to_owned)
+    });
+    let Some((base, name)) = base.zip(name) else {
+        return crate::dialog::message(world, ERROR, "Select a scene file in the Assets panel.");
     };
-    let (name, root) = match start(world) {
-        Ok(start) => start,
-        Err(error) => return crate::dialog::message(world, TITLE, error.to_string()),
+    save_scene(
+        world,
+        "Make a variant",
+        ERROR,
+        &format!("{name} Variant"),
+        move |world, file, _| {
+            scene_edit::create_variant(world, base, file)?;
+            try_open_tab(world, file)
+        },
+    );
+}
+
+type SceneResult = Result<(), Box<dyn std::error::Error>>;
+
+/// Asks for the file of a new scene in the project.
+fn save_scene(
+    world: &mut World,
+    title: &'static str,
+    error_title: &'static str,
+    name: &str,
+    write: impl FnOnce(&mut World, &Path, AssetPath<'static>) -> SceneResult + Send + Sync + 'static,
+) {
+    use crate::project_assets::{asset_file, relative_to};
+
+    let root = match super::project_assets_folder(world) {
+        Ok(root) => root,
+        Err(error) => return crate::dialog::message(world, error_title, error.to_string()),
     };
     let picker = rfd::AsyncFileDialog::new()
-        .set_title("Make a linked scene")
+        .set_title(title)
         .set_directory(&root)
         .set_file_name(format!("{name}.scn.ron"))
         .add_filter("Bevy scene", &["scn.ron"]);
@@ -246,10 +295,10 @@ pub(crate) fn extract_scene(world: &mut World) {
             let relative = relative_to(&root, &path)?;
             let file = asset_file(&root, &relative)?;
             let asset = AssetPath::from_path_buf(relative).with_source(PROJECT_ASSET_SOURCE);
-            scene_edit::extract_scene(world, &file, asset)
+            write(world, &file, asset)
         })();
         if let Err(error) = result {
-            crate::dialog::message(world, TITLE, error.to_string());
+            crate::dialog::message(world, error_title, error.to_string());
         }
     });
 }

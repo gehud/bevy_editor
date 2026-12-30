@@ -70,7 +70,8 @@ pub(crate) use hierarchy::{
     delete_selection, rename_selection, select_all, toggle_selected_visibility,
 };
 pub(crate) use inspector::{
-    extract_scene, import_files, import_folder, new_asset, pick_component, show_asset, unpack_link,
+    extract_scene, import_files, import_folder, new_asset, new_variant, pick_component, show_asset,
+    unpack_link,
 };
 pub(crate) use new_entity::{PRESETS, pick_new_entity};
 pub(crate) use project_menu::{
