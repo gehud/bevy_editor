@@ -1,4 +1,4 @@
-//! Runs games made with Bevy Editor: project settings, scene files, linked scenes with overrides,
+//! Runs games made with Bevy Editor: project settings, scene files, asset files, linked scenes with overrides,
 //! and transform clips. A shipped game needs this crate, and not the editor.
 //!
 //! The public API is what this page lists. Hidden modules are shared with the editor and can change
@@ -9,6 +9,8 @@ mod loader;
 
 #[doc(hidden)]
 pub mod animation;
+#[doc(hidden)]
+pub mod asset_file;
 #[doc(hidden)]
 pub mod check;
 #[doc(hidden)]
@@ -43,6 +45,7 @@ use std::path::Path;
 use bevy::prelude::*;
 
 pub use animation::{TransformClip, TransformKeyframe};
+pub use asset_file::{AssetFileExt, FileAsset};
 pub use compat::SceneCompatibilityExt;
 pub use environment::{SceneEnvironment, Sky, SkyImage};
 #[doc(hidden)]

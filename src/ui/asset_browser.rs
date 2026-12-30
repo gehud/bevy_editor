@@ -35,7 +35,7 @@ use super::{
     icons,
     inspector::{
         AssetTarget, activate_asset, asset_menu, create_scene_asset, import_source,
-        new_material_button, select_asset,
+        new_asset_button, select_asset,
     },
     style::{HoverBackground, colors, icon_sq, ink, label},
     widgets::{search_field, wide_button},
@@ -271,10 +271,10 @@ pub(super) fn asset_browser_content() -> impl Scene {
                 TabIndex(0)
                 on(create_scene_asset)
                 --
-                @wide_button(icons::FILE, "New Material…")
+                @wide_button(icons::FILE, "New Asset…")
                 Node { flex_grow: 0.0, width: Val::Auto }
                 TabIndex(0)
-                on(new_material_button)
+                on(new_asset_button)
                 --
                 @wide_button(icons::FILE, "Import…")
                 Node { flex_grow: 0.0, width: Val::Auto }

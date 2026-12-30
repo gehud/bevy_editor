@@ -46,7 +46,7 @@ pub(super) const ASSET_FOLDER: &[&str] = &[
 /// For the empty space of the Assets panel.
 pub(super) const ASSETS: &[&str] = &[
     "bevy.new-asset-folder",
-    "bevy.new-material",
+    "bevy.new-asset",
     "bevy.import",
     "bevy.import-folder",
     "bevy.report-assets",

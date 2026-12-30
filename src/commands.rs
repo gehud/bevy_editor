@@ -398,10 +398,10 @@ pub(crate) fn register(extensions: &mut Extensions) {
         ),
         (
             "Project",
-            "bevy.new-material",
-            "New Material…",
+            "bevy.new-asset",
+            "New Asset…",
             None,
-            ui::new_material,
+            ui::new_asset,
         ),
         (
             "Project",

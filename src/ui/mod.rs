@@ -69,7 +69,7 @@ pub(crate) use hierarchy::SceneTreeRows;
 pub(crate) use hierarchy::{
     delete_selection, rename_selection, select_all, toggle_selected_visibility,
 };
-pub(crate) use inspector::{import_files, import_folder, new_material, pick_component, show_asset};
+pub(crate) use inspector::{import_files, import_folder, new_asset, pick_component, show_asset};
 pub(crate) use new_entity::{PRESETS, pick_new_entity};
 pub(crate) use project_menu::{
     EditorRoot, check_scenes, open_project_settings, reset_dock, show_console, show_panel,
@@ -285,7 +285,7 @@ impl Plugin for EditorUiPlugin {
                         inspector::finish_source_import,
                         inspector::sync_import_settings,
                         (asset_files::follow_selection, asset_files::show_marks).chain(),
-                        (inspector::sync_material_fields, crate::material::sync).chain(),
+                        (inspector::sync_asset_fields, crate::asset_file::sync).chain(),
                         inspector::refresh_asset_preview,
                         inspector::render_preview_models,
                         inspector::sync_inspector,

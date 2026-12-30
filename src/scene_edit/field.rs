@@ -98,7 +98,7 @@ impl SceneField {
         drop(registry);
         let asset = path.map(|path| {
             let mut builder = world.resource::<AssetServer>().load_builder();
-            if crate::material::is_data_texture(world, &self) {
+            if crate::asset_file::is_data_texture(world, &self) {
                 builder = builder.with_settings(bevy_editor_runtime::material::linear);
             }
             builder.load_erased(handle.asset_type_id(), path)

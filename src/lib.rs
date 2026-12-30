@@ -4,6 +4,7 @@
 //! call [`run`] from their binary. With `--editor` the process starts the editor; without it, the
 //! game. The editor's Play button launches the same binary without that argument.
 
+mod asset_file;
 mod assets;
 mod benchmark;
 mod commands;
@@ -63,7 +64,6 @@ impl Plugin for EditorPlugin {
             let root = root.canonicalize().unwrap_or_else(|_| root.clone());
             app.insert_resource(ProjectRoot(root));
         }
-        app.register_type::<material::MaterialDraft>();
         app.init_resource::<console::ConsoleLog>()
             .init_resource::<game_session::GameSession>();
         ui::panels::register_builtin_panels(app);

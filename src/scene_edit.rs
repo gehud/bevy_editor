@@ -365,8 +365,8 @@ pub(crate) fn change_overrides(
 fn record(world: &mut World, entry: HistoryEntry) {
     let entry = match entry {
         // A material file has its own history.
-        HistoryEntry::Field(change) if crate::material::is_draft(world, change.entity()) => {
-            return crate::material::record(world, change);
+        HistoryEntry::Field(change) if crate::asset_file::is_draft(world, change.entity()) => {
+            return crate::asset_file::record(world, change);
         }
         entry => entry,
     };
@@ -489,7 +489,7 @@ impl TransformPreview {
 
 pub(crate) fn step_history(world: &mut World, redo: bool) {
     cancel_previews(world);
-    if crate::material::step(world, redo) {
+    if crate::asset_file::step(world, redo) {
         return;
     }
     world.resource_scope(|world, mut documents: Mut<SceneDocuments>| {
@@ -581,7 +581,7 @@ fn is_authored(world: &World, entity: Entity) -> bool {
 
 fn is_active(world: &World, entity: Entity) -> bool {
     world.get_entity(entity).is_ok_and(|entity| {
-        (belongs_to_scene(entity) || entity.contains::<crate::material::MaterialDraft>())
+        (belongs_to_scene(entity) || entity.contains::<crate::asset_file::OpenAsset>())
             && !entity.contains::<InactiveScene>()
             && !entity.contains::<DeletedScene>()
             && !entity.contains::<bevy::ecs::entity_disabling::Disabled>()

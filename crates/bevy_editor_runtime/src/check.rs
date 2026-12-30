@@ -8,6 +8,7 @@ use std::{
 use bevy::{
     app::PluginGroup,
     prelude::*,
+    reflect::TypeRegistry,
     render::{
         RenderPlugin,
         settings::{RenderCreation, WgpuSettings},
@@ -17,8 +18,8 @@ use bevy::{
 };
 
 use crate::{
+    asset_file::AssetFile,
     compat::{MissingComponents, PathCollector},
-    material::is_material,
     overrides::{FieldOverride, InstanceOverrides},
     project::{PROJECT_ASSET_SOURCE, ProjectSettings, register_asset_sources},
     scene::{attach_overrides, decode_with, register_scene_loader},
@@ -33,20 +34,22 @@ pub struct SceneProblems {
     pub problems: Vec<String>,
 }
 
-/// Reads every scene and material in the project. Returns the number of files and those with problems.
+/// Reads every scene and asset file in the project. Returns the number of files and those with problems.
 pub fn check_scenes(world: &World, root: &Path) -> io::Result<(usize, Vec<SceneProblems>)> {
     let settings = world
         .get_resource::<ProjectSettings>()
         .cloned()
         .unwrap_or_default();
     let mut scenes = Vec::new();
-    find_scenes(root, &mut scenes)?;
+    let registry = world.resource::<AppTypeRegistry>();
+    find_scenes(root, &registry.read(), &mut scenes)?;
     scenes.sort();
     let mut found = Vec::new();
     for path in &scenes {
         let bytes = fs::read(path)?;
-        let problems = if is_material(path) {
-            check_material(world, root, &settings, &bytes)
+        let file = AssetFile::find(&registry.read(), path);
+        let problems = if let Some(file) = file {
+            check_asset(world, &file, root, &settings, &bytes)
         } else {
             check(world, root, &settings, &bytes)
         };
@@ -105,15 +108,16 @@ fn check(world: &World, root: &Path, settings: &ProjectSettings, bytes: &[u8]) -
     problems
 }
 
-fn check_material(
+fn check_asset(
     world: &World,
+    file: &AssetFile,
     root: &Path,
     settings: &ProjectSettings,
     bytes: &[u8],
 ) -> Vec<String> {
     let mut paths = PathCollector::default();
     let registry = world.resource::<AppTypeRegistry>().read();
-    match crate::material::decode(&registry, bytes, &mut paths) {
+    match file.decode(&registry, bytes, &mut paths) {
         Ok(_) => missing_assets(root, settings, paths),
         Err(error) => vec![error],
     }
@@ -138,18 +142,22 @@ fn missing_assets(
     problems
 }
 
-fn find_scenes(folder: &Path, scenes: &mut Vec<PathBuf>) -> io::Result<()> {
+fn find_scenes(
+    folder: &Path,
+    registry: &TypeRegistry,
+    scenes: &mut Vec<PathBuf>,
+) -> io::Result<()> {
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
         let kind = entry.file_type()?;
         if kind.is_dir() && !name.starts_with('.') && name != "target" {
-            find_scenes(&entry.path(), scenes)?;
+            find_scenes(&entry.path(), registry, scenes)?;
         } else if kind.is_file()
             && (name.ends_with(".scn.ron")
                 || name.ends_with(".scn")
-                || is_material(Path::new(&*name)))
+                || AssetFile::find(registry, Path::new(&*name)).is_some())
         {
             scenes.push(entry.path());
         }
@@ -204,7 +212,10 @@ pub fn check_from_command_line(root: &Path, shared: impl Plugin) -> Result<AppEx
                 println!("  {problem}");
             }
         }
-        println!("Checked {count} scenes. {} have problems.", found.len());
+        println!(
+            "Checked {count} scenes and asset files. {} have problems.",
+            found.len()
+        );
         Ok(found.is_empty())
     })();
     Ok(match result {

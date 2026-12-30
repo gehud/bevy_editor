@@ -13,9 +13,10 @@ use std::{
 use bevy::{
     asset::{AssetPath, HandleReference, LoadFromPath, UntypedHandle, uuid::Uuid},
     prelude::*,
+    reflect::TypeRegistry,
 };
 
-use bevy_editor_runtime::material::{self, is_material};
+use bevy_editor_runtime::asset_file::AssetFile;
 
 use crate::{
     ProjectRoot,
@@ -330,7 +331,7 @@ pub(crate) struct AssetChange {
     root: PathBuf,
     project: PathBuf,
     tabs: Vec<DocumentState>,
-    /// Scenes, materials and settings that refer to the assets.
+    /// Scenes, asset files and settings that refer to the assets.
     pub(crate) documents: Vec<PathBuf>,
     pub(crate) models: Vec<PathBuf>,
     /// Files that could not be parsed, but do not mention the assets.
@@ -403,7 +404,7 @@ impl AssetChangeContext {
             mut renames,
             new_folders,
             old_folders,
-        } = expand(&root, changes)?;
+        } = expand(&root, changes, &self.registry.read())?;
         let deleting = moves.values().any(Option::is_none);
         let moving = |path: &Path| moves.get(path.strip_prefix(&root).ok()?);
         let asset =
@@ -417,11 +418,11 @@ impl AssetChangeContext {
         let mut removed = Vec::new();
         let mut reload = BTreeSet::new();
         let mut paths = BTreeSet::new();
-        collect_files(&project, &mut paths, |path| {
-            is_scene(path) || is_material(path)
+        collect_files(&project, &mut paths, &|path| {
+            is_scene(path) || AssetFile::find(&self.registry.read(), path).is_some()
         })?;
         paths.extend(tabs.iter().filter_map(|tab| tab.path.clone()));
-        collect_files(&root, &mut paths, gltf::is_model)?;
+        collect_files(&root, &mut paths, &gltf::is_model)?;
         let mut models = Vec::new();
         let mut mapper = AssetPathChange::new(moves.clone());
         let mut rewritten_files = BTreeSet::new();
@@ -433,12 +434,13 @@ impl AssetChangeContext {
             let original = read_regular(&path)?.ok_or("A file disappeared during indexing")?;
             mapper.reset();
             let is_model = gltf::is_model(&path);
+            let format = AssetFile::find(&self.registry.read(), &path);
             let result = if is_model {
                 let old = path.strip_prefix(&root)?.to_owned();
                 let new = target.cloned().flatten().unwrap_or_else(|| old.clone());
                 gltf::rewrite(&original, &asset(old), &asset(new), &mut mapper)
-            } else if is_material(&path) {
-                rewrite_material(&self.registry, &original, &mut mapper)
+            } else if let Some(format) = &format {
+                rewrite_asset_file(format, &self.registry, &original, &mut mapper)
             } else {
                 rewrite_asset_paths(&self.registry, &original, &mut mapper)
             };
@@ -516,7 +518,7 @@ impl AssetChangeContext {
             .collect();
         if !modules.is_empty() {
             let mut paths = BTreeSet::new();
-            collect_files(&root, &mut paths, is_shader)?;
+            collect_files(&root, &mut paths, &is_shader)?;
             for path in paths {
                 if moving(&path) != Some(&None) && imports_any(&fs::read(&path)?, &modules) {
                     shaders.push(path);
@@ -572,7 +574,12 @@ struct Expanded {
     old_folders: Vec<PathBuf>,
 }
 
-fn expand(root: &Path, changes: &[(PathBuf, Option<PathBuf>)]) -> Result<Expanded, Error> {
+fn expand(
+    root: &Path,
+    changes: &[(PathBuf, Option<PathBuf>)],
+    registry: &TypeRegistry,
+) -> Result<Expanded, Error> {
+    let format = |path: &Path| AssetFile::find(registry, path).map(|file| file.type_id);
     let mut all = Expanded::default();
     let mut targets = BTreeSet::new();
     for (source, destination) in changes {
@@ -605,7 +612,7 @@ fn expand(root: &Path, changes: &[(PathBuf, Option<PathBuf>)]) -> Result<Expande
             if destination.as_ref().is_some_and(|to| {
                 source.extension() != to.extension()
                     || is_scene(source) != is_scene(to)
-                    || is_material(source) != is_material(to)
+                    || format(source) != format(to)
             }) {
                 return Err("Keep the asset's file extension".into());
             }
@@ -719,7 +726,7 @@ pub(crate) struct AssetUses {
 }
 
 impl AssetUses {
-    /// Prepares a scan of all scenes, materials and glTF models, to run in the background.
+    /// Prepares a scan of all scenes, asset files and glTF models, to run in the background.
     pub fn scan(world: &World) -> Result<impl FnOnce() -> Result<Self, String> + use<>, Error> {
         let project = world
             .get_resource::<ProjectRoot>()
@@ -744,10 +751,10 @@ impl AssetUses {
         registry: &AppTypeRegistry,
     ) -> Result<Self, Error> {
         let mut uses = Self { root, ..default() };
-        collect_files(&uses.root, &mut uses.files, |_| true)?;
+        collect_files(&uses.root, &mut uses.files, &|_| true)?;
         let mut sources = BTreeSet::new();
-        collect_files(project, &mut sources, |path| {
-            is_scene(path) || is_material(path)
+        collect_files(project, &mut sources, &|path| {
+            is_scene(path) || AssetFile::find(&registry.read(), path).is_some()
         })?;
         sources.extend(
             uses.files
@@ -758,12 +765,13 @@ impl AssetUses {
         for file in sources {
             let mut mapper = AssetPathChange::new(BTreeMap::new());
             let bytes = fs::read(&file)?;
+            let format = AssetFile::find(&registry.read(), &file);
             let result = if gltf::is_model(&file) {
                 let path = AssetPath::from_path_buf(file.strip_prefix(&uses.root)?.to_owned())
                     .with_source(PROJECT_ASSET_SOURCE);
                 gltf::rewrite(&bytes, &path, &path, &mut mapper)
-            } else if is_material(&file) {
-                rewrite_material(registry, &bytes, &mut mapper)
+            } else if let Some(format) = &format {
+                rewrite_asset_file(format, registry, &bytes, &mut mapper)
             } else {
                 rewrite_asset_paths(registry, &bytes, &mut mapper)
             };
@@ -813,18 +821,19 @@ impl AssetUses {
     }
 }
 
-/// Changes the textures a material refers to. Returns `None` if nothing changed.
-fn rewrite_material(
+/// Changes the assets that an asset file refers to. Returns `None` if nothing changed.
+fn rewrite_asset_file(
+    file: &AssetFile,
     registry: &AppTypeRegistry,
     bytes: &[u8],
     mapper: &mut AssetPathChange,
 ) -> Result<Option<Vec<u8>>, Error> {
     let registry = registry.read();
-    let material = material::decode(&registry, bytes, mapper)?;
+    let asset = file.decode(&registry, bytes, mapper)?;
     if !mapper.has_replacement() {
         return Ok(None);
     }
-    let text = mapper.restore_paths(material::encode(&registry, &material)?)?;
+    let text = mapper.restore_paths(file.encode(&registry, asset.as_ref())?)?;
     Ok(Some(text.into_bytes()))
 }
 
@@ -853,7 +862,7 @@ fn imports_any(bytes: &[u8], modules: &[&str]) -> bool {
 fn collect_files(
     root: &Path,
     paths: &mut BTreeSet<PathBuf>,
-    matches: fn(&Path) -> bool,
+    matches: &dyn Fn(&Path) -> bool,
 ) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -1160,6 +1169,7 @@ mod tests {
             .register_asset_reflect::<StandardMaterial>()
             .init_resource::<SceneDocuments>()
             .insert_resource(ProjectRoot(project.path().into()));
+        bevy_editor_runtime::material::register(&mut app);
         let world = app.world();
         let prepare = |from: &str, to: Option<&str>| {
             AssetChangeContext::capture(world)
@@ -1398,6 +1408,7 @@ mod tests {
         .register_asset_reflect::<StandardMaterial>()
         .init_resource::<SceneDocuments>()
         .insert_resource(ProjectRoot(project.path().into()));
+        bevy_editor_runtime::material::register(&mut app);
         let world = app.world();
         let prepare = |changes: &[(&str, Option<&str>)]| {
             let changes: Vec<_> = changes

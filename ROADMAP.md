@@ -402,6 +402,8 @@ changing a value.
 - [x] Create, edit, preview and save materials, and assign them by dragging. Bevy 0.20 has no file
   format for standard materials, so they are saved as
   [`.mat.ron`](docs/project-integration.md#materials) files.
+- [x] Create and edit assets of the game's own types, in
+  [files](docs/project-integration.md#asset-files) with one line of registration.
 - [x] Import several files or folders at once, including by dropping them on the window. Wayland
   windows do not receive dropped files yet, because the window library lacks it.
 - [x] Import audio, fonts and environment maps.
@@ -411,7 +413,7 @@ changing a value.
 - [x] Create, rename and move folders, and move several assets at once.
 - [x] Thumbnails for scenes, models and materials.
 - [x] Show where an asset is used, and report unused assets and broken references.
-- [x] Update references in every asset type that has them: scenes, materials, glTF models and the
+- [x] Update references in every asset type that has them: scenes, asset files, glTF models and the
   startup scene. WESL imports name modules instead of files, so the editor only lists the shaders
   that may need a change.
 - [x] Shader errors shown in the Console, with reload on save.

@@ -38,22 +38,22 @@ pub struct MissingComponent {
 
 /// Former names of a type, stored in the type registry.
 #[derive(Clone, Default)]
-struct FormerNames {
-    types: Vec<&'static str>,
-    fields: Vec<(&'static str, &'static str)>,
+pub(crate) struct FormerNames {
+    pub(crate) types: Vec<&'static str>,
+    pub(crate) fields: Vec<(&'static str, &'static str)>,
 }
 
 /// Lets old scene files refer to renamed components. Call these from the project's shared plugin,
 /// so that they apply in the editor and in the game. Scenes use the new names when they are saved.
 pub trait SceneCompatibilityExt {
     /// `C` was called `old` before, for example `my_game::units::Soldier`.
-    fn register_former_name<C: Component + GetTypeRegistration + Typed>(
+    fn register_former_name<C: GetTypeRegistration + Typed>(
         &mut self,
         old: &'static str,
     ) -> &mut Self;
 
     /// The field `new` of `C` was called `old` before.
-    fn register_former_field<C: Component + GetTypeRegistration + Typed>(
+    fn register_former_field<C: GetTypeRegistration + Typed>(
         &mut self,
         old: &'static str,
         new: &'static str,
@@ -61,7 +61,7 @@ pub trait SceneCompatibilityExt {
 }
 
 impl SceneCompatibilityExt for App {
-    fn register_former_name<C: Component + GetTypeRegistration + Typed>(
+    fn register_former_name<C: GetTypeRegistration + Typed>(
         &mut self,
         old: &'static str,
     ) -> &mut Self {
@@ -69,7 +69,7 @@ impl SceneCompatibilityExt for App {
         self
     }
 
-    fn register_former_field<C: Component + GetTypeRegistration + Typed>(
+    fn register_former_field<C: GetTypeRegistration + Typed>(
         &mut self,
         old: &'static str,
         new: &'static str,
@@ -79,7 +79,7 @@ impl SceneCompatibilityExt for App {
     }
 }
 
-fn change_former_names<C: Component + GetTypeRegistration + Typed>(
+fn change_former_names<C: GetTypeRegistration + Typed>(
     app: &mut App,
     change: impl FnOnce(&mut FormerNames),
 ) {
@@ -234,6 +234,11 @@ impl SceneText {
 pub struct PathCollector(pub Vec<AssetPath<'static>>, Vec<Uuid>);
 
 impl PathCollector {
+    /// The UUIDs of the returned handles, in order.
+    pub fn ids(&self) -> &[Uuid] {
+        &self.1
+    }
+
     /// The paths by the UUID of the handle that was returned for each.
     pub fn placeholders(self) -> std::collections::HashMap<Uuid, AssetPath<'static>> {
         self.1.into_iter().zip(self.0).collect()
@@ -318,7 +323,7 @@ fn try_read(
         .map_err(|error| error.to_string())
 }
 
-fn rename_fields(value: &str, names: &[(&str, &str)]) -> Option<String> {
+pub(crate) fn rename_fields(value: &str, names: &[(&str, &str)]) -> Option<String> {
     if names.is_empty() || !value.starts_with('(') {
         return None;
     }

@@ -6,7 +6,7 @@ mod scene;
 
 #[cfg(feature = "editor")]
 pub use editor::SampleEditor;
-pub use scene::{Health, SampleShared};
+pub use scene::{Health, SampleShared, Weapon, WeaponStats};
 
 use bevy::prelude::*;
 

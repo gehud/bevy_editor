@@ -240,8 +240,8 @@ The Assets panel shows the files in the project's assets folder. Ctrl+click and 
 several files and folders. Right-click them to create, rename, move or delete, or drag them onto
 another folder.
 
-When you move or rename files, the editor also changes what refers to them: scenes, materials, glTF
-models and the startup scene. It asks first if other files change. Files that are still in use
+When you move or rename files, the editor also changes what refers to them: scenes, asset files,
+glTF models and the startup scene. It asks first if other files change. Files that are still in use
 cannot be deleted. Some references are yours to change:
 
 - Paths in Rust code.
@@ -253,12 +253,45 @@ files nothing refers to, and the references to files that do not exist.
 Changed files are loaded again when you save them, also from other programs. Shader errors appear in
 the Console, with the editor's other warnings and errors.
 
+## Asset files
+
+**New Asset…** in the Assets panel lists the asset types that have a file format: your own and Bevy's
+`StandardMaterial`. Select a file to edit it in the Inspector. Every change is saved at once, and
+undo works while the asset is shown.
+
+To add a type of your own, register it in the shared plugin with a file extension:
+
+```rust
+use bevy::prelude::*;
+use bevy_editor_runtime::AssetFileExt;
+
+#[derive(Asset, Reflect, Default)]
+pub struct WeaponStats {
+    pub damage: f32,
+    pub icon: Option<Handle<Image>>,
+    pub upgrade: Option<Handle<WeaponStats>>,
+}
+
+app.register_asset_file::<WeaponStats>("weapon.ron");
+```
+
+This replaces `init_asset`, `register_asset_reflect` and a loader. The editor and the game can then
+load `sword.weapon.ron` as `WeaponStats`, and components with a `Handle<WeaponStats>` can choose it in
+the Inspector. Moving assets, **Find Uses** and `--check-scenes` know these files too. A type that is
+only registered for reflection is listed without a file format, because reflection cannot load files.
+
+A file holds the fields that differ from the type's `Default`. So a field that is not in the file
+follows the default when you change it in the code. If you rename a field, use
+`register_former_field`. A file with a field that the type does not have is not loaded, and the
+Console shows why.
+
+Textures are loaded as colors. For a texture that holds numbers, turn off **sRGB** in its import
+settings.
+
 ## Materials
 
-**New Material…** in the Assets panel creates a `.mat.ron` file. Select it to edit it in the
-Inspector. Every change shows in the viewports and is saved at once, and undo works while the
-material is shown. To start from a material of a model, select that material and use **New Material
-from This…**.
+Materials are asset files with the extension `.mat.ron`. Changes show in the viewports at once. To
+start from a material of a model, select that material and use **New Asset from This…**.
 
 Drag a material onto an object in a viewport or the Scene Tree to assign it. On a part of a model,
 the model gets a `ModelMaterials` component, which replaces materials by the name they have in the
@@ -268,7 +301,7 @@ In a linked scene, an object's new material is saved as an override of the link.
 the link gets the `ModelMaterials` component, which then applies to every model in that scene with a
 material of that name.
 
-A file holds only the fields of Bevy's `StandardMaterial` that differ from the defaults:
+A file looks like this:
 
 ```ron
 // bevy_editor_material_version 1
@@ -279,7 +312,6 @@ A file holds only the fields of Bevy's `StandardMaterial` that differ from the d
 )
 ```
 
-Games that start through `bevy_editor_runtime::run` can load these files as `StandardMaterial`.
 Textures that hold numbers, such as normal maps, are loaded without sRGB conversion. If the same
 image was loaded for a color first, Bevy keeps that version until the program restarts.
 

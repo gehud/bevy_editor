@@ -68,6 +68,9 @@
           speed: 0.8,
           axis: (0.0, 1.0, 0.0),
         ),
+        "sample_project::scene::Weapon": (
+          stats: Path("project://weapons/cannon.weapon.ron"),
+        ),
       },
     ),
     5: (

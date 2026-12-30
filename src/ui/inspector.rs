@@ -46,9 +46,9 @@ use bevy::{
 use bevy_editor_runtime::compat::MissingComponents;
 
 use crate::{
+    asset_file::OpenAsset,
     editing::{SceneContent, SceneFilter, Selection},
     extensions::{EditorAppExt, Extensions, FieldEditorContext},
-    material::MaterialDraft,
     scene_edit::{
         CanceledScrub, ComponentAction, FieldPreview, ListAction, MapKey, SceneEdit, SceneField,
         clone_value, entry_defaults, entry_types, field_value, handle_type, list_item_default,
@@ -70,14 +70,16 @@ const MAX_DEPTH: usize = 4;
 /// Longest read-only value text, in characters.
 const MAX_TEXT: usize = 80;
 
+mod asset_file;
 mod audio_preview;
 mod import;
 mod instances;
-mod material;
 mod model_preview;
 use instances::InstanceView;
 pub(super) use model_preview::{Stage, render_preview_models, sphere_mesh};
 
+pub(crate) use asset_file::new_asset;
+pub(super) use asset_file::{new_asset_button, sync_asset_fields};
 pub(super) use import::selected_project_asset;
 pub(super) use import::{
     AssetSelection, AssetTarget, ImportQueue, activate_asset, asset_menu, create_scene_asset,
@@ -85,8 +87,6 @@ pub(super) use import::{
     refresh_asset_preview, replace_shown_asset, select_asset, sync_import_settings,
 };
 pub(crate) use import::{import_files, import_folder, show_asset};
-pub(crate) use material::new_material;
-pub(super) use material::{new_material_button, sync_material_fields};
 
 pub(super) fn register_extensions(app: &mut App) {
     app.register_asset_preview::<WorldAsset, _>(|server, path| {
@@ -857,8 +857,8 @@ struct FieldCx<'a> {
     map_keys: Vec<MapKey>,
 }
 
-/// The entities whose fields the Inspector can show: those of the scene and the open material.
-type FieldFilter = Or<(SceneFilter, With<MaterialDraft>)>;
+/// The entities whose fields the Inspector can show: those of the scene and the open asset file.
+type FieldFilter = Or<(SceneFilter, With<OpenAsset>)>;
 
 /// Ties a field widget to a value in the world: `path` inside the `component` of `entity`.
 #[derive(Component, Clone)]
@@ -2577,7 +2577,7 @@ pub(super) fn cancel_lost_field_preview(
     canceled: Option<Res<CanceledScrub>>,
     fields: Query<&FieldBinding>,
     selection: Res<Selection>,
-    materials: Query<(), With<MaterialDraft>>,
+    open_assets: Query<(), With<OpenAsset>>,
     mut commands: Commands,
 ) {
     let lost_focus = window_focus.read().any(|event| !event.focused);
@@ -2587,7 +2587,7 @@ pub(super) fn cancel_lost_field_preview(
             || lost_focus
             || keys.just_pressed(KeyCode::Escape)
             || !fields.get(preview.source).is_ok_and(|field| {
-                Some(field.entity) == selection.primary() || materials.contains(field.entity)
+                Some(field.entity) == selection.primary() || open_assets.contains(field.entity)
             })
     });
     if cancel {

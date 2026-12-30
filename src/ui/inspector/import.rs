@@ -234,6 +234,7 @@ pub(in crate::ui) fn refresh_asset_preview(
     body: Query<Entity, With<PreviewBody>>,
     mut shown: Local<Option<(Entity, AssetPath<'static>, String)>>,
     extensions: Res<crate::extensions::Extensions>,
+    registry: Res<AppTypeRegistry>,
     mut events: MessageReader<AssetEvent<AssetDetails>>,
     mut commands: Commands,
 ) {
@@ -300,13 +301,12 @@ pub(in crate::ui) fn refresh_asset_preview(
             children.push(draw(&server, path.clone()));
         }
         if let Some((kind, path)) = preview
-            && kind == std::any::TypeId::of::<StandardMaterial>()
-            && !super::material::is_editable(&path)
+            && super::asset_file::can_copy(&registry.read(), kind, &path)
         {
             children.push(Box::new(bsn! {
-                @wide_button(icons::PLUS, "New Material from This…")
+                @wide_button(icons::PLUS, "New Asset from This…")
                 TabIndex(0)
-                on(super::material::copy_material)
+                on(super::asset_file::copy_asset)
             }));
         }
     }
@@ -472,6 +472,7 @@ pub(in crate::ui) fn sync_import_settings(
     mut entity_view: Single<&mut Node, (With<EntityInspector>, Without<ImportBody>)>,
     mut asset_view: Single<(Entity, &mut Node, &mut ScrollPosition), With<ImportBody>>,
     server: Res<AssetServer>,
+    registry: Res<AppTypeRegistry>,
     mut shown: Local<Option<(AssetPath<'static>, PathBuf)>>,
     mut commands: Commands,
 ) {
@@ -524,8 +525,8 @@ pub(in crate::ui) fn sync_import_settings(
         if path.source().as_str() == Some(PROJECT_ASSET_SOURCE) {
             scenes.extend(crate::ui::asset_files::buttons());
         }
-        if super::material::is_editable(path) {
-            scenes.push(Box::new(super::material::content(path)));
+        if super::asset_file::editable(&registry.read(), path).is_some() {
+            scenes.push(Box::new(super::asset_file::content(path)));
         }
         match Draft::read(project.as_deref(), settings.as_deref(), path) {
             Ok(draft) => {
@@ -572,7 +573,7 @@ pub(in crate::ui) fn sync_import_settings(
                     data: draft,
                 });
             }
-            Err(_) if super::material::is_editable(path) => {}
+            Err(_) if super::asset_file::editable(&registry.read(), path).is_some() => {}
             Err(message) => scenes.push(Box::new(wrapped_label(message, ink::DIM))),
         }
         scenes.push(Box::new(

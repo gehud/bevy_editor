@@ -6,6 +6,7 @@ use bevy::{
     asset::{io::embedded::EmbeddedAssetRegistry, uuid_handle},
     prelude::*,
 };
+use bevy_editor_runtime::AssetFileExt;
 
 /// Registration shared by the editor and the runtime.
 pub struct SampleShared;
@@ -15,6 +16,8 @@ impl Plugin for SampleShared {
         app.register_type::<Spinner>()
             .register_type::<Health>()
             .register_type::<Unit>()
+            .register_type::<Weapon>()
+            .register_asset_file::<WeaponStats>("weapon.ron")
             .add_systems(Startup, register_procedural_assets);
     }
 
@@ -93,6 +96,42 @@ pub struct Unit {
     pub display_name: String,
     pub team: Team,
     pub stats: Stats,
+}
+
+/// An asset of the game. The editor creates and edits its `.weapon.ron` files.
+#[derive(Asset, Reflect, Clone)]
+#[type_path = "sample_project::scene"]
+pub struct WeaponStats {
+    pub display_name: String,
+    pub damage: f32,
+    pub range: f32,
+    pub team: Team,
+    /// Damage of each further hit in a row.
+    pub combo: Vec<f32>,
+    pub icon: Option<Handle<Image>>,
+    /// What the weapon turns into with an upgrade.
+    pub upgrade: Option<Handle<WeaponStats>>,
+}
+
+impl Default for WeaponStats {
+    fn default() -> Self {
+        Self {
+            display_name: "Weapon".into(),
+            damage: 10.0,
+            range: 5.0,
+            team: Team::Neutral,
+            combo: Vec::new(),
+            icon: None,
+            upgrade: None,
+        }
+    }
+}
+
+#[derive(Component, Reflect, Clone, Default)]
+#[reflect(Component, Default)]
+#[type_path = "sample_project::scene"]
+pub struct Weapon {
+    pub stats: Handle<WeaponStats>,
 }
 
 /// Turns every [`Spinner`].
