@@ -20,7 +20,7 @@ use crate::editing::EditorOnly;
 const SHADER: &str = "embedded://bevy_editor/shaders/infinite_grid.wesl";
 
 /// Viewports that show the grid render this layer.
-pub(crate) const GRID_LAYER: usize = 62;
+pub(crate) const GRID_LAYER: usize = 61;
 
 pub struct InfiniteGridPlugin;
 
