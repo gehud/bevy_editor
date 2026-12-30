@@ -79,7 +79,7 @@ pub fn set_value(
     };
     if matches!(
         new.reflect_ref(),
-        ReflectRef::List(_) | ReflectRef::Map(_) | ReflectRef::Set(_)
+        ReflectRef::List(_) | ReflectRef::Map(_) | ReflectRef::Set(_) | ReflectRef::Enum(_)
     ) || registry
         .get_type_data::<ReflectHandle>(new.as_any().type_id())
         .is_some()

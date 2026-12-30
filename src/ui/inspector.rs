@@ -1297,19 +1297,17 @@ fn field(
         binding
     };
 
-    let editable = cx.editable
-        && (!cx.override_only || (cx.map_keys.is_empty() && supports_override(value, &path)));
-    let structural = cx.editable && !cx.override_only;
+    let editable = cx.editable && (!cx.override_only || supports_override(value, cx.registry));
     if editable && let Some(asset) = AssetField::read(value, cx.registry) {
         return choice_field(caption, bind(path, FieldKind::Asset), asset.label());
     }
 
     if let Some(color) = read_color(value) {
-        return color_field(caption, bind(path, FieldKind::Color), color, structural);
+        return color_field(caption, bind(path, FieldKind::Color), color, editable);
     }
     if is_entity(value) {
         let binding = bind(path, FieldKind::Entity);
-        return if structural {
+        return if editable {
             choice_field(caption, binding, String::new())
         } else {
             read_only_field(caption, binding)
@@ -1332,15 +1330,7 @@ fn field(
             .iter()
             .map(|axis| bind(format!("{path}.{axis}"), FieldKind::Number(NumberKind::F32)))
             .collect();
-        return vector_field(
-            caption,
-            axes,
-            structural
-                || (cx.override_only
-                    && cx.editable
-                    && cx.map_keys.is_empty()
-                    && !path.contains('[')),
-        );
+        return vector_field(caption, axes, editable);
     }
     if value.try_downcast_ref::<Quat>().is_some() {
         let axes = (0..3)
@@ -1360,7 +1350,7 @@ fn field(
 
     match value.reflect_ref() {
         ReflectRef::Enum(variant) => {
-            let picker = if structural {
+            let picker = if editable {
                 choice_field(
                     None,
                     bind(path.clone(), FieldKind::Enum),
@@ -1389,7 +1379,7 @@ fn field(
         ReflectRef::List(list) if depth < MAX_DEPTH => {
             let binding = bind(path.clone(), FieldKind::ReadOnly);
             let mut fields = vec![read_only_field(None, binding.clone())];
-            let can_edit = structural
+            let can_edit = editable
                 && cx.selection.len() == 1
                 && value.reflect_partial_eq(value) == Some(true);
             if can_edit {
@@ -1422,7 +1412,7 @@ fn field(
             }
             return field_group(caption, fields);
         }
-        ReflectRef::Map(_) | ReflectRef::Set(_) if structural && cx.selection.len() == 1 => {
+        ReflectRef::Map(_) | ReflectRef::Set(_) if editable && cx.selection.len() == 1 => {
             let binding = bind(path.clone(), FieldKind::ReadOnly);
             let mut fields = vec![read_only_field(None, binding.clone())];
             if let Some((key, member)) = entry_types(value)

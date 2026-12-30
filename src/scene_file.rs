@@ -1278,10 +1278,9 @@ pub(crate) fn rewrite_asset_paths(
     }
     let mut overrides = overrides_header(bytes)?.unwrap_or_default();
     for entry in overrides.iter_mut().flat_map(|(_, data)| &mut data.0) {
-        if let Some(path) = entry.asset_path()
-            && let Some(path) = mapper.rewrite(&path)
-        {
-            entry.set_asset_path(path)?;
+        let registry = registry.read();
+        if let Some(value) = entry.read(&registry, mapper) {
+            entry.set_value(&registry, value.as_ref());
         }
     }
     if !mapper.has_replacement() {
@@ -1295,6 +1294,9 @@ pub(crate) fn rewrite_asset_paths(
         );
     }
     if !overrides.is_empty() {
+        for entry in overrides.iter_mut().flat_map(|(_, data)| &mut data.0) {
+            entry.map_text(|text| mapper.restore_paths(text))?;
+        }
         let data = ron::to_string(&overrides)?;
         text = format!("{INSTANCE_OVERRIDES_HEADER}{data}\n{text}");
     }

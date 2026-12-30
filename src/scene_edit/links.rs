@@ -347,6 +347,151 @@ mod tests {
         }
     }
 
+    fn project_app(project: &Path) -> (App, std::path::PathBuf) {
+        let assets = project.canonicalize().unwrap().join("assets");
+        std::fs::create_dir(&assets).unwrap();
+        let mut app = App::new();
+        crate::project::register_asset_source(&mut app, project);
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+            SceneFilePlugin,
+        ))
+        .init_asset::<Image>()
+        .register_asset_reflect::<Image>()
+        .register_type::<Target>()
+        .register_type::<Kit>()
+        .init_resource::<Selection>()
+        .insert_resource(ProjectRoot(project.into()));
+        (app, assets)
+    }
+
+    #[derive(Reflect, Clone, Debug, PartialEq, Default)]
+    enum Mode {
+        #[default]
+        Idle,
+        Patrol {
+            speed: f32,
+            stops: Vec<f32>,
+        },
+    }
+
+    #[derive(Component, Reflect, Default)]
+    #[reflect(Component)]
+    struct Kit {
+        mode: Mode,
+        numbers: Vec<u32>,
+        prices: bevy::platform::collections::HashMap<String, u32>,
+        icons: Vec<Handle<Image>>,
+        friends: Vec<Entity>,
+    }
+
+    /// Makes a linked scene of a new object, and returns the link and the object in it.
+    fn linked_kit(app: &mut App, assets: &Path) -> (Entity, Entity) {
+        let world = app.world_mut();
+        let kit = Kit {
+            numbers: vec![1, 2, 3],
+            prices: [("gold".to_owned(), 1)].into_iter().collect(),
+            ..default()
+        };
+        let object = world.spawn((Transform::default(), kit)).id();
+        world.resource_mut::<Selection>().select(object);
+        let file = assets.join("kit.scn.ron");
+        extract_scene(world, &file, "project://kit.scn.ron".into()).unwrap();
+        let link = world.resource::<Selection>().primary().unwrap();
+        wait_for(app, |world| !members(world).is_empty());
+        (link, members(app.world_mut())[0].0)
+    }
+
+    #[test]
+    fn collections_and_enums_can_be_overridden() {
+        let project = tempfile::tempdir().unwrap();
+        let (mut app, assets) = project_app(project.path());
+        std::fs::write(assets.join("a.png"), []).unwrap();
+        let (link, inner) = linked_kit(&mut app, &assets);
+        let world = app.world_mut();
+        let field = |entity, path: &str| SceneField {
+            entity,
+            component: TypeId::of::<Kit>(),
+            path: path.into(),
+            map_keys: Vec::new(),
+        };
+        let none = Entity::PLACEHOLDER;
+        field(inner, ".mode").edit(world, none, true, |value| {
+            let stops = vec![1.0, 2.0];
+            value.apply(&Mode::Patrol { speed: 1.0, stops });
+        });
+        field(inner, ".mode.speed").edit(world, none, true, |value| {
+            value.apply(&5.0_f32);
+        });
+        field(inner, ".numbers").edit(world, none, true, |value| {
+            value.try_downcast_mut::<Vec<u32>>().unwrap().pop();
+        });
+        field(inner, ".numbers[0]").edit(world, none, true, |value| value.apply(&7_u32));
+        let gold = SceneField {
+            map_keys: vec![crate::scene_edit::MapKey {
+                path: ".prices".into(),
+                key: std::sync::Arc::new("gold".to_owned()),
+            }],
+            ..field(inner, "")
+        };
+        gold.edit(world, none, true, |value| value.apply(&9_u32));
+        let image: Handle<Image> = world.resource::<AssetServer>().load("project://a.png");
+        field(inner, ".icons").edit(world, none, true, |value| {
+            value
+                .try_downcast_mut::<Vec<Handle<Image>>>()
+                .unwrap()
+                .push(image);
+        });
+        // IDs of entities have no meaning in another scene.
+        field(inner, ".friends").edit(world, none, true, |value| {
+            value.try_downcast_mut::<Vec<Entity>>().unwrap().push(link);
+        });
+        let check = |world: &World, entity: Entity, icon: &str| {
+            let kit = world.get::<Kit>(entity).unwrap();
+            let stops = vec![1.0, 2.0];
+            assert_eq!(kit.mode, Mode::Patrol { speed: 5.0, stops });
+            assert_eq!(kit.numbers, [7, 2]);
+            assert_eq!(kit.prices["gold"], 9);
+            assert_eq!(kit.icons[0].path().unwrap().to_string(), icon);
+            assert!(kit.friends.is_empty());
+        };
+        check(world, inner, "project://a.png");
+        // One for each field, although some were changed twice.
+        assert_eq!(world.get::<InstanceOverrides>(link).unwrap().0.len(), 4);
+
+        let main = assets.join("main.scn.ron");
+        save_tab(world, &main).unwrap();
+        crate::project_assets::AssetChangeContext::capture(world)
+            .unwrap()
+            .prepare(&[("a.png".into(), Some("b.png".into()))])
+            .unwrap()
+            .commit(world)
+            .unwrap();
+        assert!(std::fs::read_to_string(&main).unwrap().contains("b.png"));
+        let world = app.world_mut();
+        crate::scene_file::close_active_tab(world);
+        crate::scene_file::try_open_tab(world, &main).unwrap();
+        let loaded = |world: &mut World| {
+            let mut kits = world.query_filtered::<&Kit, With<InstanceMember>>();
+            kits.iter(world).any(|kit| !kit.icons.is_empty())
+        };
+        wait_for(&mut app, loaded);
+        let world = app.world_mut();
+        let inner = members(world)[0].0;
+        check(world, inner, "project://b.png");
+
+        let link = world.get::<InstanceMember>(inner).unwrap().root;
+        crate::scene_edit::change_overrides(world, link, |data| data.0.clear());
+        let kit = world.get::<Kit>(inner).unwrap();
+        assert_eq!((&kit.mode, kit.numbers.len()), (&Mode::Idle, 3));
+        assert_eq!((kit.prices["gold"], kit.icons.len()), (1, 0));
+        step_history(world, false);
+        app.update();
+        check(app.world(), inner, "project://b.png");
+    }
+
     fn named(world: &mut World, name: &str) -> Vec<Entity> {
         world
             .query_filtered::<(Entity, &Name), Without<super::super::DeletedScene>>()
@@ -359,19 +504,7 @@ mod tests {
     #[test]
     fn a_part_of_the_scene_becomes_a_link_and_ordinary_entities_again() {
         let project = tempfile::tempdir().unwrap();
-        let assets = project.path().canonicalize().unwrap().join("assets");
-        std::fs::create_dir(&assets).unwrap();
-        let mut app = App::new();
-        crate::project::register_asset_source(&mut app, project.path());
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin::default(),
-            WorldSerializationPlugin,
-            SceneFilePlugin,
-        ))
-        .register_type::<Target>()
-        .init_resource::<Selection>()
-        .insert_resource(ProjectRoot(project.path().into()));
+        let (mut app, assets) = project_app(project.path());
         let world = app.world_mut();
         let object = |name: &'static str, x| (Name::new(name), Transform::from_xyz(x, 0.0, 0.0));
         let first = world.spawn(object("First", 0.0)).id();

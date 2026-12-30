@@ -431,7 +431,8 @@ Texture compression moved to [M22](#m22-projects-builds-and-export), which proce
 
 - [x] Turn the selection into a scene and replace it with a link.
 - [x] Turn a link back into ordinary entities. This also works for glTF models.
-- [ ] Override any field type. Only simple values are supported today.
+- [x] Override any field type, also lists, maps, enums and assets. References to entities cannot be
+  overridden yet.
 - [ ] Add and remove components and entities on an instance.
 - [ ] Override parts of glTF models and of scenes nested inside other scenes.
 - [ ] Variants: a scene based on another scene.

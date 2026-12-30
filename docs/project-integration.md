@@ -319,7 +319,8 @@ image was loaded for a color first, Bevy keeps that version until the program re
 
 Drag a scene file into a viewport to place a link to it. A link shows the contents of the file, and
 follows its changes. Values that you edit inside a link belong to that link only. Select the link to
-see these overrides, to apply one to the file, or to revert it.
+see these overrides, to apply one to the file, or to revert it. Lists, maps and enums are overridden as
+a whole. Fields that refer to entities cannot be overridden.
 
 **Entity → Make Linked Scene…** saves the selected objects as a scene file and puts a link in their
 place. A single object is moved to the origin of the new scene. References between the objects and

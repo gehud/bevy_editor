@@ -20,7 +20,7 @@ use bevy::{
 use crate::{
     asset_file::AssetFile,
     compat::{MissingComponents, PathCollector},
-    overrides::{FieldOverride, InstanceOverrides},
+    overrides::InstanceOverrides,
     project::{PROJECT_ASSET_SOURCE, ProjectSettings, register_asset_sources},
     scene::{attach_overrides, decode_with, register_scene_loader},
 };
@@ -79,11 +79,10 @@ fn check(world: &World, root: &Path, settings: &ProjectSettings, bytes: &[u8]) -
         .iter()
         .flat_map(|entity| &entity.components)
         .filter_map(|value| value.try_downcast_ref::<InstanceOverrides>());
-    paths.0.extend(
-        overrides
-            .flat_map(|data| &data.0)
-            .filter_map(FieldOverride::asset_path),
-    );
+    for entry in overrides.flat_map(|data| &data.0) {
+        // Only the paths are of interest. Missing fields show up in the editor.
+        entry.read(&registry.read(), &mut paths);
+    }
     for entity in &scene.entities {
         let name = entity
             .components

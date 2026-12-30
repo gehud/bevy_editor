@@ -352,7 +352,7 @@ impl SceneField {
                 member,
                 self.entity,
                 self.component,
-                self.map_keys.is_empty().then_some(self.path.as_str())?,
+                (&self.map_keys, &self.path),
                 next.as_ref(),
             )
         });
@@ -373,7 +373,7 @@ impl SceneField {
             if !same(&*edit.before, &*edit.after) {
                 if let (Some(member), Some(entry)) = (member, entry) {
                     super::change_overrides(world, member.root, |data| {
-                        data.0.retain(|old| old.target != entry.target);
+                        data.0.retain(|old| !old.target.is_inside(&entry.target));
                         data.0.push(entry);
                     });
                 } else {
