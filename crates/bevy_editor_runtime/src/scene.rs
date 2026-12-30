@@ -17,7 +17,12 @@ use crate::overrides::InstanceOverrides;
 pub fn load_game_scene(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let bytes = fs::read(path)?;
     let mut scene = decode(world, &bytes)?;
-    attach_overrides(&mut scene, &bytes).map_err(|error| error.to_string())?;
+    attach_overrides(
+        &mut scene,
+        &bytes,
+        &world.resource::<AppTypeRegistry>().read(),
+    )
+    .map_err(|error| error.to_string())?;
     let references = instance_references(&bytes)?;
     let mut map = EntityHashMap::default();
     scene.write_to_world(world, &mut map)?;
@@ -26,7 +31,8 @@ pub fn load_game_scene(world: &mut World, path: &Path) -> Result<(), Box<dyn std
 }
 
 pub fn register_scene_loader(app: &mut App) {
-    app.register_type::<InstanceOverrides>();
+    app.register_type::<InstanceOverrides>()
+        .register_type::<crate::compat::MissingComponents>();
     // This loader replaces Bevy's on purpose: the last one registered for a type and extension
     // wins. Silence the duplicate-loader warning for this registration only.
     bevy::log::tracing::subscriber::with_default(
@@ -61,6 +67,9 @@ pub fn register_ui_camera_mapping(app: &mut App) {
         .insert(ReflectComponent::new(fns));
 }
 
+/// The version of the format. Files without it are from before versions, and still supported.
+pub const SCENE_VERSION: u32 = 1;
+pub const SCENE_VERSION_HEADER: &str = "// bevy_editor_scene_version ";
 pub const INSTANCE_REFERENCES_HEADER: &str = "// bevy_editor_instance_references_v1 ";
 pub const INSTANCE_OVERRIDES_HEADER: &str = "// bevy_editor_instance_overrides_v1 ";
 pub const SCENE_KEY_CURSOR_HEADER: &str = "// bevy_editor_scene_key_cursor_v1 ";
@@ -96,7 +105,11 @@ pub fn overrides_header(bytes: &[u8]) -> Result<Option<SavedOverrides>, ron::err
         .transpose()
 }
 
-pub fn attach_overrides(scene: &mut DynamicWorld, bytes: &[u8]) -> Result<(), BevyError> {
+pub fn attach_overrides(
+    scene: &mut DynamicWorld,
+    bytes: &[u8],
+    registry: &TypeRegistry,
+) -> Result<(), BevyError> {
     let Some(entries) = overrides_header(bytes)? else {
         return Ok(());
     };
@@ -106,7 +119,15 @@ pub fn attach_overrides(scene: &mut DynamicWorld, bytes: &[u8]) -> Result<(), Be
         return Err("Duplicate scene override root".into());
     }
     for entity in &mut scene.entities {
-        if let Some(data) = entries.remove(&entity.entity.to_bits()) {
+        if let Some(mut data) = entries.remove(&entity.entity.to_bits()) {
+            for entry in &mut data.0 {
+                let target = &mut entry.target;
+                crate::compat::update_field_path(
+                    registry,
+                    &mut target.component,
+                    &mut target.field,
+                );
+            }
             if !entity
                 .components
                 .iter()
@@ -134,7 +155,7 @@ pub fn decode_with(
     loader: &mut dyn LoadFromPath,
 ) -> Result<DynamicWorld, Box<dyn std::error::Error>> {
     let registry = registry.read();
-    let mut scene = read_world(&registry, bytes, loader)?;
+    let mut scene = read_world(&registry, bytes, loader).map_err(|error| error.to_string())?;
     for entry in &mut scene.entities {
         // Insert the built-in camera bundle first so Camera's hook sees its render graph.
         if let Some(index) = entry.components.iter().position(|component| {
@@ -166,7 +187,60 @@ pub fn decode_with(
     Ok(scene)
 }
 
+/// Reads the entities of a scene file. Components that cannot be read end up in
+/// [`MissingComponents`](crate::compat::MissingComponents).
 pub fn read_world(
+    registry: &TypeRegistry,
+    bytes: &[u8],
+    loader: &mut dyn LoadFromPath,
+) -> Result<DynamicWorld, BevyError> {
+    let version: u32 = scene_header(bytes, SCENE_VERSION_HEADER)
+        .map(ron::de::from_bytes)
+        .transpose()?
+        .unwrap_or(0);
+    if version > SCENE_VERSION {
+        return Err("This scene was saved by a newer version of the editor".into());
+    }
+    let first = read_known(registry, bytes, loader);
+    let readable = first.as_ref().is_ok_and(|scene| {
+        scene
+            .entities
+            .iter()
+            .flat_map(|entity| &entity.components)
+            .all(|component| {
+                component.get_represented_type_info().is_some_and(|info| {
+                    registry
+                        .get_type_data::<ReflectComponent>(info.type_id())
+                        .is_some()
+                })
+            })
+    });
+    if readable {
+        return Ok(first?);
+    }
+    let Some((text, missing)) = crate::compat::repair(registry, bytes) else {
+        return Ok(first?);
+    };
+    let mut scene = read_known(registry, text.as_bytes(), loader)?;
+    for (id, missing) in missing {
+        for component in &missing.0 {
+            warn!(
+                "Entity {id}: cannot read {}: {}",
+                component.type_path, component.problem
+            );
+        }
+        if let Some(entity) = scene
+            .entities
+            .iter_mut()
+            .find(|entity| entity.entity.to_bits() == id)
+        {
+            entity.components.push(Box::new(missing));
+        }
+    }
+    Ok(scene)
+}
+
+fn read_known(
     registry: &TypeRegistry,
     bytes: &[u8],
     loader: &mut dyn LoadFromPath,

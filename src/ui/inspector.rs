@@ -42,6 +42,8 @@ use bevy::{
     window::WindowFocused,
 };
 
+use bevy_editor_runtime::compat::MissingComponents;
+
 use crate::{
     editing::{SceneContent, SceneFilter, Selection},
     extensions::{EditorAppExt, Extensions, FieldEditorContext},
@@ -92,6 +94,21 @@ pub(super) fn register_extensions(app: &mut App) {
         PostUpdate,
         audio_preview::cleanup.after(bevy::ui::UiSystems::Layout),
     )
+    .register_field_editor::<MissingComponents, _>(|_, missing| {
+        let mut rows: Vec<Box<dyn Scene>> = vec![Box::new(bsn! {
+            @text("Kept in the scene file unchanged", 11.0, Weight::Regular, ink::DIM)
+        })];
+        for component in &missing.0 {
+            rows.push(Box::new(super::dialog_text(format!(
+                "{}\n{}",
+                component.type_path, component.problem
+            ))));
+        }
+        bsn! {
+            Node { flex_direction: FlexDirection::Column, row_gap: px(6) }
+            Children [ {rows} ]
+        }
+    })
     .register_field_editor::<GlobalTransform, _>(|ctx, _| {
         let rows = ["Translation", "Rotation", "Scale"]
             .into_iter()

@@ -59,3 +59,5 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component llvm-tools
       - run: rustup default stable
       - run: cargo test --workspace --no-default-features --features sample_project/editor --locked
+      - name: Check the sample project's scenes
+        run: cargo run -p sample_project --no-default-features --features editor --locked -- --check-scenes

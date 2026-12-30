@@ -30,8 +30,9 @@ impl AssetLoader for EditorSceneLoader {
     ) -> Result<DynamicWorld, BevyError> {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
-        let mut scene = read_world(&self.0.read(), &bytes, context)?;
-        attach_overrides(&mut scene, &bytes)?;
+        let registry = self.0.read();
+        let mut scene = read_world(&registry, &bytes, context)?;
+        attach_overrides(&mut scene, &bytes, &registry)?;
         Ok(scene)
     }
 

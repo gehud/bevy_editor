@@ -10,6 +10,10 @@ mod loader;
 #[doc(hidden)]
 pub mod animation;
 #[doc(hidden)]
+pub mod check;
+#[doc(hidden)]
+pub mod compat;
+#[doc(hidden)]
 pub mod field;
 #[doc(hidden)]
 pub mod instance;
@@ -27,6 +31,7 @@ use std::path::Path;
 use bevy::prelude::*;
 
 pub use animation::{TransformClip, TransformKeyframe};
+pub use compat::SceneCompatibilityExt;
 #[doc(hidden)]
 pub use game::PROJECT_ENV;
 pub use game::{GameUpdate, configure_game};
@@ -36,8 +41,14 @@ pub use project::ProjectRoot;
 ///
 /// `root` is used during development. An exported game reads the `bevy-editor.ron` next to its
 /// executable instead.
+///
+/// With `--check-scenes`, the program checks all scenes of the project and exits.
 pub fn run(root: impl AsRef<Path>, shared: impl Plugin, runtime: impl Plugin) -> AppExit {
     let root = root.as_ref();
+    let shared = match check::check_from_command_line(root, shared) {
+        Ok(exit) => return exit,
+        Err(shared) => shared,
+    };
     let mut app = App::new();
     if let Err(error) = configure_game(&mut app, root) {
         eprintln!("Could not start game project {}: {error}", root.display());

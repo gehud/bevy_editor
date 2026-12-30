@@ -34,6 +34,7 @@ pub(crate) struct EditorRoot;
 enum Action {
     Settings,
     Console,
+    CheckScenes,
     ResetDock,
 }
 
@@ -41,6 +42,7 @@ pub(super) fn project_menu() -> impl Scene {
     let items = [
         menu_item(Action::Settings, "Project Settings…".into()),
         menu_item(Action::Console, "Console".into()),
+        menu_item(Action::CheckScenes, "Check All Scenes".into()),
         menu_item(Action::ResetDock, "Reset Dock Layout".into()),
     ]
     .into_iter()
@@ -76,6 +78,7 @@ fn run_action(event: On<Activate>, actions: Query<&Action>, mut commands: Comman
             }
         }
         Action::Console => show_console(world),
+        Action::CheckScenes => check_scenes(world),
         Action::ResetDock => {
             let layout = default_layout(world.resource::<Panels>());
             world.insert_resource(layout);
@@ -84,6 +87,40 @@ fn run_action(event: On<Activate>, actions: Query<&Action>, mut commands: Comman
             }
         }
     });
+}
+
+fn check_scenes(world: &mut World) {
+    let Some(root) = world
+        .get_resource::<ProjectRoot>()
+        .map(|root| root.0.clone())
+    else {
+        return show_error(world, "Open a project first.".into());
+    };
+    let text = match bevy_editor_runtime::check::check_scenes(world, &root) {
+        Ok((count, found)) if found.is_empty() => {
+            format!("All {count} scenes can be read, and the assets they use exist.")
+        }
+        Ok((count, found)) => {
+            for scene in &found {
+                for problem in &scene.problems {
+                    let line = format!("ERROR {}: {problem}", scene.path.display());
+                    crate::console::append_log(world, &line);
+                }
+            }
+            show_console(world);
+            let names: Vec<_> = found
+                .iter()
+                .map(|scene| scene.path.display().to_string())
+                .collect();
+            format!(
+                "{} of {count} scenes have problems. The Console lists them.\n\n{}",
+                names.len(),
+                names.join("\n")
+            )
+        }
+        Err(error) => error.to_string(),
+    };
+    crate::dialog::message(world, "Check All Scenes", text);
 }
 
 fn show_error(world: &mut World, message: String) {

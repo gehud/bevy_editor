@@ -43,9 +43,11 @@ use bevy::{
 };
 use rfd::AsyncFileDialog;
 
+use bevy_editor_runtime::compat::{MissingComponents, serialize as serialize_scene};
 use bevy_editor_runtime::scene::{
-    INSTANCE_OVERRIDES_HEADER, INSTANCE_REFERENCES_HEADER, SCENE_KEY_CURSOR_HEADER, SavedOverrides,
-    attach_overrides, decode_with, instance_references, saved_key_cursor, scene_header,
+    INSTANCE_OVERRIDES_HEADER, INSTANCE_REFERENCES_HEADER, SCENE_KEY_CURSOR_HEADER, SCENE_VERSION,
+    SCENE_VERSION_HEADER, SavedOverrides, attach_overrides, decode_with, instance_references,
+    saved_key_cursor, scene_header,
 };
 pub(crate) use bevy_editor_runtime::scene::{decode, register_scene_loader};
 
@@ -1118,7 +1120,7 @@ fn encode_scene_with_keys(
         }
         entity.entity = keys.get_mapped(entity.entity);
     }
-    let mut text = scene.serialize(&registry)?;
+    let mut text = serialize_scene(scene, &registry)?;
     let references =
         crate::scene_instance::save_instance_references(world, &authored, &keys.by_entity);
     if !references.is_empty() {
@@ -1134,7 +1136,10 @@ fn encode_scene_with_keys(
         );
     }
     if persistent {
-        text = format!("{SCENE_KEY_CURSOR_HEADER}{}\n{text}", keys.next);
+        text = format!(
+            "{SCENE_VERSION_HEADER}{SCENE_VERSION}\n{SCENE_KEY_CURSOR_HEADER}{}\n{text}",
+            keys.next
+        );
     }
     Ok(text)
 }
@@ -1145,6 +1150,18 @@ pub(crate) fn rewrite_asset_paths(
     mapper: &mut crate::project_assets::AssetPathChange,
 ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
     let scene = decode_with(registry, bytes, mapper)?;
+    // The text of components that cannot be read is not searched for asset paths.
+    for missing in scene
+        .entities
+        .iter()
+        .flat_map(|entity| &entity.components)
+        .filter_map(|component| component.try_downcast_ref::<MissingComponents>())
+        .flat_map(|missing| &missing.0)
+    {
+        if mapper.may_be_in(missing.value.as_bytes()) {
+            return Err(format!("{} cannot be read and may use it", missing.type_path).into());
+        }
+    }
     let mut references = instance_references(bytes)?;
     for reference in &mut references {
         for (source, _) in &mut reference.sources {
@@ -1156,7 +1173,7 @@ pub(crate) fn rewrite_asset_paths(
     if !mapper.has_replacement() {
         return Ok(None);
     }
-    let mut text = mapper.restore_paths(scene.serialize(&registry.read())?)?;
+    let mut text = mapper.restore_paths(serialize_scene(scene, &registry.read())?)?;
     if !references.is_empty() {
         text = format!(
             "{INSTANCE_REFERENCES_HEADER}{}\n{text}",
@@ -1168,7 +1185,9 @@ pub(crate) fn rewrite_asset_paths(
         text = format!("{INSTANCE_OVERRIDES_HEADER}{data}\n{text}");
     }
     if let Some(cursor) = saved_key_cursor(bytes)? {
-        text = format!("{SCENE_KEY_CURSOR_HEADER}{cursor}\n{text}");
+        text = format!(
+            "{SCENE_VERSION_HEADER}{SCENE_VERSION}\n{SCENE_KEY_CURSOR_HEADER}{cursor}\n{text}"
+        );
     }
     Ok(Some(text.into_bytes()))
 }
@@ -1180,7 +1199,12 @@ fn open(
 ) -> Result<Vec<Entity>, Box<dyn std::error::Error>> {
     let references = instance_references(bytes)?;
     let mut scene = decode(world, bytes)?;
-    attach_overrides(&mut scene, bytes).map_err(|error| error.to_string())?;
+    attach_overrides(
+        &mut scene,
+        bytes,
+        &world.resource::<AppTypeRegistry>().read(),
+    )
+    .map_err(|error| error.to_string())?;
     if !references.is_empty() {
         let authored: EntityHashSet = scene.entities.iter().map(|entry| entry.entity).collect();
         let mut targets = EntityHashSet::default();

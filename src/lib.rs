@@ -30,7 +30,8 @@ use std::path::{Path, PathBuf};
 use bevy::{prelude::*, window::WindowResolution};
 
 pub use bevy_editor_runtime::{
-    self as game_runtime, GameUpdate, ProjectRoot, TransformClip, TransformKeyframe,
+    self as game_runtime, GameUpdate, ProjectRoot, SceneCompatibilityExt, TransformClip,
+    TransformKeyframe,
 };
 
 /// Everything the editor needs, including Bevy's `DefaultPlugins` and the editor window.

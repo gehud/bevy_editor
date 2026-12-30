@@ -43,6 +43,10 @@ impl AssetPathChange {
         Ok(text)
     }
 
+    pub(crate) fn may_be_in(&self, bytes: &[u8]) -> bool {
+        may_mention(bytes, &self.source)
+    }
+
     pub(crate) fn has_replacement(&self) -> bool {
         self.matched && self.destination.is_some()
     }
