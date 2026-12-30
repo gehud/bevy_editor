@@ -329,15 +329,16 @@ pub(super) fn update_preview(
         }
         if let Some(((source, lens, source_layers, camera), _)) = selected {
             transform.set_if_neq(source.compute_transform());
-            copy_lens(&mut projection, lens);
+            copy_lens(&mut projection, lens, true);
             layers.set_if_neq(source_layers.cloned().unwrap_or_default());
             view.clear_color = camera.clear_color;
         }
     }
 }
 
-/// Copies everything but the size, which belongs to the target.
-fn copy_lens(target: &mut Projection, source: &Projection) {
+/// Copies everything but the size, which belongs to the target. `fixed` shows a 2D view as large as
+/// it would be in a window.
+pub(super) fn copy_lens(target: &mut Projection, source: &Projection, fixed: bool) {
     match (target, source) {
         (Projection::Perspective(target), Projection::Perspective(source)) => {
             *target = PerspectiveProjection {
@@ -348,7 +349,11 @@ fn copy_lens(target: &mut Projection, source: &Projection) {
         (Projection::Orthographic(target), Projection::Orthographic(source)) => {
             *target = OrthographicProjection {
                 area: target.area,
-                scaling_mode: fixed_scaling(source.scaling_mode),
+                scaling_mode: if fixed {
+                    fixed_scaling(source.scaling_mode)
+                } else {
+                    source.scaling_mode
+                },
                 ..source.clone()
             };
         }
@@ -378,7 +383,7 @@ pub(super) fn follow_scene_cameras(
             settings.free = Some((*transform, projection.clone()));
         }
         transform.set_if_neq(source.compute_transform());
-        copy_lens(&mut projection, lens);
+        copy_lens(&mut projection, lens, true);
     }
 }
 

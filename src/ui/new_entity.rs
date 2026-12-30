@@ -1,7 +1,9 @@
 //! **Add Entity**: lights, cameras, shapes, 2D and UI entities with sensible defaults.
 
 use bevy::prelude::*;
-use bevy_editor_runtime::{SceneEnvironment, SpriteAnimation, SpriteSheet, Tilemap, primitives};
+use bevy_editor_runtime::{
+    Look, SceneEnvironment, SpriteAnimation, SpriteSheet, StateColors, Tilemap, primitives,
+};
 
 use crate::{editing::Selection, scene_edit::SceneEdit};
 
@@ -82,6 +84,36 @@ pub(crate) const PRESETS: &[Preset] = presets! {
     "2D", "Text 2D" => (Text2d::new("Text"), Transform::default());
     "UI", "UI Node" => Node { width: px(200), height: px(100), ..default() };
     "UI", "UI Text" => Text::new("Text");
+    "UI", "UI Image" => ImageNode::default();
+    "UI", "UI Screen" => Node {
+        width: percent(100),
+        height: percent(100),
+        flex_direction: FlexDirection::Column,
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        row_gap: px(12),
+        ..default()
+    };
+    "UI", "UI Button" => (
+        Text::new("Button"),
+        TextLayout { justify: Justify::Center, ..default() },
+        Node {
+            min_width: px(160),
+            padding: UiRect::axes(px(20), px(10)),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        BackgroundColor(Color::srgb_u8(0x36, 0x4A, 0x6B)),
+        StateColors {
+            hovered: Look { background: Some(Color::srgb_u8(0x48, 0x62, 0x8E)), ..default() },
+            pressed: Look { background: Some(Color::srgb_u8(0x26, 0x35, 0x4E)), ..default() },
+            disabled: Look {
+                background: Some(Color::srgb_u8(0x3A, 0x3A, 0x3E)),
+                text: Some(Color::srgb_u8(0x80, 0x80, 0x84)),
+                ..default()
+            },
+        },
+    );
 };
 
 /// Lets the user choose what to add. The new entity becomes a child of the selected one.
@@ -106,6 +138,8 @@ fn add(world: &mut World, preset: &Preset) {
         world
             .get_entity(parent)
             .is_ok_and(crate::editing::belongs_to_scene)
+            // Bevy only lays out UI nodes at the root and inside other UI nodes.
+            && (preset.group != "UI" || world.get::<Node>(parent).is_some())
     });
     match (preset.spawn)(world, parent, Name::new(preset.name)) {
         Ok(entity) => {
@@ -128,6 +162,41 @@ mod tests {
         scene_edit::step_history,
         scene_file::{SceneFilePlugin, save_tab, try_open_tab},
     };
+
+    #[test]
+    fn images_can_be_nine_slices() {
+        use bevy::reflect::{TypeInfo, Typed};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        bevy_editor_runtime::scene::register_scene_loader(&mut app);
+        bevy_editor_runtime::scene::register_scene_types(&mut app);
+        let registry = app.world().resource::<AppTypeRegistry>().read();
+        for info in [SpriteImageMode::type_info(), NodeImageMode::type_info()] {
+            let TypeInfo::Enum(info) = info else {
+                panic!("an enum");
+            };
+            for variant in info.iter() {
+                assert!(crate::scene_edit::variant_available(variant, &registry));
+            }
+        }
+    }
+
+    #[test]
+    fn ui_does_not_go_into_other_objects() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), SceneFilePlugin))
+            .init_resource::<WorldInstanceSpawner>()
+            .init_resource::<Selection>()
+            .init_resource::<SceneTreeState>()
+            .init_asset::<Font>();
+        let world = app.world_mut();
+        for name in ["Empty", "UI Node", "UI Text"] {
+            add_named(world, name);
+        }
+        let text = world.resource::<Selection>().primary().unwrap();
+        let node = world.get::<ChildOf>(text).unwrap().parent();
+        assert!(world.get::<ChildOf>(node).is_none());
+    }
 
     #[test]
     fn every_preset_can_be_saved_and_undone() {

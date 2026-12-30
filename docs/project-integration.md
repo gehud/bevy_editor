@@ -357,7 +357,7 @@ selected objects in front of or behind the next one, by changing their Z positio
 Add a `SpriteSheet` component to a sprite or a UI image to show one frame of an image with several. Its
 grid has columns, rows, a margin and a spacing. The **Tiles** panel shows the image. **Slice into pixels**
 fills in the grid for frames of a common size, and a click chooses the frame. `SpriteAnimation` plays a
-range of frames. Click the first one and Shift+click the last one. **View → Preview Sprite Animations**
+range of frames. Click the first one and Shift+click the last one. **View → Play Sprite Animations**
 plays them in the editor. In a game they stand still while the editor pauses it, and game code can change
 `frame`, `first`, `last` and `playing`.
 
@@ -380,15 +380,34 @@ The sky is a color, an image or the air of the earth, which the directional ligh
 can be a panorama twice as wide as high, such as an `.hdr` file, a cube map, or six square images
 below each other. A scene uses one environment. If it has several, only one of them applies.
 
-## Game UI, sprites and transform clips
+## Game UI
 
-Scene documents include game UI nodes, sprites and entities with no transform. Loaded
-entities are automatically owned by the document. When spawning such entities directly
-into an editor app, attach `bevy_editor::editing::SceneContent` to each authored entity.
-Use `EditorOnly` on extension-owned entities with transforms, such as preview meshes and
-cameras. The editor keeps game UI out of its picking and rendering. Select game UI
-through the Scene Tree, edit its reflected properties in the Inspector, and use Play to
-see the layout and sprites with the game's camera.
+**View → UI Canvas** opens the **UI** panel. It shows the UI of the scene as the game does on a screen of a
+chosen size, with what the scene's camera sees behind it. The right or middle mouse button moves the view,
+and scrolling zooms. **Add Entity → UI** adds screens, nodes, texts, images and buttons. An image can also be
+dragged in from the Assets panel.
+
+- Click a node to select it. Another click at the same place selects what is behind it.
+- Drag a node to another place in its container or in another one. The line shows where it will go.
+- **Free Position** takes a node out of the layout. It can then be dragged anywhere and snaps to its
+  neighbors. Ctrl turns that off.
+- Drag the handles to change the size. Sizes and positions keep their unit, such as percent.
+- The buttons above the canvas arrange the children of a node in a row, a column or a grid.
+- Double-click a text to type. Enter applies it, Shift+Enter starts a new line and Escape cancels.
+
+An `ImageNode` or `Sprite` with the image mode **Sliced** keeps the corners of its image at any size. The
+border says how wide they are.
+
+`StateColors` makes a node a button with other colors while it is hovered, pressed or disabled. **Buttons**
+above the canvas shows each state: of the selected buttons, or else of all. In game code, observe
+`Activate` for clicks, and insert `InteractionDisabled` to disable a button. UI needs a camera. If a game
+has several, Bevy uses the one with the highest order.
+
+When spawning game UI directly into an editor app, attach `bevy_editor::editing::SceneContent` to each
+authored entity. Use `EditorOnly` on extension-owned entities with transforms, such as preview meshes and
+cameras.
+
+## Previews and transform clips
 
 The Assets Inspector previews glTF materials on a lit sphere and auditions audio files
 supported by the project's Bevy loaders. In the **Animation** panel, select an entity

@@ -29,6 +29,11 @@ fn spawn_camera(mut commands: Commands) {
     commands.spawn((
         DefaultCamera,
         Camera3d::default(),
+        // Bevy draws UI on the camera with the highest order, even if that one is not active.
+        Camera {
+            order: -1,
+            ..default()
+        },
         Transform::from_xyz(-6.0, 5.0, 9.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y),
     ));
 }

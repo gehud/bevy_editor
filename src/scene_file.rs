@@ -1109,6 +1109,10 @@ pub(crate) fn discard_derived_scene_components(
         .deny_component::<bevy::ui::ComputedUiTargetCamera>()
         .deny_component::<bevy::ui::ComputedUiRenderTargetInfo>()
         .deny_component::<bevy::ui::UiGlobalTransform>()
+        .deny_component::<bevy::ui::ComputedStackIndex>()
+        .deny_component::<bevy::ui::ContentSize>()
+        .deny_component::<bevy::ui::widget::TextNodeFlags>()
+        .deny_component::<bevy::transform::components::TransformTreeChanged>()
         .deny_component::<bevy::text::ComputedTextBlock>()
         .deny_component::<bevy::text::TextLayoutInfo>()
 }
@@ -1200,6 +1204,8 @@ fn encode_scene_with_keys(
     scene.entities.sort_by_key(|e| {
         (
             order.get(&e.entity).copied().unwrap_or(usize::MAX),
+            // The order in the file does not change each time the scene is opened.
+            (world.get::<SceneEntityKey>(e.entity)).map_or(u64::MAX, |key| key.0.to_bits()),
             e.entity,
         )
     });

@@ -217,7 +217,10 @@ fn show_whole_image(
 #[doc(hidden)]
 pub fn register(app: &mut App) {
     app.register_type::<SpriteSheet>()
-        .register_type::<SpriteAnimation>();
+        .register_type::<SpriteAnimation>()
+        // Bevy does not say that they have defaults, which the editor needs to offer nine-slices.
+        .register_type_data::<TextureSlicer, ReflectDefault>()
+        .register_type_data::<BorderRect, ReflectDefault>();
 }
 
 #[doc(hidden)]

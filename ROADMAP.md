@@ -42,6 +42,7 @@ they can be used in issues and commits.
 | [M13 Split the runtime from the editor](#m13-split-the-runtime-from-the-editor) | 0 |
 | [M14 Large scenes](#m14-large-scenes) | 1 |
 | [M15 Rust iteration and scene compatibility](#m15-rust-iteration-and-scene-compatibility) | 5 |
+| [M20 2D and UI](#m20-2d-and-ui) | 0 |
 
 "Complete" means the listed features exist from the UI down to saved files. Missing parts are
 listed as tasks in the pending milestones.
@@ -54,8 +55,7 @@ listed as tasks in the pending milestones.
 | [M17 Play, inspect and debug](#m17-play-inspect-and-debug) (in progress) | L | M13 | 0.3 |
 | [M18 Assets and materials](#m18-assets-and-materials) (in progress) | XL | M16 | 0.4 |
 | [M19 Reusable scenes](#m19-reusable-scenes) (in progress) | L | M15, D1 | 0.5 |
-| [M20 2D and UI](#m20-2d-and-ui) (in progress) | XL | M16 | 0.6 |
-| [M21 Animation](#m21-animation) | XL | M16 | 0.7 |
+| [M21 Animation](#m21-animation) (in progress) | XL | M16 | 0.7 |
 | [M22 Projects, builds and export](#m22-projects-builds-and-export) | L | M13 | 0.8 |
 | [M23 Extension ecosystem](#m23-extension-ecosystem) | M | M13, M16 | 0.9 |
 | [M24 1.0 readiness](#m24-10-readiness) | L | All | 1.0 |
@@ -451,12 +451,11 @@ This works, and a test covers it.
 **Goal:** 2D games and game interfaces can be built visually.
 
 - [x] 2D viewport with sprite selection, pixel grid, depth ordering and snapping.
-- [ ] Sprite sheets, nine-slice sprites and frame animation.
+- [x] Sprite sheets, nine-slice sprites and frame animation.
 - [x] Tilemap painting with Bevy's `TilemapChunk`.
-- [ ] Draw game UI on a canvas at chosen screen sizes. It is saved and editable today, but visible
-  only during Play.
-- [ ] Select, move and resize UI nodes, with help for flex and grid layouts.
-- [ ] Edit text in place, and preview hover and disabled states.
+- [x] Draw game UI on a canvas at chosen screen sizes.
+- [x] Select, move and resize UI nodes, with help for flex and grid layouts.
+- [x] Edit text in place, and preview hover and disabled states.
 
 **Done when** a main menu and a small 2D level can be built in the editor and look the same during
 Play.

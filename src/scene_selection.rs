@@ -174,10 +174,10 @@ pub(crate) fn apply_click(
 }
 
 /// How far the pointer may move between clicks that cycle through overlapping objects.
-const SAME_PLACE: f32 = 4.0;
+pub(crate) const SAME_PLACE: f32 = 4.0;
 
 /// The object after the selected one, from front to back. A linked scene comes before its part.
-fn next_target(
+pub(crate) fn next_target(
     hits: &[Entity],
     selection: &Selection,
     instance_root: impl Fn(Entity) -> Option<Entity>,

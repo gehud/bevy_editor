@@ -277,7 +277,15 @@ pub(crate) fn show_panel(world: &mut World, id: &str) {
     let Some(panel) = panels.ids().find(|panel| panels.get(*panel).id == id) else {
         return;
     };
-    let assets = panels.ids().find(|panel| panels.get(*panel).id == "assets");
+    // Most panels are wide. The canvas is large too.
+    let beside = match id {
+        super::canvas::PANEL => "viewport",
+        _ => "assets",
+    };
+    let beside: Vec<_> = panels
+        .ids()
+        .filter(|panel| panels.get(*panel).id == beside)
+        .collect();
     let mut dock = world.resource_mut::<DockLayout>();
     if let Some(leaf) = dock.leaf_of(panel) {
         if let super::dock::DockNode::Leaf { tabs, .. } = dock.node(leaf)
@@ -286,8 +294,7 @@ pub(crate) fn show_panel(world: &mut World, id: &str) {
             dock.activate(leaf, index);
         }
     } else {
-        // Most of these panels are wide.
-        let leaf = assets.and_then(|assets| dock.leaf_of(assets));
+        let leaf = beside.into_iter().find_map(|panel| dock.leaf_of(panel));
         let leaf = leaf.unwrap_or_else(|| dock.first_leaf());
         dock.add_panel(panel, leaf);
     }
