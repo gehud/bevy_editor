@@ -4,7 +4,7 @@ mod gltf;
 
 use std::{
     any::TypeId,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     io::{self, Write},
     path::{Component, Path, PathBuf},
@@ -30,6 +30,8 @@ pub(crate) struct AssetPathChange {
     source: PathBuf,
     destination: Option<PathBuf>,
     matched: bool,
+    /// Every path that was looked at.
+    seen: Vec<AssetPath<'static>>,
 }
 
 impl AssetPathChange {
@@ -53,6 +55,7 @@ impl AssetPathChange {
         self.matched && self.destination.is_some()
     }
     pub(crate) fn rewrite(&mut self, path: &AssetPath<'static>) -> Option<AssetPath<'static>> {
+        self.seen.push(path.clone());
         // The default source is the project's asset folder too.
         if !matches!(path.source().as_str(), None | Some(PROJECT_ASSET_SOURCE))
             || path.path() != self.source
@@ -390,6 +393,7 @@ impl AssetChangeContext {
             source: source.into(),
             destination: destination.map(Path::to_owned),
             matched: false,
+            seen: Vec::new(),
         };
 
         let mut moved_data = data.clone();
@@ -400,6 +404,7 @@ impl AssetChangeContext {
             let original = read_regular(&path)?.ok_or("A file disappeared during indexing")?;
             mapper.matched = false;
             mapper.paths.clear();
+            mapper.seen.clear();
             let result = if is_material(&path) {
                 rewrite_material(&self.registry, &original, &mut mapper)
             } else {
@@ -560,6 +565,119 @@ impl AssetChange {
             server.reload(AssetPath::parse(&path).without_label().into_owned());
         }
         Ok(())
+    }
+}
+
+/// Which files refer to which assets, by their absolute paths.
+#[derive(Default)]
+pub(crate) struct AssetUses {
+    root: PathBuf,
+    /// The files that refer to each asset, which may not exist.
+    users: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+    /// The files in the project's assets folder.
+    files: BTreeSet<PathBuf>,
+    /// Files that could not be read, so their references are unknown.
+    pub unreadable: Vec<PathBuf>,
+}
+
+impl AssetUses {
+    /// Prepares a scan of all scenes, materials and glTF models, to run in the background.
+    pub fn scan(world: &World) -> Result<impl FnOnce() -> Result<Self, String> + use<>, Error> {
+        let project = world
+            .get_resource::<ProjectRoot>()
+            .ok_or("No project is open")?
+            .clone();
+        let settings = world
+            .get_resource::<ProjectSettings>()
+            .cloned()
+            .unwrap_or_default();
+        let root = asset_root(&project, Some(&settings))?;
+        let registry = world.resource::<AppTypeRegistry>().clone();
+        let project = project.0.canonicalize()?;
+        Ok(move || {
+            Self::read(&project, root, &settings, &registry).map_err(|error| error.to_string())
+        })
+    }
+
+    fn read(
+        project: &Path,
+        root: PathBuf,
+        settings: &ProjectSettings,
+        registry: &AppTypeRegistry,
+    ) -> Result<Self, Error> {
+        let mut uses = Self { root, ..default() };
+        collect_files(&uses.root, &mut uses.files, |_| true)?;
+        let mut sources = BTreeSet::new();
+        collect_files(project, &mut sources, |path| {
+            is_scene(path) || is_material(path)
+        })?;
+        sources.extend(
+            uses.files
+                .iter()
+                .filter(|file| gltf::is_model(file))
+                .cloned(),
+        );
+        for file in sources {
+            let mut mapper = AssetPathChange {
+                paths: HashMap::new(),
+                source: PathBuf::new(),
+                destination: None,
+                matched: false,
+                seen: Vec::new(),
+            };
+            let bytes = fs::read(&file)?;
+            let result = if gltf::is_model(&file) {
+                let path = AssetPath::from_path_buf(file.strip_prefix(&uses.root)?.to_owned())
+                    .with_source(PROJECT_ASSET_SOURCE);
+                gltf::rewrite(&bytes, &path, &path, &mut mapper)
+            } else if is_material(&file) {
+                rewrite_material(registry, &bytes, &mut mapper)
+            } else {
+                rewrite_asset_paths(registry, &bytes, &mut mapper)
+            };
+            if result.is_err() {
+                uses.unreadable.push(file);
+                continue;
+            }
+            for path in mapper.seen {
+                let source = path.source().as_str().unwrap_or(PROJECT_ASSET_SOURCE);
+                let Some(folder) = settings.asset_roots.get(source) else {
+                    continue;
+                };
+                let target = project.join(folder).join(path.path());
+                let target = target.canonicalize().unwrap_or(target);
+                uses.users.entry(target).or_default().insert(file.clone());
+            }
+        }
+        Ok(uses)
+    }
+
+    /// The files that refer to an asset, given relative to the assets folder.
+    pub fn of(&self, asset: &Path) -> Vec<&Path> {
+        let users = self.users.get(&self.root.join(asset));
+        users.into_iter().flatten().map(PathBuf::as_path).collect()
+    }
+
+    /// The assets nothing refers to, relative to the assets folder. Scenes are left out, because
+    /// they are used on their own.
+    pub fn unused(&self) -> Vec<&Path> {
+        self.files
+            .iter()
+            .filter(|file| {
+                !is_scene(file)
+                    && file.extension().is_none_or(|ext| ext != "meta")
+                    && !self.users.contains_key(*file)
+            })
+            .filter_map(|file| file.strip_prefix(&self.root).ok())
+            .collect()
+    }
+
+    /// Assets that do not exist, with the files that refer to them.
+    pub fn missing(&self) -> impl Iterator<Item = (&Path, &BTreeSet<PathBuf>)> {
+        self.users
+            .iter()
+            .filter(|(asset, _)| !asset.is_file())
+            .map(|(asset, users)| (asset.as_path(), users))
     }
 }
 
@@ -853,6 +971,33 @@ mod tests {
         let text = fs::read_to_string(&material).unwrap();
         assert!(text.contains(r#"Path("project://new.png")"#) && text.contains("metallic: 0.5"));
         assert!(prepare("wall.mat.ron", Some("wall.ron")).is_err());
+
+        fs::write(assets.join("spare.png"), b"image").unwrap();
+        fs::write(assets.join("spare.png.meta"), b"settings").unwrap();
+        fs::write(
+            assets.join("ship.gltf"),
+            br#"{"images":[{"uri":"new.png"},{"uri":"gone.png"}]}"#,
+        )
+        .unwrap();
+        fs::write(assets.join("broken.mat.ron"), b"(metallic: [)").unwrap();
+        let uses = AssetUses::scan(world).unwrap()().unwrap();
+        let names = |paths: Vec<&Path>| -> Vec<_> {
+            let names = paths.iter().filter_map(|path| path.file_name()?.to_str());
+            names.map(str::to_owned).collect()
+        };
+        assert_eq!(
+            names(uses.of(Path::new("new.png"))),
+            ["ship.gltf", "wall.mat.ron"]
+        );
+        assert_eq!(
+            names(uses.unused()),
+            ["broken.mat.ron", "ship.gltf", "spare.png", "wall.mat.ron"]
+        );
+        assert_eq!(
+            names(uses.missing().map(|(path, _)| path).collect()),
+            ["gone.png"]
+        );
+        assert_eq!(uses.unreadable.len(), 1);
     }
 
     #[test]
@@ -862,6 +1007,7 @@ mod tests {
             source: "a.png".into(),
             destination: Some("b/c.png".into()),
             matched: false,
+            seen: Vec::new(),
         };
         let mut rewrite = |path: &str| {
             let path = AssetPath::parse(path).into_owned();

@@ -176,7 +176,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 55] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 57] = [
         (
             "File",
             "bevy.new-scene",
@@ -402,6 +402,20 @@ pub(crate) fn register(extensions: &mut Extensions) {
             "New Material…",
             None,
             ui::new_material,
+        ),
+        (
+            "Project",
+            "bevy.find-asset-uses",
+            "Find Uses of Asset",
+            None,
+            ui::find_uses,
+        ),
+        (
+            "Project",
+            "bevy.report-assets",
+            "Report Unused and Missing Assets",
+            None,
+            ui::report_assets,
         ),
         (
             "Project",

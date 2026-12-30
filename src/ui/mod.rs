@@ -15,6 +15,7 @@
 
 mod animation;
 mod asset_browser;
+mod asset_uses;
 mod axis_gizmo;
 mod console_panel;
 mod context_menu;
@@ -59,6 +60,7 @@ use hierarchy::SceneTreeState;
 use style::colors;
 
 pub(crate) use asset_browser::{register_asset_inspection_source, show_project_assets};
+pub(crate) use asset_uses::{find_uses, report_assets};
 pub(crate) use context_menu::open_for_selection as open_context_menu;
 pub(crate) use help::show_about;
 pub(crate) use hierarchy::SceneTreeRows;
@@ -255,7 +257,7 @@ impl Plugin for EditorUiPlugin {
                         live_panel::refresh_values,
                     )
                         .chain(),
-                    crate::dialog::update,
+                    (asset_uses::update, crate::dialog::update),
                     (
                         status_bar::update_project_label,
                         status_bar::update_branch,

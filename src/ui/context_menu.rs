@@ -28,7 +28,11 @@ const ENTITY: &[&str] = &[
 
 const SCENE: &[&str] = &["bevy.add-entity", "bevy.paste", "bevy.select-all"];
 
-pub(super) const ASSET: &[&str] = &["bevy.move-asset", "bevy.delete-asset"];
+pub(super) const ASSET: &[&str] = &[
+    "bevy.find-asset-uses",
+    "bevy.move-asset",
+    "bevy.delete-asset",
+];
 
 type MenuState<'w, 's> = SystemState<(
     Single<'w, 's, (Entity, &'static ComputedNode, &'static UiGlobalTransform), With<DockRoot>>,

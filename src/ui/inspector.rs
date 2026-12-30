@@ -78,6 +78,7 @@ mod model_preview;
 use instances::InstanceView;
 pub(super) use model_preview::render_preview_models;
 
+pub(super) use import::selected_project_asset;
 pub(super) use import::{
     AssetSelection, AssetTarget, ImportQueue, activate_asset, asset_menu, create_scene_asset,
     finish_asset_change, finish_source_import, import_dropped_files, import_source,

@@ -863,14 +863,14 @@ pub(crate) fn delete_selected_asset(world: &mut World) {
     change_selected_asset(world, FileOperation::Delete);
 }
 
+/// The selected file of the project, relative to its assets folder.
+pub(in crate::ui) fn selected_project_asset(world: &World) -> Option<PathBuf> {
+    let path = world.resource::<AssetSelection>().path()?;
+    (path.source().as_str() == Some(PROJECT_ASSET_SOURCE)).then(|| path.path().to_owned())
+}
+
 fn change_selected_asset(world: &mut World, action: FileOperation) {
-    let path = world
-        .resource::<AssetSelection>()
-        .0
-        .as_ref()
-        .filter(|(path, _)| path.source().as_str() == Some(PROJECT_ASSET_SOURCE))
-        .map(|(path, _)| path.path().to_owned());
-    let Some(path) = path else {
+    let Some(path) = selected_project_asset(world) else {
         return asset_change_error(world, "Select a file of the project first.".into());
     };
     if let Err(error) = change_asset(world, &path, action) {
