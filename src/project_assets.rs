@@ -87,6 +87,18 @@ pub(crate) fn asset_root(
     project.assets(settings).canonicalize()
 }
 
+/// The path of a file inside `root`, a canonical folder. The file may not exist yet, but its folder
+/// must. Paths from file pickers can be written differently from canonical ones, on Windows
+/// especially.
+pub(crate) fn relative_to(root: &Path, path: &Path) -> Result<PathBuf, Error> {
+    let name = path.file_name().ok_or("Choose a file")?;
+    let folder = path.parent().ok_or("Choose a file")?.canonicalize()?;
+    let relative = folder
+        .strip_prefix(root)
+        .map_err(|_| "Choose a place inside the project's assets folder")?;
+    Ok(relative.join(name))
+}
+
 /// Resolve regular paths under the project root and reject symlinked ancestors.
 pub(crate) fn asset_file(root: &Path, path: &Path) -> Result<PathBuf, Error> {
     if path.file_name().is_none()
@@ -676,7 +688,7 @@ mod tests {
                 Some(Path::new("new/model.gltf")),
             )
             .unwrap();
-        assert_eq!(operation.documents, std::slice::from_ref(&document));
+        assert_eq!(operation.documents, [document.canonicalize().unwrap()]);
         operation.commit(world).unwrap();
         assert!(!source.exists());
         assert_eq!(fs::read(sidecar(&destination)).unwrap(), b"metadata");
@@ -702,7 +714,7 @@ mod tests {
             .unwrap()
             .prepare(Path::new("models/mesh.bin"), None)
             .unwrap();
-        assert_eq!(deletion.models, [destination]);
+        assert_eq!(deletion.models, [destination.canonicalize().unwrap()]);
         assert!(deletion.commit(world).is_err());
         assert!(assets.join("models/mesh.bin").exists());
     }

@@ -125,7 +125,7 @@ fn import_file(
         .ok_or("Open a project to import an asset")?
         .0
         .clone();
-    let relative = destination.strip_prefix(&assets)?.to_owned();
+    let relative = crate::project_assets::relative_to(&assets, destination)?;
     crate::project_assets::asset_file(&assets, &relative)?;
     if source.extension() != relative.extension() {
         return Err("Keep the source file extension when importing".into());
@@ -692,12 +692,8 @@ fn change_asset(
                 let Some(destination) = destination else {
                     return;
                 };
-                let result = destination
-                    .strip_prefix(&root)
-                    .map_err(Into::into)
-                    .and_then(|path| {
-                        index_asset_change(world, root.clone(), source, Some(path.into()))
-                    });
+                let result = crate::project_assets::relative_to(&root, &destination)
+                    .and_then(|path| index_asset_change(world, root.clone(), source, Some(path)));
                 if let Err(error) = result {
                     asset_change_error(world, error.to_string());
                 }
@@ -871,7 +867,7 @@ fn apply_asset_change(
 }
 
 pub(in crate::ui) fn create_scene_asset(_: On<Activate>, mut commands: Commands) {
-    use crate::project_assets::{asset_file, asset_root, create_scene};
+    use crate::project_assets::{asset_file, asset_root, create_scene, relative_to};
 
     fn show(world: &mut World, error: &str) {
         crate::dialog::message(world, "Could not create scene asset", error);
@@ -889,7 +885,7 @@ pub(in crate::ui) fn create_scene_asset(_: On<Activate>, mut commands: Commands)
         root: &Path,
         path: &Path,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let path = asset_file(root, path.strip_prefix(root)?)?;
+        let path = asset_file(root, &relative_to(root, path)?)?;
         if !path.to_string_lossy().ends_with(".scn.ron") {
             return Err("Give the scene a .scn.ron extension".into());
         }
