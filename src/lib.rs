@@ -14,6 +14,7 @@ mod dialog;
 pub mod editing;
 mod editor_camera;
 pub mod extensions;
+mod flat_view;
 mod game_session;
 mod git;
 mod grid;
@@ -126,7 +127,7 @@ impl Plugin for EditorPlugin {
             scene_file::SceneFilePlugin,
             scene_selection::SceneSelectionPlugin,
             editor_camera::EditorCameraPlugin,
-            grid::InfiniteGridPlugin,
+            (grid::InfiniteGridPlugin, flat_view::FlatViewPlugin),
             dev::DevPlugin,
             benchmark::BenchmarkPlugin,
             redraw::RedrawPlugin,

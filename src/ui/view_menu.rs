@@ -14,6 +14,7 @@ use bevy::{
 use crate::{
     editing::{EditorOnly, SceneFilter, Selection},
     editor_camera::{EditorCamera, ViewSettings},
+    flat_view::fixed_scaling,
 };
 
 use super::{
@@ -45,6 +46,7 @@ enum ViewAction {
     Grid,
     Icons,
     Wireframe,
+    Flat,
     /// Look through a camera of the scene, or freely.
     Through(Option<Entity>),
 }
@@ -96,6 +98,7 @@ fn open(world: &mut World, button: Entity) {
     };
     let wireframe = world.resource::<WireframeConfig>().global;
     let mut entries = vec![
+        ("2D".into(), settings.flat, ViewAction::Flat),
         ("Extra Light".into(), settings.bright, ViewAction::Bright),
         ("Grid".into(), settings.grid, ViewAction::Grid),
         ("Icons".into(), settings.icons, ViewAction::Icons),
@@ -111,9 +114,10 @@ fn open(world: &mut World, button: Entity) {
         ),
     ];
     let mut cameras: Vec<_> = world
-        .query_filtered::<(Entity, Option<&Name>), (With<Camera3d>, SceneFilter)>()
+        .query_filtered::<(Entity, Option<&Name>, Has<Camera2d>), (With<Camera>, SceneFilter)>()
         .iter(world)
-        .map(|(entity, name)| {
+        .filter(|(.., flat)| *flat == settings.flat)
+        .map(|(entity, name, _)| {
             let name = name.map_or_else(|| format!("Camera {entity}"), ToString::to_string);
             (
                 format!("Through {name}"),
@@ -159,6 +163,7 @@ fn apply(
     items: Query<&ViewItem>,
     mut views: Query<&mut ViewSettings>,
     mut wireframe: ResMut<WireframeConfig>,
+    mut commands: Commands,
 ) {
     let Ok(item) = items.get(event.entity) else {
         return;
@@ -172,6 +177,12 @@ fn apply(
         ViewAction::Icons => view.icons = !view.icons,
         ViewAction::Wireframe => wireframe.global = !wireframe.global,
         ViewAction::Through(camera) => view.through = camera,
+        ViewAction::Flat => {
+            let (camera, flat) = (item.camera, !view.flat);
+            commands.queue(move |world: &mut World| {
+                crate::editor_camera::set_flat(world, camera, flat);
+            });
+        }
     }
 }
 
@@ -187,11 +198,15 @@ pub(super) fn update_labels(
     mut labels: Query<(&ViewLabel, &mut Text)>,
 ) {
     for (label, mut text) in &mut labels {
-        let through = views
+        let view = views
             .iter()
             .find(|(slot, _)| slot.0 == label.0)
-            .and_then(|(_, node)| settings.get(node.camera?).ok()?.through);
-        let title = through.map_or("View", |camera| {
+            .and_then(|(_, node)| settings.get(node.camera?).ok());
+        let free = match view {
+            Some(view) if view.flat => "2D View",
+            _ => "3D View",
+        };
+        let title = view.and_then(|view| view.through).map_or(free, |camera| {
             names.get(camera).map_or("Camera", |name| name.as_str())
         });
         if text.0 != title {
@@ -243,20 +258,22 @@ type SceneCamera = (
     &'static Camera,
 );
 
+type OtherCamera<T> = (With<Camera>, SceneFilter, Without<T>);
+
+type PreviewView = (
+    &'static mut Transform,
+    &'static mut Projection,
+    &'static mut RenderLayers,
+    &'static mut Camera,
+    Has<Camera2d>,
+);
+
 /// Shows what the selected camera sees.
 pub(super) fn update_preview(
     selection: Res<Selection>,
-    scene: Query<SceneCamera, (With<Camera3d>, SceneFilter, Without<PreviewCamera>)>,
+    scene: Query<(SceneCamera, Has<Camera2d>), OtherCamera<PreviewCamera>>,
     mut nodes: Query<(Entity, &mut Node, Option<&ViewportNode>), With<CameraPreview>>,
-    mut cameras: Query<
-        (
-            &mut Transform,
-            &mut Projection,
-            &mut RenderLayers,
-            &mut Camera,
-        ),
-        With<PreviewCamera>,
-    >,
+    mut cameras: Query<PreviewView, With<PreviewCamera>>,
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
 ) {
@@ -273,34 +290,44 @@ pub(super) fn update_preview(
             node.display = display;
         }
         let Some(camera) = viewport.and_then(|viewport| viewport.camera) else {
-            if selected.is_some() {
+            if let Some((_, flat)) = selected {
                 let image = Image::new_target_texture(1, 1, TextureFormat::Bgra8UnormSrgb, None);
-                let camera = commands
-                    .spawn((
-                        Name::new("Camera Preview"),
-                        PreviewCamera,
-                        EditorOnly,
-                        Camera3d::default(),
-                        Camera {
-                            order: -100,
-                            ..default()
-                        },
-                        RenderTarget::Image(images.add(image).into()),
-                        RenderLayers::default(),
-                    ))
-                    .id();
+                let mut camera = if flat {
+                    commands.spawn(Camera2d)
+                } else {
+                    commands.spawn(Camera3d::default())
+                };
+                camera.insert((
+                    Name::new("Camera Preview"),
+                    PreviewCamera,
+                    EditorOnly,
+                    Camera {
+                        order: -100,
+                        ..default()
+                    },
+                    RenderTarget::Image(images.add(image).into()),
+                    RenderLayers::default(),
+                ));
+                let camera = camera.id();
                 commands.entity(entity).insert(ViewportNode::new(camera));
             }
             continue;
         };
-        let Ok((mut transform, mut projection, mut layers, mut view)) = cameras.get_mut(camera)
+        let Ok((mut transform, mut projection, mut layers, mut view, flat)) =
+            cameras.get_mut(camera)
         else {
             continue;
         };
+        if selected.is_some_and(|(_, selected_flat)| selected_flat != flat) {
+            // The next frame adds one of the other kind.
+            commands.entity(camera).despawn();
+            commands.entity(entity).remove::<ViewportNode>();
+            continue;
+        }
         if view.is_active != selected.is_some() {
             view.is_active = selected.is_some();
         }
-        if let Some((source, lens, source_layers, camera)) = selected {
+        if let Some(((source, lens, source_layers, camera), _)) = selected {
             transform.set_if_neq(source.compute_transform());
             copy_lens(&mut projection, lens);
             layers.set_if_neq(source_layers.cloned().unwrap_or_default());
@@ -321,6 +348,7 @@ fn copy_lens(target: &mut Projection, source: &Projection) {
         (Projection::Orthographic(target), Projection::Orthographic(source)) => {
             *target = OrthographicProjection {
                 area: target.area,
+                scaling_mode: fixed_scaling(source.scaling_mode),
                 ..source.clone()
             };
         }
@@ -330,7 +358,7 @@ fn copy_lens(target: &mut Projection, source: &Projection) {
 
 /// Moves viewports that look through a scene camera to that camera.
 pub(super) fn follow_scene_cameras(
-    scene: Query<SceneCamera, (With<Camera3d>, SceneFilter, Without<EditorCamera>)>,
+    scene: Query<SceneCamera, OtherCamera<EditorCamera>>,
     mut views: Query<(&mut ViewSettings, &mut Transform, &mut Projection), With<EditorCamera>>,
 ) {
     for (mut settings, mut transform, mut projection) in &mut views {

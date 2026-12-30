@@ -45,6 +45,9 @@ pub fn viewport_content(index: u8, overlays: Vec<Box<dyn Scene>>) -> impl Scene 
             ViewportSlot(index)
             on(super::drop_scene_asset)
             on(super::drop_material)
+            on(super::drop_image)
+            on(transform_gizmo::begin_body_drag)
+            on(transform_gizmo::drag_handle)
             on(crate::scene_selection::pick_scene)
             on(crate::scene_selection::start_area)
             on(crate::scene_selection::drag_area)
@@ -85,7 +88,7 @@ fn viewport_toolbar(index: u8) -> impl Scene {
                 --
                 @transform_gizmo::snap_button()
                 --
-                @transform_gizmo::snap_step()
+                @transform_gizmo::snap_step(index)
                 --
                 @transform_gizmo::gizmo_option(GizmoOption::Axes, "World")
                 --

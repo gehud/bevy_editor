@@ -690,7 +690,7 @@ fn apply_values(world: &mut World, changes: &[Change], forward: bool) -> bool {
     true
 }
 
-fn is_authored(world: &World, entity: Entity) -> bool {
+pub(crate) fn is_authored(world: &World, entity: Entity) -> bool {
     is_active(world, entity)
         && world
             .get::<crate::scene_instance::InstanceMember>(entity)

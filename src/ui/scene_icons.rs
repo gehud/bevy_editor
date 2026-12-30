@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use bevy::{
+    camera::primitives::Aabb,
     color::palettes::css,
     picking::events::PointerClick,
     prelude::*,
@@ -82,6 +83,7 @@ type IconData = (
     Has<Camera>,
     (Has<DirectionalLight>, Has<PointLight>, Has<SpotLight>),
     Has<Children>,
+    (Has<Aabb>, Has<Camera3d>),
 );
 
 #[expect(clippy::too_many_arguments, reason = "a Bevy system")]
@@ -101,7 +103,7 @@ fn place_icons(
     mut commands: Commands,
 ) {
     for (layer, parent, icons) in &layers {
-        let Some((camera, view, size)) =
+        let Some((camera, view, size, flat)) =
             viewports
                 .get(parent.parent())
                 .ok()
@@ -113,7 +115,8 @@ fn place_icons(
                         .is_ok_and(|view| view.icons && view.through.is_none());
                     // Without icons, a size of zero removes all of them.
                     let size = if shown { size } else { Vec2::ZERO };
-                    camera.is_active.then_some((camera, view, size))
+                    let flat = views.get(viewport.camera?).is_ok_and(|view| view.flat);
+                    camera.is_active.then_some((camera, view, size, flat))
                 })
         else {
             continue;
@@ -124,10 +127,15 @@ fn place_icons(
         let mut found: Vec<_> = entities
             .iter()
             .filter_map(
-                |(entity, transform, visible, is_camera, lights, has_children)| {
+                |(entity, transform, visible, is_camera, lights, has_children, (drawn, solid))| {
+                    // 2D views draw sprites and texts, and do not show anything of 3D scenes.
+                    let light = lights.0 || lights.1 || lights.2;
+                    if flat && (drawn || light || solid) {
+                        return None;
+                    }
                     let kind = if is_camera {
                         Kind::Camera
-                    } else if lights.0 || lights.1 || lights.2 {
+                    } else if light {
                         Kind::Light
                     } else if has_children {
                         // A group is reached through its children.

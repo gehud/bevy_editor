@@ -922,6 +922,20 @@ fn entry_action(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
     }
 }
 
+pub(super) fn is_image(path: &AssetPath) -> bool {
+    let extension = path
+        .path()
+        .extension()
+        .and_then(|extension| extension.to_str());
+    path.label().is_none()
+        && extension.is_some_and(|extension| {
+            const IMAGES: [&str; 9] = [
+                "png", "jpg", "jpeg", "webp", "bmp", "tga", "ktx2", "dds", "gif",
+            ];
+            IMAGES.contains(&extension.to_lowercase().as_str())
+        })
+}
+
 /// Marks entries that can be dropped on an object to give it the material.
 #[derive(Component, Clone, Default)]
 pub(super) struct MaterialEntry;

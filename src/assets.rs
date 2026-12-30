@@ -9,6 +9,10 @@ pub(crate) const FOLDER: &str = "bevy_editor";
 
 const SHADERS: &[(&str, &[u8])] = &[
     (
+        "shaders/flat_grid.wesl",
+        include_bytes!("../assets/shaders/flat_grid.wesl"),
+    ),
+    (
         "shaders/infinite_grid.wesl",
         include_bytes!("../assets/shaders/infinite_grid.wesl"),
     ),

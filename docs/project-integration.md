@@ -340,6 +340,18 @@ which then refer to the link. The Console tells how many are affected.
 **Entity → Unpack Linked Scene** replaces a link or a glTF model with ordinary objects that keep the
 values it shows, including overrides. They no longer follow the file. Links inside it stay links.
 
+## 2D scenes
+
+Press **2** over a viewport, or choose **2D** in its view menu, to see the scene from the front as a
+`Camera2d` does. Each viewport remembers its 3D and its 2D view. The right or middle mouse button moves
+a 2D view, and scrolling zooms at the pointer. The frames show what the 2D cameras of the scene cover in
+a window of 1280 by 720 pixels.
+
+Drag an image from the Assets panel into a 2D view to make a sprite. Sprites, texts, 2D meshes and tiles
+can be clicked and dragged directly. Transparent pixels of a sprite do not count. With snapping on,
+objects move to multiples of the step in the toolbar, which the grid shows too. **]** and **[** move the
+selected objects in front of or behind the next one, by changing their Z position.
+
 ## Sky, fog and post-processing
 
 **Add Entity → Environment** adds an entity with a `SceneEnvironment` component. It gives every 3D

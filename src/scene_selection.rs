@@ -25,8 +25,9 @@ use bevy::{
 use crate::{
     editing::{EditorOnly, SceneFilter, Selection},
     editor_camera::viewport_ray,
+    flat_view::FlatPicker,
     scene_instance::InstanceMember,
-    ui::editor_colors,
+    ui::{Tools, editor_colors},
 };
 
 pub(crate) const OUTLINE_LAYER: usize = 63;
@@ -70,6 +71,7 @@ pub(crate) struct MeshPicker<'w, 's> {
     layers: Query<'w, 's, &'static RenderLayers>,
     meshes: Query<'w, 's, (), (SceneFilter, With<Mesh3d>)>,
     ray_cast: MeshRayCast<'w, 's>,
+    flat: FlatPicker<'w, 's>,
 }
 
 impl MeshPicker<'_, '_> {
@@ -82,6 +84,9 @@ impl MeshPicker<'_, '_> {
             .camera
             .and_then(|camera| self.layers.get(camera).ok())
             .unwrap_or(&default_layers);
+        if self.flat.is_flat(viewport.camera?) {
+            return Some(self.flat.hits(ray.origin.truncate(), camera_layers));
+        }
         let filter = |entity| {
             self.meshes.contains(entity)
                 && camera_layers.intersects(self.layers.get(entity).unwrap_or(&default_layers))
@@ -95,6 +100,16 @@ impl MeshPicker<'_, '_> {
         );
         Some(hits.iter().map(|&(entity, _)| entity).collect())
     }
+
+    /// The objects that a drag from this point can move. In 3D views, only handles move objects.
+    pub(crate) fn grab(&mut self, viewport: Entity, position: Vec2) -> Vec<Entity> {
+        let camera = self.viewports.get(viewport).ok().and_then(|v| v.0.camera);
+        if camera.is_some_and(|camera| self.flat.is_flat(camera)) {
+            self.hits(viewport, position).unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "a Bevy observer")]
@@ -105,10 +120,12 @@ pub(crate) fn pick_scene(
     keys: Res<ButtonInput<KeyCode>>,
     members: Query<&InstanceMember>,
     area: Res<AreaSelection>,
+    tools: Res<Tools>,
     mut last: Local<Option<Vec2>>,
     mut selection: ResMut<Selection>,
 ) {
     if area.active()
+        || tools.moved()
         || keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
         || click.button != PointerButton::Primary
         || click.original_event_target() != click.entity
@@ -207,12 +224,16 @@ const AREA_THRESHOLD: f32 = 5.0;
 pub(crate) fn start_area(
     drag: On<PointerDragStart>,
     keys: Res<ButtonInput<KeyCode>>,
+    tools: Res<Tools>,
+    mut picker: MeshPicker,
     mut area: ResMut<AreaSelection>,
 ) {
     let on_viewport = drag.original_event_target() == drag.entity;
     if on_viewport
         && drag.button == PointerButton::Primary
         && !keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
+        && !(tools.drags_objects(&keys)
+            && !picker.grab(drag.entity, drag.pointer.position).is_empty())
     {
         area.0 = Some(Area {
             viewport: drag.entity,
@@ -275,6 +296,7 @@ type AreaTargets<'w, 's> = Query<
         Option<&'static Aabb>,
         Option<&'static InheritedVisibility>,
         Has<Children>,
+        Has<Mesh3d>,
     ),
     (SceneFilter, Without<Node>),
 >;
@@ -284,6 +306,7 @@ pub(crate) fn finish_area(
     drag: On<PointerDragEnd>,
     viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
     cameras: Query<(&Camera, &GlobalTransform)>,
+    flat: Query<(), With<Camera2d>>,
     targets: AreaTargets,
     members: Query<&InstanceMember>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -301,7 +324,7 @@ pub(crate) fn finish_area(
         return;
     };
     commands.entity(node).despawn();
-    let Some((camera, view, origin, ratio)) =
+    let Some((camera, view, origin, ratio, flat)) =
         viewports
             .get(drag.entity)
             .ok()
@@ -309,14 +332,18 @@ pub(crate) fn finish_area(
                 let (camera, view) = cameras.get(viewport.camera?).ok()?;
                 let size = node.size() * node.inverse_scale_factor();
                 let origin = transform.translation * node.inverse_scale_factor() - size / 2.0;
-                Some((camera, view, origin, size / camera.logical_viewport_size()?))
+                let ratio = size / camera.logical_viewport_size()?;
+                Some((camera, view, origin, ratio, flat.contains(viewport.camera?)))
             })
     else {
         return;
     };
     let rect = Rect::from_corners(area.start - origin, drag.pointer.position - origin);
     let mut found = Vec::new();
-    for (entity, transform, bounds, visible, has_children) in &targets {
+    for (entity, transform, bounds, visible, has_children, solid) in &targets {
+        if flat && solid {
+            continue;
+        }
         // Groups are not visible themselves.
         if visible.is_some_and(|visible| !visible.get()) || (bounds.is_none() && has_children) {
             continue;
@@ -352,7 +379,7 @@ pub(crate) fn finish_area(
 }
 
 /// Picks the whole linked scene first. Another click inside a selected one picks the part.
-fn click_target(
+pub(crate) fn click_target(
     hit: Entity,
     selection: &Selection,
     instance_root: impl Fn(Entity) -> Option<Entity>,

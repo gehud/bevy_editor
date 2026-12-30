@@ -9,7 +9,7 @@ use bevy::{
     },
     math::Affine3A,
     picking::{
-        events::{PointerClick, PointerDrag, PointerPress},
+        events::{PointerClick, PointerDrag, PointerDragStart, PointerPress},
         hover::Hovered,
     },
     prelude::*,
@@ -23,11 +23,14 @@ use crate::{
     editing::{SceneFilter, Selection},
     editor_camera::viewport_ray,
     scene_edit::TransformPreview,
+    scene_instance::InstanceMember,
+    scene_selection::{MeshPicker, click_target},
 };
 
 use super::{
     icons,
     style::{colors, icon_sq, ink, label},
+    viewport::ViewportSlot,
 };
 
 const AXES: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
@@ -39,6 +42,9 @@ const UNIFORM: usize = 6;
 const RADIUS: f32 = 64.0;
 const RING_SEGMENTS: usize = 40;
 const MOVE_STEP: f32 = 0.5;
+const FLAT_STEP: f32 = 16.0;
+/// How far the pointer has to move before it drags an object by its body.
+const BODY_THRESHOLD: f32 = 4.0;
 const ROTATE_STEP: f32 = 15.0;
 const SCALE_STEP: f32 = 0.1;
 
@@ -52,12 +58,14 @@ pub(crate) enum Tool {
 }
 
 #[derive(Resource)]
-struct Tools {
+pub(crate) struct Tools {
     tool: Tool,
     snap: bool,
     local_axes: bool,
     center_pivot: bool,
     move_step: f32,
+    /// The step in 2D views, in pixels.
+    flat_step: f32,
     rotate_step: f32,
     scale_step: f32,
     drag: Option<Drag>,
@@ -71,6 +79,7 @@ impl Default for Tools {
             local_axes: false,
             center_pivot: false,
             move_step: MOVE_STEP,
+            flat_step: FLAT_STEP,
             rotate_step: ROTATE_STEP,
             scale_step: SCALE_STEP * 100.0,
             drag: None,
@@ -79,8 +88,35 @@ impl Default for Tools {
 }
 
 impl Tools {
-    fn step(&self) -> f32 {
+    pub(crate) fn flat_step(&self) -> f32 {
+        self.flat_step
+    }
+
+    /// Whether objects in 2D views can be dragged without a handle.
+    pub(crate) fn drags_objects(&self, keys: &ButtonInput<KeyCode>) -> bool {
+        matches!(self.tool, Tool::Select | Tool::Move)
+            && !keys.any_pressed([
+                KeyCode::ShiftLeft,
+                KeyCode::ShiftRight,
+                KeyCode::ControlLeft,
+                KeyCode::ControlRight,
+                KeyCode::SuperLeft,
+                KeyCode::SuperRight,
+                KeyCode::AltLeft,
+                KeyCode::AltRight,
+            ])
+    }
+
+    /// Whether the pointer is moving an object by its body.
+    pub(crate) fn moved(&self) -> bool {
+        self.drag
+            .as_ref()
+            .is_some_and(|drag| drag.body == Some(true))
+    }
+
+    fn step(&self, flat: bool) -> f32 {
         match self.tool {
+            Tool::Select | Tool::Move if flat => self.flat_step,
             Tool::Select => self.move_step,
             Tool::Move => self.move_step,
             Tool::Rotate => self.rotate_step,
@@ -97,6 +133,10 @@ struct Drag {
     kind: DragKind,
     pivot: Vec3,
     basis: Quat,
+    /// In a 2D view, where objects snap to the grid instead of by steps from their old place.
+    flat: bool,
+    /// For a drag without a handle, whether the pointer has moved far enough.
+    body: Option<bool>,
 }
 
 struct DragTarget {
@@ -139,7 +179,7 @@ enum RotationMotion {
 }
 
 #[derive(Component, Clone, Copy, Default)]
-struct HandleSegment {
+pub(super) struct HandleSegment {
     tool: Tool,
     axis: usize,
     start: Vec3,
@@ -153,8 +193,8 @@ struct ScreenSegment(Vec2);
 #[derive(Component, Clone, Default)]
 struct SnapButton;
 
-#[derive(Component, Clone, Default)]
-struct SnapStep;
+#[derive(Component, Clone, Copy, Default)]
+struct SnapStep(u8);
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<Tools>()
@@ -236,21 +276,44 @@ pub(super) fn snap_button() -> impl Scene {
     }
 }
 
-pub(super) fn snap_step() -> impl Scene {
+pub(super) fn snap_step(index: u8) -> impl Scene {
+    let step = SnapStep(index);
     bsn! {
         @FeathersNumberInput
         Node { width: px(47), height: px(18), flex_shrink: 0.0 }
         NumberInputValue::F32(MOVE_STEP)
-        SnapStep
+        step
         on(change_snap_step)
     }
 }
 
-fn change_snap_step(event: On<ValueChange<f32>>, mut tools: ResMut<Tools>) {
+/// Whether the viewport of a toolbar is 2D.
+fn is_flat(
+    step: &SnapStep,
+    viewports: &Query<(&ViewportSlot, &ViewportNode)>,
+    flat: &Query<(), With<Camera2d>>,
+) -> bool {
+    let camera = viewports
+        .iter()
+        .find_map(|(slot, node)| (slot.0 == step.0).then_some(node.camera).flatten());
+    camera.is_some_and(|camera| flat.contains(camera))
+}
+
+fn change_snap_step(
+    event: On<ValueChange<f32>>,
+    steps: Query<&SnapStep>,
+    viewports: Query<(&ViewportSlot, &ViewportNode)>,
+    flat: Query<(), With<Camera2d>>,
+    mut tools: ResMut<Tools>,
+) {
     if !event.is_final || !event.value.is_finite() || event.value <= 0.0 {
         return;
     }
+    let flat = steps
+        .get(event.source)
+        .is_ok_and(|step| is_flat(step, &viewports, &flat));
     match tools.tool {
+        Tool::Select | Tool::Move if flat => tools.flat_step = event.value,
         Tool::Select | Tool::Move => tools.move_step = event.value,
         Tool::Rotate => tools.rotate_step = event.value,
         Tool::Scale => tools.scale_step = event.value,
@@ -302,11 +365,14 @@ fn toggle_snap(click: On<PointerClick>, mut tools: ResMut<Tools>) {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 fn update_toolbar(
     tools: Res<Tools>,
     mut buttons: Query<(&Tool, &mut BackgroundColor)>,
     mut snap_buttons: Query<&mut BackgroundColor, (With<SnapButton>, Without<Tool>)>,
-    steps: Query<(Entity, &NumberInputValue), With<SnapStep>>,
+    steps: Query<(Entity, &NumberInputValue, &SnapStep)>,
+    viewports: Query<(&ViewportSlot, &ViewportNode)>,
+    flat: Query<(), With<Camera2d>>,
     options: Query<(&GizmoOption, &Children)>,
     mut labels: Query<&mut Text>,
     mut commands: Commands,
@@ -327,8 +393,8 @@ fn update_toolbar(
     for mut background in &mut snap_buttons {
         background.set_if_neq(BackgroundColor(snap_bg));
     }
-    let step = NumberInputValue::F32(tools.step());
-    for (entity, current) in &steps {
+    for (entity, current, toolbar) in &steps {
+        let step = NumberInputValue::F32(tools.step(is_flat(toolbar, &viewports, &flat)));
         if *current != step {
             commands.entity(entity).insert(step);
         }
@@ -427,13 +493,23 @@ type Viewports<'w, 's> = Query<
 >;
 type Cameras<'w, 's> = Query<'w, 's, (&'static Camera, &'static GlobalTransform)>;
 
+/// Whether a handle does something useful in a 2D view.
+fn is_flat_handle(handle: &HandleSegment) -> bool {
+    match handle.tool {
+        Tool::Rotate => handle.axis == 2,
+        _ => matches!(handle.axis, 0 | 1 | UNIFORM) || handle.axis == PLANES.start + 2,
+    }
+}
+
 /// Project normalized handle geometry independently for each viewport.
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 fn position_handles(
     tools: Res<Tools>,
     selection: Res<Selection>,
     selected: Targets,
     viewports: Query<(&ViewportNode, &ComputedNode, &Children)>,
     cameras: Cameras,
+    flat: Query<(), With<Camera2d>>,
     mut handles: Query<(
         &HandleSegment,
         &mut ScreenSegment,
@@ -471,6 +547,7 @@ fn position_handles(
                 .then_some(move |point| project(origin + basis * point * scale))
         });
 
+        let flat = viewport.camera.is_some_and(|camera| flat.contains(camera));
         let highlighted_axis = children.iter().find_map(|child| {
             let (handle, _, _, _, _, hovered) = handles.get(child).ok()?;
             (handle.tool == tools.tool
@@ -486,7 +563,7 @@ fn position_handles(
                 continue;
             };
             let endpoints = projection
-                .filter(|_| tools.tool == handle.tool)
+                .filter(|_| tools.tool == handle.tool && (!flat || is_flat_handle(handle)))
                 .and_then(|project| Some((project(handle.start)?, project(handle.end)?)));
             let endpoints = if handle.axis == UNIFORM {
                 // Always a small square, from whatever side it is seen.
@@ -628,6 +705,7 @@ fn begin_drag(
     selection: Res<Selection>,
     viewports: Viewports,
     cameras: Cameras,
+    flat: Query<(), With<Camera2d>>,
     targets: Targets,
     parents: Query<&ChildOf>,
     globals: Query<&GlobalTransform>,
@@ -730,6 +808,84 @@ fn begin_drag(
         kind,
         pivot,
         basis,
+        flat: viewport.camera.is_some_and(|camera| flat.contains(camera)),
+        body: None,
+    });
+    commands.queue(move |world: &mut World| TransformPreview::begin_group(world, preview));
+}
+
+/// Moves an object of a 2D view by its body.
+#[expect(clippy::too_many_arguments, reason = "a Bevy observer")]
+pub(super) fn begin_body_drag(
+    event: On<PointerDragStart>,
+    mut picker: MeshPicker,
+    viewports: Viewports,
+    cameras: Cameras,
+    (parents, globals, targets): (Query<&ChildOf>, Query<&GlobalTransform>, Targets),
+    members: Query<&InstanceMember>,
+    (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
+    mut selection: ResMut<Selection>,
+    mut tools: ResMut<Tools>,
+    mut commands: Commands,
+) {
+    if event.button != PointerButton::Primary
+        || event.original_event_target() != event.entity
+        || mouse.any_pressed([MouseButton::Right, MouseButton::Middle])
+        || tools.drag.is_some()
+        || !tools.drags_objects(&keys)
+    {
+        return;
+    }
+    let pointer = event.pointer.position;
+    let hits = picker.grab(event.entity, pointer);
+    let Some(&first) = hits.first() else {
+        return;
+    };
+    // A selected object can be moved although another one covers it.
+    let root = |entity| members.get(entity).ok().map(|member| member.root);
+    let covered = hits.iter().any(|&hit| {
+        std::iter::successors(Some(hit), |&part| root(part))
+            .any(|entity| selection.contains(entity))
+    });
+    if !covered {
+        let target = click_target(first, &selection, root);
+        selection.select(target);
+    }
+    let Ok((viewport, node, transform)) = viewports.get(event.entity) else {
+        return;
+    };
+    let (Some(ray), Some(primary)) = (
+        viewport_ray(pointer, viewport, node, transform, &cameras),
+        selection
+            .primary()
+            .and_then(|entity| globals.get(entity).ok()),
+    ) else {
+        return;
+    };
+    let group = drag_targets(&selection, &targets, &parents, &globals);
+    if group.is_empty() {
+        return;
+    }
+    let pivot = primary.translation();
+    let preview = group
+        .iter()
+        .map(|target| (target.entity, target.initial, target.parent))
+        .collect();
+    tools.drag = Some(Drag {
+        selection: selection.clone(),
+        handle: event.entity,
+        targets: group,
+        pointer,
+        kind: DragKind::Plane {
+            origin: pivot,
+            normal: Dir3::Z,
+            axes: [Vec3::X, Vec3::Y],
+            start: ray.origin.truncate().extend(pivot.z),
+        },
+        pivot,
+        basis: Quat::IDENTITY,
+        flat: true,
+        body: Some(false),
     });
     commands.queue(move |world: &mut World| TransformPreview::begin_group(world, preview));
 }
@@ -748,11 +904,29 @@ fn handle_color(handle: usize) -> Color {
     }
 }
 
-/// How far the pointer moved in a plane, in steps along each of its axes.
-fn plane_offset(moved: Vec3, axes: [Vec3; 2], step: f32, enabled: bool) -> Vec3 {
+/// How far to move along the axes for the pointer to move this far.
+///
+/// `grid` is the place of the object if it should snap to multiples of the step. Without it, the
+/// object moves by whole steps.
+fn plane_offset(
+    moved: Vec3,
+    axes: [Vec3; 2],
+    step: f32,
+    enabled: bool,
+    grid: Option<Vec3>,
+) -> Vec3 {
     axes.into_iter()
-        .map(|axis| axis * snap(moved.dot(axis), step, enabled))
+        .map(|axis| axis * snap_from(moved.dot(axis), step, enabled, grid.map(|at| at.dot(axis))))
         .sum()
+}
+
+fn snap_from(moved: f32, step: f32, enabled: bool, start: Option<f32>) -> f32 {
+    let start = start.unwrap_or(0.0);
+    if enabled {
+        snap(start + moved, step, true) - start
+    } else {
+        moved
+    }
 }
 
 fn axis_position(ray: Ray3d, origin: Vec3, axis: Vec3, plane: Dir3) -> Option<f32> {
@@ -760,9 +934,9 @@ fn axis_position(ray: Ray3d, origin: Vec3, axis: Vec3, plane: Dir3) -> Option<f3
     Some((ray.get_point(distance) - origin).dot(axis))
 }
 
-fn drag_handle(
+pub(super) fn drag_handle(
     mut event: On<PointerDrag>,
-    tools: Res<Tools>,
+    mut tools: ResMut<Tools>,
     selection: Res<Selection>,
     handles: Query<&ChildOf, With<HandleSegment>>,
     viewports: Viewports,
@@ -772,21 +946,29 @@ fn drag_handle(
     if event.button != PointerButton::Primary {
         return;
     }
-    event.propagate(false);
-    let Some(drag) = tools
+    if tools
         .drag
         .as_ref()
-        .filter(|drag| drag.handle == event.entity)
-    else {
+        .is_none_or(|drag| drag.handle != event.entity)
+    {
+        // On a handle, but its drag has ended.
+        if handles.contains(event.entity) {
+            event.propagate(false);
+        }
+        return;
+    }
+    event.propagate(false);
+    let tools = &mut *tools;
+    let Some(drag) = tools.drag.as_mut() else {
         return;
     };
     if *selection != drag.selection {
         return;
     }
-    let Ok(parent) = handles.get(event.entity) else {
-        return;
-    };
-    let Ok((viewport, node, ui_transform)) = viewports.get(parent.parent()) else {
+    let parent = handles
+        .get(event.entity)
+        .map_or(event.entity, ChildOf::parent);
+    let Ok((viewport, node, ui_transform)) = viewports.get(parent) else {
         return;
     };
     if !viewport
@@ -798,6 +980,19 @@ fn drag_handle(
     }
     let pointer = event.pointer.position;
     let displacement = pointer - drag.pointer;
+    if let Some(moved) = &mut drag.body {
+        *moved |= displacement.length() >= BODY_THRESHOLD;
+        if !*moved {
+            return;
+        }
+    }
+    let drag = &*drag;
+    let grid = (drag.flat && drag.basis == Quat::IDENTITY).then_some(drag.pivot);
+    let move_step = if drag.flat {
+        tools.flat_step
+    } else {
+        tools.move_step
+    };
     let delta = match drag.kind {
         DragKind::Move {
             origin,
@@ -811,7 +1006,8 @@ fn drag_handle(
             let Some(position) = axis_position(ray, origin, axis, plane) else {
                 return;
             };
-            let distance = snap(position - start, tools.move_step, tools.snap);
+            let grid = grid.map(|at| at.dot(axis));
+            let distance = snap_from(position - start, move_step, tools.snap, grid);
             Affine3A::from_translation(axis * distance)
         }
         DragKind::Plane {
@@ -828,14 +1024,17 @@ fn drag_handle(
             else {
                 return;
             };
-            let offset = plane_offset(point - start, axes, tools.move_step, tools.snap);
+            let offset = plane_offset(point - start, axes, move_step, tools.snap, grid);
             Affine3A::from_translation(offset)
         }
         DragKind::ScaleAll => {
             let change = (displacement.x - displacement.y) / RADIUS;
             let factor = 1.0 + snap(change, tools.scale_step / 100.0, tools.snap);
+            let factor = factor.max(0.001);
+            // Depth is the drawing order in 2D.
+            let depth = if drag.flat { 1.0 } else { factor };
             around_pivot(
-                Affine3A::from_scale(Vec3::splat(factor.max(0.001))),
+                Affine3A::from_scale(Vec3::new(factor, factor, depth)),
                 drag.pivot,
             )
         }
@@ -955,7 +1154,7 @@ fn finish_drag(
     let cancel = keys.just_pressed(KeyCode::Escape)
         || focus_lost
         || *selection != drag.selection
-        || !handles.contains(drag.handle);
+        || !(drag.body.is_some() || handles.contains(drag.handle));
     if cancel || !mouse.pressed(MouseButton::Left) {
         tools.drag = None;
         let commit = !cancel && mouse.just_released(MouseButton::Left);
@@ -1037,12 +1236,17 @@ mod tests {
         assert_eq!(axes, [Vec3::Z, Vec3::X]);
         let moved = Vec3::new(1.3, 9.0, -0.6);
         assert_eq!(
-            plane_offset(moved, axes, 0.5, false),
+            plane_offset(moved, axes, 0.5, false, None),
             Vec3::new(1.3, 0.0, -0.6)
         );
         assert_eq!(
-            plane_offset(moved, axes, 0.5, true),
+            plane_offset(moved, axes, 0.5, true, None),
             Vec3::new(1.5, 0.0, -0.5)
         );
+        // On the grid, the place is a whole number of steps and not the distance.
+        let start = Vec3::new(3.0, 7.0, 0.0);
+        let moved = Vec3::new(20.0, 4.0, 0.0);
+        let offset = plane_offset(moved, [Vec3::X, Vec3::Y], 16.0, true, Some(start));
+        assert_eq!(start + offset, Vec3::new(16.0, 16.0, 0.0));
     }
 }

@@ -115,23 +115,29 @@ fn circle(axis: usize, positive: bool) -> impl Scene {
 
 /// Positions the circles and lines from each viewport camera's current rotation.
 pub(super) fn update_axis_gizmos(
-    gizmos: Query<(&ChildOf, &Children), With<AxisGizmo>>,
+    mut gizmos: Query<(&ChildOf, &Children, &mut Visibility), With<AxisGizmo>>,
     viewports: Query<&ViewportNode>,
-    cameras: Query<&Transform>,
+    cameras: Query<(&Transform, Has<Camera2d>)>,
     mut circles: Query<(&GizmoCircle, &mut Node, &mut ZIndex), Without<GizmoLine>>,
     mut lines: Query<(&GizmoLine, &mut Node, &mut ZIndex, &mut UiTransform), Without<GizmoCircle>>,
 ) {
     let center = Vec2::splat(SIZE / 2.0);
-    for (child_of, parts) in &gizmos {
-        let Some(rotation) = viewports
+    for (child_of, parts, mut visibility) in &mut gizmos {
+        let Some((rotation, flat)) = viewports
             .get(child_of.parent())
             .ok()
             .and_then(|viewport| viewport.camera)
             .and_then(|camera| cameras.get(camera).ok())
-            .map(|transform| transform.rotation)
+            .map(|(transform, flat)| (transform.rotation, flat))
         else {
             continue;
         };
+        // The axes of a 2D view are always the same.
+        visibility.set_if_neq(if flat {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
         // Each world axis in view space: x right, y up, z toward the viewer.
         let view = |axis: usize| rotation.inverse() * world_axis(axis);
 

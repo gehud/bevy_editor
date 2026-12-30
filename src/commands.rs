@@ -176,7 +176,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 62] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 65] = [
         (
             "File",
             "bevy.new-scene",
@@ -342,6 +342,13 @@ pub(crate) fn register(extensions: &mut Extensions) {
         ),
         (
             "View",
+            "bevy.toggle-2d",
+            "Switch Between 2D and 3D",
+            Some(key(Digit2)),
+            crate::editor_camera::toggle_flat,
+        ),
+        (
+            "View",
             "bevy.reset-dock",
             "Reset Dock Layout",
             None,
@@ -374,6 +381,20 @@ pub(crate) fn register(extensions: &mut Extensions) {
             "Unpack Linked Scene",
             None,
             ui::unpack_link,
+        ),
+        (
+            "Entity",
+            "bevy.move-in-front",
+            "Move in Front (2D)",
+            Some(key(BracketRight)),
+            |world| crate::flat_view::change_order(world, true),
+        ),
+        (
+            "Entity",
+            "bevy.move-behind",
+            "Move Behind (2D)",
+            Some(key(BracketLeft)),
+            |world| crate::flat_view::change_order(world, false),
         ),
         (
             "Entity",

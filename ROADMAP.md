@@ -54,7 +54,7 @@ listed as tasks in the pending milestones.
 | [M17 Play, inspect and debug](#m17-play-inspect-and-debug) (in progress) | L | M13 | 0.3 |
 | [M18 Assets and materials](#m18-assets-and-materials) (in progress) | XL | M16 | 0.4 |
 | [M19 Reusable scenes](#m19-reusable-scenes) (in progress) | L | M15, D1 | 0.5 |
-| [M20 2D and UI](#m20-2d-and-ui) | XL | M16 | 0.6 |
+| [M20 2D and UI](#m20-2d-and-ui) (in progress) | XL | M16 | 0.6 |
 | [M21 Animation](#m21-animation) | XL | M16 | 0.7 |
 | [M22 Projects, builds and export](#m22-projects-builds-and-export) | L | M13 | 0.8 |
 | [M23 Extension ecosystem](#m23-extension-ecosystem) | M | M13, M16 | 0.9 |
@@ -450,7 +450,7 @@ This works, and a test covers it.
 
 **Goal:** 2D games and game interfaces can be built visually.
 
-- [ ] 2D viewport with sprite selection, pixel grid, depth ordering and snapping.
+- [x] 2D viewport with sprite selection, pixel grid, depth ordering and snapping.
 - [ ] Sprite sheets, nine-slice sprites and frame animation.
 - [ ] Tilemap painting. Bevy's `TilemapChunk` can draw the result.
 - [ ] Draw game UI on a canvas at chosen screen sizes. It is saved and editable today, but visible

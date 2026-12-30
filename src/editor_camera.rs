@@ -12,6 +12,8 @@
 //! | Scroll                      | Dolly in perspective, zoom in orthographic    |
 //! | F                           | Frame the selected entities                    |
 //!
+//! In a 2D view the right button pans too, and scrolling zooms at the pointer.
+//!
 //! While flying or panning the cursor is hidden and locked, and keyboard focus is taken from
 //! any text field so W/A/S/D don't type into it.
 
@@ -35,6 +37,7 @@ use bevy::{
 
 use crate::{
     editing::{EditorOnly, SceneFilter, Selection},
+    flat_view::FLAT_LAYER,
     grid::GRID_LAYER,
     scene_selection::OUTLINE_LAYER,
     ui::ViewportSlot,
@@ -124,6 +127,10 @@ pub(crate) struct ViewSettings {
     pub through: Option<Entity>,
     /// The view to return to afterwards.
     pub free: Option<(Transform, Projection)>,
+    /// Shows sprites and other 2D objects from the front, instead of the 3D scene.
+    pub flat: bool,
+    /// The place of the 3D view while this one is 2D, and the other way around.
+    other: Option<(Transform, Projection)>,
 }
 
 impl Default for ViewSettings {
@@ -134,6 +141,8 @@ impl Default for ViewSettings {
             icons: true,
             through: None,
             free: None,
+            flat: false,
+            other: None,
         }
     }
 }
@@ -150,6 +159,9 @@ fn apply_view_settings(
         let mut shown = RenderLayers::default().with(OUTLINE_LAYER);
         if settings.grid {
             shown = shown.with(GRID_LAYER);
+        }
+        if settings.flat {
+            shown = shown.with(FLAT_LAYER);
         }
         layers.set_if_neq(shown);
         if settings.bright {
@@ -254,17 +266,151 @@ fn resume_perspective(transform: &mut Transform, fly: &FlyCamera, projection: &m
     *projection = Projection::Perspective(fly.perspective.clone());
 }
 
+/// The height of a new 2D view, in world units.
+const FLAT_HEIGHT: f32 = 720.0;
+
+fn flat_view(center: Vec2, height: f32) -> (Transform, Projection) {
+    let projection = OrthographicProjection {
+        scale: orthographic_height(height),
+        scaling_mode: ScalingMode::FixedVertical {
+            viewport_height: 1.0,
+        },
+        ..OrthographicProjection::default_2d()
+    };
+    (
+        Transform::from_translation(center.extend(0.0)),
+        Projection::Orthographic(projection),
+    )
+}
+
+fn start_view(slot: u8) -> (Transform, Projection) {
+    let position = START_POSITIONS[slot as usize % START_POSITIONS.len()];
+    (
+        Transform::from_translation(position).looking_at(LOOK_AT, Vec3::Y),
+        Projection::default(),
+    )
+}
+
+/// Changes a viewport between 3D and 2D. Bevy draws these with different kinds of cameras, so the
+/// viewport gets a new one. Returns it.
+pub(crate) fn set_flat(world: &mut World, camera: Entity, flat: bool) -> Entity {
+    let (Some(&CameraSlot(slot)), Some(target)) = (
+        world.get::<CameraSlot>(camera),
+        world.get::<RenderTarget>(camera).cloned(),
+    ) else {
+        return camera;
+    };
+    let mut entity = world.entity_mut(camera);
+    if entity
+        .get::<ViewSettings>()
+        .is_none_or(|view| view.flat == flat)
+    {
+        return camera;
+    }
+    let Some((mut view, fly, transform, projection)) =
+        entity.take::<(ViewSettings, FlyCamera, Transform, Projection)>()
+    else {
+        return camera;
+    };
+    let current = view.free.take().unwrap_or((transform, projection));
+    let next = view.other.replace(current).unwrap_or_else(|| {
+        if flat {
+            flat_view(Vec2::ZERO, FLAT_HEIGHT)
+        } else {
+            start_view(slot)
+        }
+    });
+    view.through = None;
+    view.flat = flat;
+    entity.despawn();
+    let camera = spawn_camera(&mut world.commands(), slot, view, fly, next, target);
+    world.flush();
+    let mut nodes = world.query::<(&ViewportSlot, &mut ViewportNode)>();
+    for (node, mut viewport) in nodes.iter_mut(world) {
+        if node.0 == slot {
+            *viewport = ViewportNode::new(camera);
+        }
+    }
+    camera
+}
+
+fn spawn_camera(
+    commands: &mut Commands,
+    slot: u8,
+    view: ViewSettings,
+    fly: FlyCamera,
+    (transform, projection): (Transform, Projection),
+    target: RenderTarget,
+) -> Entity {
+    let flat = view.flat;
+    // This goes first, because a camera of no kind causes a warning.
+    let mut camera = if flat {
+        commands.spawn(Camera2d)
+    } else {
+        commands.spawn(Camera3d::default())
+    };
+    camera.insert((
+        Name::new(format!("Editor Camera {}", slot + 1)),
+        EditorCamera,
+        EditorOnly,
+        (CameraSlot(slot), view),
+        fly,
+        projection,
+        Camera {
+            // Render before the UI camera that displays the result.
+            order: -1 - slot as isize,
+            clear_color: ClearColorConfig::Custom(CLEAR_COLOR),
+            ..default()
+        },
+        target,
+        RenderLayers::default().with(OUTLINE_LAYER),
+        transform,
+    ));
+    camera.id()
+}
+
+/// The camera of the viewport under the cursor, or of the largest one if the cursor is elsewhere.
+pub(crate) fn current_camera(world: &mut World) -> Option<Entity> {
+    type Viewports<'w, 's> = Query<
+        'w,
+        's,
+        (
+            &'static ViewportNode,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
+    >;
+    let mut state = bevy::ecs::system::SystemState::<(
+        Option<Single<&Window, With<PrimaryWindow>>>,
+        Viewports,
+    )>::new(world);
+    let (window, viewports) = state.get(world).ok()?;
+    window
+        .and_then(|window| camera_under_cursor(&window, &viewports))
+        .or_else(|| largest_viewport(&viewports))
+}
+
+pub(crate) fn toggle_flat(world: &mut World) {
+    if let Some(camera) = current_camera(world)
+        && let Some(flat) = world.get::<ViewSettings>(camera).map(|view| view.flat)
+    {
+        set_flat(world, camera, !flat);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum NavigationMode {
     Fly,
     Pan,
+    /// Like `Pan`, but with the right button, in 2D views.
+    PanFlat,
     Orbit,
 }
 
 impl NavigationMode {
     fn button(self) -> MouseButton {
         match self {
-            NavigationMode::Fly => MouseButton::Right,
+            NavigationMode::Fly | NavigationMode::PanFlat => MouseButton::Right,
             NavigationMode::Pan => MouseButton::Middle,
             NavigationMode::Orbit => MouseButton::Left,
         }
@@ -303,6 +449,12 @@ pub(crate) struct SavedCamera {
     no_grid: bool,
     #[serde(default)]
     no_icons: bool,
+    /// The viewport shows the 2D view.
+    #[serde(default)]
+    flat: bool,
+    /// The center and the height of the 2D view.
+    #[serde(default)]
+    flat_view: Option<([f32; 2], f32)>,
 }
 
 #[derive(Component)]
@@ -362,10 +514,18 @@ pub(crate) fn capture_cameras(world: &mut World) -> Vec<(u8, SavedCamera)> {
         .iter(world)
         .map(|(slot, transform, fly, projection, view)| {
             // Looking through a scene camera is temporary.
-            let (transform, projection) = view
-                .free
-                .as_ref()
-                .map_or((transform, projection), |(place, lens)| (place, lens));
+            let shown = view.free.clone();
+            let shown = Some(shown.unwrap_or_else(|| (*transform, projection.clone())));
+            let (space, flat) = if view.flat {
+                (view.other.clone(), shown)
+            } else {
+                (shown, view.other.clone())
+            };
+            let (transform, projection) = space.unwrap_or_else(|| start_view(slot.0));
+            let height = |projection: &Projection| match projection {
+                Projection::Orthographic(projection) => Some(projection.scale),
+                _ => None,
+            };
             (
                 slot.0,
                 SavedCamera {
@@ -375,13 +535,15 @@ pub(crate) fn capture_cameras(world: &mut World) -> Vec<(u8, SavedCamera)> {
                     pitch: fly.pitch,
                     speed: fly.speed,
                     orbit_distance: fly.orbit_distance,
-                    orthographic_height: match projection {
-                        Projection::Orthographic(projection) => Some(projection.scale),
-                        _ => None,
-                    },
+                    orthographic_height: height(&projection),
                     bright: view.bright,
                     no_grid: !view.grid,
                     no_icons: !view.icons,
+                    flat: view.flat,
+                    flat_view: flat.and_then(|(transform, projection)| {
+                        let center = transform.translation.truncate().to_array();
+                        Some((center, height(&projection)?))
+                    }),
                 },
             )
         })
@@ -397,46 +559,32 @@ fn attach_viewport_cameras(
     for (node, slot) in &slots {
         // `ViewportNode` resizes the render target to the node's size.
         let image = Image::new_target_texture(1, 1, TextureFormat::Bgra8UnormSrgb, None);
-        let position = START_POSITIONS[slot.0 as usize % START_POSITIONS.len()];
-        let transform = Transform::from_translation(position).looking_at(LOOK_AT, Vec3::Y);
-        let (transform, fly, projection) = workspace
-            .camera(slot.0)
-            .and_then(SavedCamera::restore)
-            .unwrap_or_else(|| {
-                (
-                    transform,
-                    FlyCamera::from_transform(&transform),
-                    Projection::default(),
-                )
+        let saved = workspace.camera(slot.0);
+        let (transform, fly, projection) =
+            saved.and_then(SavedCamera::restore).unwrap_or_else(|| {
+                let (transform, projection) = start_view(slot.0);
+                (transform, FlyCamera::from_transform(&transform), projection)
             });
-        let view = workspace
-            .camera(slot.0)
-            .map_or_else(ViewSettings::default, |saved| ViewSettings {
-                bright: saved.bright,
-                grid: !saved.no_grid,
-                icons: !saved.no_icons,
-                ..default()
-            });
-        let camera = commands
-            .spawn((
-                Name::new(format!("Editor Camera {}", slot.0 + 1)),
-                EditorCamera,
-                EditorOnly,
-                (CameraSlot(slot.0), view),
-                fly,
-                projection,
-                Camera3d::default(),
-                Camera {
-                    // Render before the UI camera that displays the result.
-                    order: -1 - slot.0 as isize,
-                    clear_color: ClearColorConfig::Custom(CLEAR_COLOR),
-                    ..default()
-                },
-                RenderTarget::Image(images.add(image).into()),
-                RenderLayers::default().with(OUTLINE_LAYER),
-                transform,
-            ))
-            .id();
+        let mut view = saved.map_or_else(ViewSettings::default, |saved| ViewSettings {
+            bright: saved.bright,
+            grid: !saved.no_grid,
+            icons: !saved.no_icons,
+            flat: saved.flat,
+            other: saved
+                .flat_view
+                .filter(|(center, height)| {
+                    center.iter().all(|value| value.is_finite()) && height.is_finite()
+                })
+                .map(|(center, height)| flat_view(center.into(), height)),
+            ..default()
+        });
+        let mut place = (transform, projection);
+        if view.flat {
+            let flat = view.other.replace(place);
+            place = flat.unwrap_or_else(|| flat_view(Vec2::ZERO, FLAT_HEIGHT));
+        }
+        let target = RenderTarget::Image(images.add(image).into());
+        let camera = spawn_camera(&mut commands, slot.0, view, fly, place, target);
         commands.entity(node).insert(ViewportNode::new(camera));
     }
 }
@@ -495,6 +643,29 @@ fn camera_under_cursor(
         .and_then(|(viewport, _, _)| viewport.camera)
 }
 
+/// Where the cursor is from the center of a viewport, as a fraction of its height. Y goes up.
+fn cursor_offset(
+    window: &Window,
+    viewports: &Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
+    camera: Entity,
+) -> Option<Vec2> {
+    let cursor = window.physical_cursor_position()?;
+    let mut viewports = viewports.iter();
+    let (_, node, transform) = viewports.find(|(viewport, ..)| viewport.camera == Some(camera))?;
+    let offset = transform.try_inverse()?.transform_point2(cursor) / node.size().y;
+    offset.is_finite().then_some(offset * Vec2::new(1.0, -1.0))
+}
+
+fn largest_viewport(
+    viewports: &Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
+) -> Option<Entity> {
+    let area = |node: &ComputedNode| node.size.x * node.size.y;
+    let largest = viewports
+        .iter()
+        .max_by(|a, b| area(a.1).total_cmp(&area(b.1)));
+    largest?.0.camera
+}
+
 /// Maps a window-space pointer into the image target of a viewport camera.
 /// Convert a logical editor-window pointer position into a ray through a viewport.
 pub fn viewport_ray(
@@ -545,8 +716,20 @@ fn begin_end_navigation(
             let Some(camera) = camera_under_cursor(&window, &viewports) else {
                 return;
             };
+            let mode = match mode {
+                NavigationMode::Fly | NavigationMode::Orbit
+                    if views.get(camera).is_ok_and(|view| view.flat) =>
+                {
+                    if mode == NavigationMode::Orbit {
+                        return;
+                    }
+                    NavigationMode::PanFlat
+                }
+                mode => mode,
+            };
             // A view through a scene camera moves with that camera.
-            if mode != NavigationMode::Fly && !is_free(&views, camera) {
+            let right = mode.button() == MouseButton::Right;
+            if !right && !is_free(&views, camera) {
                 return;
             }
             navigation.active = Some((mode, camera));
@@ -569,7 +752,8 @@ fn begin_end_navigation(
                 window.set_cursor_position(Some(position));
                 // A short click without moving is not navigation.
                 let (seconds, pixels) = navigation.held;
-                if mode == NavigationMode::Fly && seconds < 0.3 && pixels < 4.0 {
+                let right = mode.button() == MouseButton::Right;
+                if right && seconds < 0.3 && pixels < 4.0 {
                     commands.queue(move |world: &mut World| {
                         crate::ui::open_context_menu(world, position);
                     });
@@ -641,11 +825,15 @@ fn fly(
 fn pan(
     motion: Res<AccumulatedMouseMotion>,
     navigation: Res<Navigation>,
+    views: Query<&ViewSettings>,
     mut cameras: Query<(&Camera, &Projection, &mut Transform, &FlyCamera)>,
 ) {
-    let Some((NavigationMode::Pan, camera)) = navigation.active else {
+    let Some((NavigationMode::Pan | NavigationMode::PanFlat, camera)) = navigation.active else {
         return;
     };
+    if !is_free(&views, camera) {
+        return;
+    }
     let Ok((camera, projection, mut transform, fly)) = cameras.get_mut(camera) else {
         return;
     };
@@ -725,7 +913,14 @@ fn dolly(
         && let Ok((mut transform, fly, mut projection)) = cameras.get_mut(camera)
     {
         if let Projection::Orthographic(ortho) = &mut *projection {
+            let before = ortho.scale;
             ortho.scale = orthographic_height(ortho.scale / ORTHOGRAPHIC_ZOOM_STEP.powf(lines));
+            // The point under the pointer keeps its place on the screen.
+            if views.get(camera).is_ok_and(|view| view.flat)
+                && let Some(offset) = cursor_offset(&window, &viewports, camera)
+            {
+                transform.translation += (offset * (before - ortho.scale)).extend(0.0);
+            }
         } else {
             let forward = transform.forward();
             transform.translation += forward * lines * fly.speed * DOLLY_PER_LINE;
@@ -763,15 +958,7 @@ fn frame_selection(
         return;
     }
     // From a menu, the cursor is not over a viewport. Use the largest one then.
-    let largest = || {
-        viewports
-            .iter()
-            .max_by(|a, b| {
-                let area = |node: &ComputedNode| node.size.x * node.size.y;
-                area(a.1).total_cmp(&area(b.1))
-            })
-            .and_then(|(viewport, _, _)| viewport.camera)
-    };
+    let largest = || largest_viewport(&viewports);
     let Some(entity) = camera_under_cursor(&window, &viewports).or_else(largest) else {
         return;
     };
@@ -813,6 +1000,25 @@ fn frame_selection(
     }
 
     if let Some((min, max)) = bounds {
+        if views.get(entity).is_ok_and(|view| view.flat) {
+            let half = (max - min).truncate() * 0.5;
+            // Something without a size, such as an empty object, still needs its surroundings.
+            let half = if half.max_element() > 0.0 {
+                half
+            } else {
+                Vec2::splat(FLAT_HEIGHT / 4.0)
+            };
+            let height = 2.0 * half.y.max(half.x * size.y / size.x) * FRAME_MARGIN;
+            let center = (min + max).truncate() * 0.5;
+            let (place, lens) = flat_view(center, height);
+            *transform = place;
+            if let (Projection::Orthographic(view), Projection::Orthographic(lens)) =
+                (&mut *projection, lens)
+            {
+                view.scale = lens.scale;
+            }
+            return;
+        }
         frame_bounds(
             &mut transform,
             &mut fly,
@@ -909,6 +1115,43 @@ mod tests {
         assert_eq!(fly.speed, 27.0);
         assert_eq!(fly.orbit_distance, expected_distance);
         assert!(matches!(projection, Projection::Orthographic(ortho) if ortho.scale == 7.5));
+    }
+
+    #[test]
+    fn a_viewport_keeps_its_3d_and_2d_views() {
+        let mut world = World::new();
+        world.init_resource::<bevy::picking::pointer::PointerMap>();
+        let (transform, fly) = camera_at(Vec3::new(-5.0, 5.0, 5.0));
+        let camera = world
+            .spawn((
+                CameraSlot(1),
+                transform,
+                fly,
+                Projection::default(),
+                ViewSettings::default(),
+                RenderTarget::None {
+                    size: UVec2::splat(8),
+                },
+            ))
+            .id();
+        let node = world
+            .spawn((ViewportSlot(1), ViewportNode::new(camera)))
+            .id();
+        let flat = set_flat(&mut world, camera, true);
+        assert_eq!(world.get::<ViewportNode>(node).unwrap().camera, Some(flat));
+        assert!(world.get::<Camera2d>(flat).is_some() && world.get_entity(camera).is_err());
+        let center = Vec3::new(30.0, 40.0, 0.0);
+        world.get_mut::<Transform>(flat).unwrap().translation = center;
+
+        let cameras = capture_cameras(&mut world);
+        let saved = &cameras[0].1;
+        assert_eq!(saved.position, transform.translation.to_array());
+        assert_eq!(saved.flat_view, Some(([30.0, 40.0], FLAT_HEIGHT)));
+        let solid = set_flat(&mut world, flat, false);
+        assert_eq!(world.get::<Transform>(solid), Some(&transform));
+        assert!(world.get::<Camera3d>(solid).is_some());
+        let flat = set_flat(&mut world, solid, true);
+        assert_eq!(world.get::<Transform>(flat).unwrap().translation, center);
     }
 
     #[test]

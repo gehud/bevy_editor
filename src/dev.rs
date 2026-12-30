@@ -11,7 +11,9 @@ pub const SCREENSHOT_ENV: &str = "BEVY_EDITOR_SCREENSHOT";
 
 /// Commands to run before the screenshot, by ID and separated by commas. `asset:<path>` selects
 /// an asset, `mark:<path>` marks an entry of the Assets panel, `select:<name>` selects an object, and
-/// `assign:<path>` gives the selected object a material.
+/// `assign:<path>` gives the selected object a material. `press:<x>:<y>`, `move:<x>:<y>` and
+/// `release:<x>:<y>` use the left mouse button at a place in the window, and `right:<x>:<y>` clicks
+/// the right one.
 const COMMANDS_ENV: &str = "BEVY_EDITOR_SCREENSHOT_COMMANDS";
 /// The first command runs after this many frames, and the others follow.
 const COMMAND_FRAME: u32 = 60;
@@ -52,6 +54,8 @@ fn capture_screenshot(
         commands.queue(move |world: &mut World| {
             if let Some(path) = id.strip_prefix("mark:") {
                 crate::ui::mark(world, path);
+            } else if let Some((action, place)) = pointer_action(&id) {
+                use_pointer(world, action, place);
             } else if let Some(path) = id.strip_prefix("asset:") {
                 crate::ui::show_asset(world, path.to_owned().into());
             } else if let Some(name) = id.strip_prefix("select:") {
@@ -85,5 +89,59 @@ fn capture_screenshot(
             .observe(save_to_disk(request.0.clone()));
     } else if *frame == capture + EXIT_DELAY {
         exit.write(AppExit::Success);
+    }
+}
+
+fn pointer_action(id: &str) -> Option<(&str, Vec2)> {
+    let (action, place) = id.split_once(':')?;
+    let (x, y) = place.split_once(':')?;
+    matches!(action, "press" | "move" | "release" | "right")
+        .then_some((action, Vec2::new(x.parse().ok()?, y.parse().ok()?)))
+}
+
+/// Does what the window does for real input.
+fn use_pointer(world: &mut World, action: &str, position: Vec2) {
+    use bevy::{
+        input::{
+            ButtonState,
+            mouse::{MouseButtonInput, MouseMotion},
+        },
+        window::{CursorMoved, PrimaryWindow, WindowEvent},
+    };
+
+    let mut windows = world.query_filtered::<(Entity, &mut Window), With<PrimaryWindow>>();
+    let Ok((window, mut data)) = windows.single_mut(world) else {
+        return;
+    };
+    let before = data.cursor_position().unwrap_or(position);
+    // Going around change detection keeps the real pointer where it is.
+    data.bypass_change_detection()
+        .set_cursor_position(Some(position));
+    let delta = position - before;
+    let moved = CursorMoved {
+        window,
+        position,
+        delta: Some(delta),
+    };
+    world.write_message(WindowEvent::from(moved.clone()));
+    world.write_message(moved);
+    world.write_message(MouseMotion { delta });
+    let mut button = |button, state| {
+        let input = MouseButtonInput {
+            button,
+            state,
+            window,
+        };
+        world.write_message(WindowEvent::from(input));
+        world.write_message(input);
+    };
+    match action {
+        "press" => button(MouseButton::Left, ButtonState::Pressed),
+        "release" => button(MouseButton::Left, ButtonState::Released),
+        "right" => {
+            button(MouseButton::Right, ButtonState::Pressed);
+            button(MouseButton::Right, ButtonState::Released);
+        }
+        _ => {}
     }
 }

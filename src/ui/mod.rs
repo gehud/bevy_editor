@@ -79,7 +79,7 @@ pub(crate) use project_menu::{
 };
 pub(crate) use shortcuts::open as open_shortcuts;
 pub(crate) use style::colors as editor_colors;
-pub(crate) use transform_gizmo::{Tool, set_tool, toggle_local_axes, toggle_snapping};
+pub(crate) use transform_gizmo::{Tool, Tools, set_tool, toggle_local_axes, toggle_snapping};
 pub(crate) use view_menu::toggle_wireframe;
 pub(crate) use viewport::add_viewport;
 pub use viewport::{ViewportSlot, register_demo_assets, spawn_demo_scene};
@@ -93,6 +93,57 @@ pub mod tokens {
     pub const PLACEHOLDER: ThemeToken = ThemeToken::new_static("editor.text.placeholder");
 }
 
+/// Where something dropped into a viewport goes: on the ground, or in the plane of a 2D view.
+fn drop_point(ray: Ray3d, flat: bool) -> Vec3 {
+    if flat {
+        return ray.origin.truncate().extend(0.0);
+    }
+    let distance = ray
+        .intersect_plane(Vec3::ZERO, InfinitePlane3d::new(Vec3::Y))
+        .unwrap_or(10.0);
+    ray.get_point(distance)
+}
+
+/// Makes a sprite of an image that is dropped into a 2D viewport.
+fn drop_image(
+    drop: On<PointerDragDrop>,
+    assets: Query<&inspector::AssetTarget>,
+    viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
+    flat: Query<(), With<Camera2d>>,
+    server: Res<AssetServer>,
+    mut commands: Commands,
+) {
+    let (Ok(asset), Ok((viewport, node, transform))) =
+        (assets.get(drop.dropped), viewports.get(drop.entity))
+    else {
+        return;
+    };
+    if drop.button != PointerButton::Primary
+        || !asset_browser::is_image(&asset.0)
+        || !viewport.camera.is_some_and(|camera| flat.contains(camera))
+    {
+        return;
+    }
+    let position = drop.pointer.position;
+    let Some(ray) =
+        crate::editor_camera::viewport_ray(position, viewport, node, transform, &cameras)
+    else {
+        return;
+    };
+    let name = asset.0.path().file_stem().unwrap_or_default();
+    let bundle = (
+        Name::new(name.to_string_lossy().into_owned()),
+        Sprite::from_image(server.load(asset.0.clone())),
+        Transform::from_translation(drop_point(ray, true)),
+    );
+    commands.queue(move |world: &mut World| {
+        if let Err(error) = crate::scene_edit::SceneEdit::spawn(world, None, bundle) {
+            crate::dialog::message(world, "Cannot add the sprite", error);
+        }
+    });
+}
+
 /// Picking delivers the same drop event to rows, empty tree space, and viewport slots.
 fn drop_scene_asset(
     mut drop: On<PointerDragDrop>,
@@ -100,6 +151,7 @@ fn drop_scene_asset(
     rows: Query<&hierarchy::RowEntity>,
     viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
     cameras: Query<(&Camera, &GlobalTransform)>,
+    flat: Query<(), With<Camera2d>>,
     mut commands: Commands,
 ) {
     if drop.button != PointerButton::Primary {
@@ -121,10 +173,10 @@ fn drop_scene_asset(
         ) else {
             return;
         };
-        let distance = ray
-            .intersect_plane(Vec3::ZERO, InfinitePlane3d::new(Vec3::Y))
-            .unwrap_or(10.0);
-        position = ray.get_point(distance);
+        position = drop_point(
+            ray,
+            viewport.camera.is_some_and(|camera| flat.contains(camera)),
+        );
     }
     let asset = asset.clone();
     commands.queue(move |world: &mut World| {
