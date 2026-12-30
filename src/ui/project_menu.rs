@@ -82,6 +82,8 @@ pub(super) struct SettingsWindow;
 enum Field {
     Assets,
     Startup,
+    Arguments,
+    Instances,
 }
 
 #[derive(Component, Clone, Default)]
@@ -122,6 +124,16 @@ fn show_settings(world: &mut World) -> ProjectResult<()> {
                 .startup_scene
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
+        ),
+        (
+            Field::Arguments,
+            "Launch arguments (RON list)",
+            ron::to_string(&settings.launch_arguments)?,
+        ),
+        (
+            Field::Instances,
+            "Games started by Play",
+            settings.game_instances.to_string(),
         ),
     ];
     let fields = fields
@@ -226,6 +238,8 @@ fn save_form(world: &mut World) -> ProjectResult<()> {
         match field {
             Field::Assets => settings.asset_roots = ron::from_str(&value)?,
             Field::Startup => settings.startup_scene = (!value.is_empty()).then(|| value.into()),
+            Field::Arguments => settings.launch_arguments = ron::from_str(&value)?,
+            Field::Instances => settings.game_instances = value.parse()?,
         }
     }
     settings.validate()?;

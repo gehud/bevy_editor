@@ -19,7 +19,7 @@ pub const PROJECT_ENV: &str = "BEVY_EDITOR_GAME_PROJECT";
 #[derive(Resource)]
 pub(crate) struct SceneLoadFailed;
 
-/// Gameplay systems in this schedule run once per frame.
+/// Gameplay systems in this schedule run once per frame, except while the editor pauses the game.
 /// Fixed-timestep gameplay can also use Bevy's FixedUpdate schedule.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GameUpdate;
@@ -28,7 +28,10 @@ pub struct GameUpdate;
 struct RunGameUpdate;
 
 fn run_game_update(world: &mut World) {
-    if !world.contains_resource::<SceneLoadFailed>() {
+    let paused = world
+        .get_resource::<session::Pause>()
+        .is_some_and(session::Pause::skips_frame);
+    if !paused && !world.contains_resource::<SceneLoadFailed>() {
         world.run_schedule(GameUpdate);
     }
 }
@@ -48,10 +51,10 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
         .unwrap_or_else(|| root.as_ref().to_owned())
         .canonicalize()?;
     let settings = ProjectSettings::load(&root)?;
-    let scene = settings
-        .startup_scene
-        .as_ref()
-        .map(|path| root.join(path))
+    let scene = env::var_os(session::SCENE_ENV)
+        .map(Into::into)
+        .or_else(|| settings.startup_scene.clone())
+        .map(|path: std::path::PathBuf| root.join(path))
         .ok_or("Set a startup scene in bevy-editor.ron")?;
 
     register_asset_sources(app, &root, &settings);

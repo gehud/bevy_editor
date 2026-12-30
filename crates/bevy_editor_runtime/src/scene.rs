@@ -26,6 +26,10 @@ pub fn load_game_scene(world: &mut World, path: &Path) -> Result<(), Box<dyn std
     let references = instance_references(&bytes)?;
     let mut map = EntityHashMap::default();
     scene.write_to_world(world, &mut map)?;
+    if std::env::var_os(crate::session::SESSION_ENV).is_some() {
+        let ids = map.iter().map(|(file, game)| (*game, file.to_bits()));
+        world.insert_resource(crate::live::SceneIds(ids.collect()));
+    }
     crate::instance::restore_instance_references(world, &map, references);
     Ok(())
 }

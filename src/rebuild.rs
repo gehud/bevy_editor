@@ -2,7 +2,7 @@
 //! same scenes, unsaved edits and selection.
 
 use std::{
-    env,
+    env, fs,
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -35,6 +35,8 @@ pub(crate) fn program() -> ProjectResult<PathBuf> {
 pub(crate) struct Build {
     child: Child,
     output: Mutex<Receiver<String>>,
+    /// Program files that were moved away for the build, with their paths before.
+    moved: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Drop for Build {
@@ -68,20 +70,79 @@ fn begin(world: &mut World) -> ProjectResult<Build> {
         custom
     };
     console::append_log(world, &format!("Running {}", command.join(" ")));
-    let mut child = Command::new(&command[0])
+    let moved = if cfg!(windows) {
+        move_program(&program()?)
+    } else {
+        Vec::new()
+    };
+    let child = Command::new(&command[0])
         .args(&command[1..])
         .current_dir(&root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()?;
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(error) => {
+            restore_program(&moved);
+            return Err(error.into());
+        }
+    };
     let (sender, output) = mpsc::channel();
     forward(child.stdout.take().unwrap(), sender.clone());
     forward(child.stderr.take().unwrap(), sender);
     Ok(Build {
         child,
         output: Mutex::new(output),
+        moved,
     })
+}
+
+/// The ending of program files that a build replaced. The next build deletes them.
+const OLD: &str = "old-program";
+
+/// Windows does not let the build overwrite a program that is running, but its file can be renamed.
+/// Cargo keeps a second link to the file in another folder below the same one.
+fn move_program(program: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let same = |path: &Path| {
+        let (a, b) = (path.metadata().ok()?, program.metadata().ok()?);
+        Some(a.is_file() && a.len() == b.len() && a.modified().ok()? == b.modified().ok()?)
+    };
+    let mut files = Vec::new();
+    let mut folders: Vec<_> = program.parent().map(Path::to_owned).into_iter().collect();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push(path);
+            } else if path.extension().is_some_and(|end| end == OLD) {
+                // Fails while that program still runs.
+                let _ = fs::remove_file(path);
+            } else if path.extension() == program.extension() && same(&path) == Some(true) {
+                files.push(path);
+            }
+        }
+    }
+    files
+        .into_iter()
+        .filter_map(|path| {
+            let mut name = path.file_name()?.to_owned();
+            name.push(format!(".{}.{OLD}", std::process::id()));
+            let old = path.with_file_name(name);
+            fs::rename(&path, &old).ok()?;
+            Some((path, old))
+        })
+        .collect()
+}
+
+/// After a build that failed, the program must still exist, for example to play the game.
+fn restore_program(moved: &[(PathBuf, PathBuf)]) {
+    for (path, old) in moved {
+        if !path.exists() {
+            let _ = fs::rename(old, path);
+        }
+    }
 }
 
 /// The Cargo command that builds a program found in Cargo's target folder.
@@ -146,13 +207,16 @@ pub(crate) fn poll(world: &mut World) {
                 console::report(world, format!("Could not restart: {error}"));
             }
         }
-        Ok(_) => console::report(world, "The build failed. The editor keeps running.".into()),
+        Ok(_) => {
+            restore_program(&build.moved);
+            console::report(world, "The build failed. The editor keeps running.".into());
+        }
         Err(error) => console::report(world, format!("Could not finish the build: {error}")),
     }
 }
 
 fn restart(world: &mut World) -> ProjectResult<()> {
-    crate::game_session::stop(world);
+    crate::game_session::stop_now(world);
     crate::workspace::save_now(world)?;
     let resume = crate::scene_file::prepare_restart(world)?;
     let started = Command::new(program()?)
@@ -183,5 +247,30 @@ mod tests {
             command("/p/target/debug/examples/demo"),
             "cargo build --example demo"
         );
+    }
+
+    /// Uses this test's own program, whose file is locked on Windows.
+    #[test]
+    fn a_running_program_makes_room_for_the_new_one() {
+        let folder = tempfile::tempdir_in(env::current_exe().unwrap().parent().unwrap()).unwrap();
+        let inner = folder.path().join("deps");
+        fs::create_dir(&inner).unwrap();
+        let program = folder.path().join("game.exe");
+        let link = inner.join("game-1.exe");
+        fs::hard_link(env::current_exe().unwrap(), &program).unwrap();
+        fs::hard_link(&program, &link).unwrap();
+        fs::write(inner.join("other.exe"), "other").unwrap();
+        fs::write(inner.join(format!("game.exe.1.{OLD}")), "older").unwrap();
+
+        let moved = move_program(&program);
+        assert_eq!(moved.len(), 2);
+        assert!(!program.exists() && !link.exists());
+        assert!(inner.join("other.exe").exists());
+        assert!(!inner.join(format!("game.exe.1.{OLD}")).exists());
+
+        fs::write(&link, "new").unwrap();
+        restore_program(&moved);
+        assert_eq!(fs::read(&link).unwrap(), b"new");
+        assert!(program.metadata().unwrap().len() > 3);
     }
 }

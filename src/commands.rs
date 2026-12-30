@@ -176,7 +176,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 47] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 52] = [
         (
             "File",
             "bevy.new-scene",
@@ -398,11 +398,42 @@ pub(crate) fn register(extensions: &mut Extensions) {
         ),
         (
             "Debug",
+            "bevy.play-scene",
+            "Play This Scene",
+            Some(command(F5)),
+            crate::game_session::play_open_scene,
+        ),
+        (
+            "Debug",
+            "bevy.pause",
+            "Pause or Resume",
+            Some(key(F6)),
+            crate::game_session::toggle_pause,
+        ),
+        (
+            "Debug",
+            "bevy.step",
+            "Step One Frame",
+            Some(key(F10)),
+            crate::game_session::step,
+        ),
+        (
+            "Debug",
             "bevy.stop",
             "Stop",
             Some(key(F5).shift()),
             crate::game_session::stop,
         ),
+        (
+            "Debug",
+            "bevy.next-game",
+            "Inspect the Next Game",
+            None,
+            crate::game_session::inspect_next,
+        ),
+        ("Debug", "bevy.show-game", "Show Game", None, |world| {
+            ui::show_panel(world, "game")
+        }),
         (
             "Debug",
             "bevy.show-console",

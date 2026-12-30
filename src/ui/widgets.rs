@@ -1,5 +1,7 @@
 //! Pieces shared by several panels: search fields, wide buttons, dividers.
 
+use std::ops::Range;
+
 use bevy::{
     feathers::{
         controls::{
@@ -226,4 +228,64 @@ pub(super) fn scroll_to_focused_item(event: On<FocusGained>, mut commands: Comma
     commands.trigger(ScrollIntoView {
         entity: event.entity,
     });
+}
+
+/// Rows created above and below the visible ones.
+const OVERSCAN: usize = 10;
+
+/// The rows of equal height that need nodes in a scrolling panel. `None` while it is hidden.
+pub(super) fn rows_in_view(
+    node: &ComputedNode,
+    scroll: f32,
+    count: usize,
+    row_height: f32,
+) -> Option<Range<usize>> {
+    let height = node.size().y * node.inverse_scale_factor;
+    if height <= 0.0 {
+        return None;
+    }
+    let end = (count as f32 * row_height - height).max(0.0);
+    let first = (scroll.clamp(0.0, end) / row_height) as usize / OVERSCAN * OVERSCAN;
+    let shown = (height / row_height).ceil() as usize + 3 * OVERSCAN;
+    Some(first.saturating_sub(OVERSCAN)..(first + shown).min(count))
+}
+
+/// Replaces the rows of a panel, with empty space for the ones that are not in `range`.
+pub(super) fn place_rows(
+    commands: &mut Commands,
+    panel: Entity,
+    range: Range<usize>,
+    count: usize,
+    row_height: f32,
+    rows: Vec<Box<dyn Scene>>,
+) {
+    let above = px(range.start as f32 * row_height);
+    let below = px((count - range.end) as f32 * row_height);
+    commands
+        .entity(panel)
+        .despawn_related::<Children>()
+        .apply_scene(bsn! {
+            Children [
+                Node { height: above, flex_shrink: 0.0 }
+                --
+                {rows}
+                --
+                Node { height: below, flex_shrink: 0.0 }
+            ]
+        });
+}
+
+/// A button of a panel's toolbar.
+pub(super) fn tool_button(title: impl Into<String>) -> impl Scene {
+    let title = title.into();
+    bsn! {
+        Button
+        Node {
+            height: percent(100), padding: UiRect::horizontal(px(9)), flex_shrink: 0.0,
+            align_items: AlignItems::Center, border_radius: BorderRadius::all(px(4)),
+        }
+        BackgroundColor(colors::ITEM_BG)
+        HoverBackground { normal: colors::ITEM_BG, hover: colors::ITEM_BG_ACTIVE }
+        Children [ @text(title, 12.0, Weight::Regular, ink::E6) Pickable::IGNORE ]
+    }
 }

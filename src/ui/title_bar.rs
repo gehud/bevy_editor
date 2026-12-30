@@ -400,6 +400,8 @@ fn play_controls() -> impl Scene {
         Children [
             @game_button("Play", crate::game_session::play)
             --
+            @game_button("Pause", crate::game_session::toggle_pause)
+            --
             @game_button("Stop", crate::game_session::stop)
             --
             @label("Editor", ink::DIM) GameStatusText Pickable::IGNORE
@@ -432,8 +434,13 @@ pub(super) fn update_game_controls(
 
 fn game_button(title: &'static str, action: fn(&mut World)) -> impl Scene {
     let action = CommandButton(action);
-    let artwork = (title == "Play")
-        .then(|| bsn! { @icon(icons::PLAY, 11.0, 11.0, ink::E6) Pickable::IGNORE })
+    let path = match title {
+        "Play" => Some(icons::PLAY),
+        "Pause" => Some(icons::PAUSE),
+        _ => None,
+    };
+    let artwork = path
+        .map(|path| bsn! { @icon(path, 11.0, 11.0, ink::E6) Pickable::IGNORE })
         .into_iter()
         .collect::<Vec<_>>();
     bsn! {

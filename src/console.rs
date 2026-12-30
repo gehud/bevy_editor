@@ -53,13 +53,14 @@ impl ConsoleLog {
             .collect()
     }
 
-    fn push(&mut self, text: &str) {
+    /// `prefix` tells where the line comes from.
+    fn push(&mut self, prefix: &str, text: &str) {
         let (level, continues) = match (level(text), self.lines.back()) {
             (Some(level), _) => (level, false),
             (None, Some(last)) if continues(&last.text, text) => (last.level, true),
             (None, _) => (Level::Info, false),
         };
-        let mut text = text.to_owned();
+        let mut text = format!("{prefix}{text}");
         if text.len() > LINE_LENGTH {
             text.truncate(text.floor_char_boundary(LINE_LENGTH));
             text.push('…');
@@ -117,7 +118,7 @@ fn continues(previous: &str, line: &str) -> bool {
         || line.starts_with("stack backtrace:")
         || line.starts_with("note: ")
         // The message of a panic is on the next line.
-        || (previous.starts_with("thread '") && previous.contains("panicked at"))
+        || (previous.contains("thread '") && previous.contains("panicked at"))
 }
 
 /// Record an error in the console and the log.
@@ -128,6 +129,10 @@ pub(crate) fn report(world: &mut World, message: String) {
 
 /// Append lines to the Console panel.
 pub(crate) fn append_log(world: &mut World, message: &str) {
+    append_log_from(world, "", message);
+}
+
+pub(crate) fn append_log_from(world: &mut World, prefix: &str, message: &str) {
     let Some(mut log) = world.get_resource_mut::<ConsoleLog>() else {
         return;
     };
@@ -135,7 +140,7 @@ pub(crate) fn append_log(world: &mut World, message: &str) {
         .lines()
         .filter(|line| !line.is_empty())
     {
-        log.push(line);
+        log.push(prefix, line);
     }
 }
 
@@ -189,13 +194,14 @@ mod tests {
     #[test]
     fn old_lines_and_their_counts_are_dropped() {
         let mut log = ConsoleLog::default();
-        log.push("ERROR first");
+        log.push("[2] ", "ERROR first");
+        assert_eq!(log.problems(), (1, 0));
         for _ in 0..LINES {
-            log.push("INFO more");
+            log.push("", "INFO more");
         }
         assert_eq!(log.lines().len(), LINES);
         assert_eq!(log.problems(), (0, 0));
-        log.push(&"é".repeat(LINE_LENGTH));
+        log.push("", &"é".repeat(LINE_LENGTH));
         assert!(log.lines().back().unwrap().text.len() <= LINE_LENGTH + 3);
     }
 }

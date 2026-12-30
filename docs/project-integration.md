@@ -95,10 +95,12 @@ read:
 | --- | --- |
 | `version` | Settings format version, currently `1`. |
 | `asset_roots` | A map from asset source name to project-relative directory. `project` is the required writable source for import and asset management. Additional named sources can be browsed and referenced from scenes. |
-| `startup_scene` | Project-relative scene that the game loads in runtime mode. It is also the scene Play runs. |
+| `startup_scene` | Project-relative scene that the game loads in runtime mode. It is also the scene **Play** runs. |
+| `launch_arguments` | Optional list of arguments that the editor starts the game with. |
+| `game_instances` | How many games **Play** starts at once, 1 to 8. |
 
 Change these fields in **Project → Project Settings**. Asset roots and the startup scene take
-effect when the project reopens.
+effect when the project reopens. The other settings apply to the next Play.
 
 The `project` folder is also Bevy's default asset source, in the editor and in the game. Code can
 load `"textures/a.png"` or `"project://textures/a.png"`. The editor saves the second form.
@@ -114,7 +116,8 @@ certain features, set it in `bevy-editor.ron`:
 build_command: ["cargo", "build", "--bin", "my_game", "--features", "editor"],
 ```
 
-On Windows, a running program cannot be replaced, so build from a terminal there.
+On Windows, a running program cannot be overwritten. The editor renames its own program file for the
+build and deletes the old file at the next one.
 
 A component that the program cannot read, because it was renamed, removed or changed, stays in the
 scene file unchanged. The Inspector lists it under **MissingComponents**. After renaming a component
@@ -149,14 +152,39 @@ the settings next to its executable first.
 
 ## Play and inspect
 
-**Play** launches `std::env::current_exe()` without `--editor`, so the game uses the runtime
-branch of the same binary. It loads `startup_scene` from `bevy-editor.ron`, even if another scene
-tab is active. If that scene is open with unsaved changes, the editor asks **Save**,
-**Play Without Saving** or **Cancel** first. The game runs in a separate window, so a crash or a
-stopped game leaves the editor's documents, selection and undo history intact. **Stop** ends the
-game process. The Console shows game output and the exit status. Resources and Systems show the
-live editor world until a game connects, then show the game's resource inventory and systems
-grouped by schedule.
+**Play** (F5) launches `std::env::current_exe()` without `--editor`, so the game uses the runtime
+branch of the same binary. It loads `startup_scene` from `bevy-editor.ron`. **Debug → Play This
+Scene** (Ctrl+F5) loads the scene in the active tab instead. If the scene has unsaved changes, the
+editor asks **Save**, **Play Without Saving** or **Cancel** first. The game runs in a separate
+window, so a crash leaves the editor's documents, selection and undo history intact.
+
+**Stop** (Shift+F5) asks the game to exit, and ends it after three seconds if it does not. A second
+Stop ends it at once.
+
+The **Game** panel (**Debug → Show Game**) shows the running game:
+
+- **Pause** (F6) stops the game's time, `FixedUpdate` and `GameUpdate`. Systems in Bevy's `Update`
+  still run, but see no time passing. **Step** (F10) runs one frame of 1/60 second. **Speed** changes
+  how fast time passes.
+- The list shows the game's entities, or its resources. Selecting an entity in the Scene Tree also
+  selects it here.
+- The components next to it are live. Type a new value and press Enter to change it in the game.
+  Values are written in RON, so text needs quotes. Types need `Reflect` and
+  `#[reflect(Component)]`.
+- **Copy to Scene** gives the component in the open scene the values from the game, as one undo
+  step. It works for entities saved in the scene itself, not for the contents of linked scenes. The
+  last values stay after the game ends.
+
+The **Console** shows the output of the game and of builds. Lines that name a source file, such as
+panics, backtraces and compiler errors, open it in the first code editor found on the `PATH`. To
+choose another one, set `BEVY_EDITOR_CODE_EDITOR` to a command such as
+`code --goto {file}:{line}:{column}`.
+
+With several games, each gets its number, counted from 0, in the environment variable
+`BEVY_EDITOR_GAME_INSTANCE`. Pause, Step, Speed and Stop apply to all of them.
+
+Resources and Systems list the names in the editor's own world until a game connects, then those of
+the game.
 
 Register variable-rate simulation in `bevy_editor_runtime::GameUpdate` from the runtime
 plugin. You can also use Bevy's `FixedUpdate` for fixed-rate simulation. Gameplay systems should

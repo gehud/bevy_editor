@@ -26,6 +26,18 @@ pub struct ProjectSettings {
     /// Program and arguments for **Build and Restart**. Empty means `cargo build`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub build_command: Vec<String>,
+    /// Arguments that the editor starts the game with.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub launch_arguments: Vec<String>,
+    /// Games that **Play** starts at once, for example to test multiplayer.
+    #[serde(skip_serializing_if = "is_one")]
+    pub game_instances: u8,
+}
+
+pub const MAX_GAME_INSTANCES: u8 = 8;
+
+fn is_one(count: &u8) -> bool {
+    *count == 1
 }
 
 impl Default for ProjectSettings {
@@ -35,6 +47,8 @@ impl Default for ProjectSettings {
             asset_roots: [(PROJECT_ASSET_SOURCE.into(), PathBuf::from("assets"))].into(),
             startup_scene: None,
             build_command: Vec::new(),
+            launch_arguments: Vec::new(),
+            game_instances: 1,
         }
     }
 }
@@ -53,6 +67,9 @@ impl ProjectSettings {
     pub fn validate(&self) -> ProjectResult<()> {
         if self.version != 1 {
             return Err(format!("Unsupported project settings version {}", self.version).into());
+        }
+        if !(1..=MAX_GAME_INSTANCES).contains(&self.game_instances) {
+            return Err(format!("Play can start 1 to {MAX_GAME_INSTANCES} games.").into());
         }
         if !self.asset_roots.contains_key(PROJECT_ASSET_SOURCE) {
             return Err("An asset root named project is required.".into());

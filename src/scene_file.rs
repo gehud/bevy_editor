@@ -942,6 +942,21 @@ fn selected_keys(world: &mut World) -> Vec<u64> {
         .collect()
 }
 
+/// The entity's ID in its scene file. `None` until the scene is saved.
+pub(crate) fn file_id(entity: EntityRef) -> Option<u64> {
+    Some(entity.get::<SceneEntityKey>()?.0.to_bits())
+}
+
+/// The entity of the active scene with this ID in its file.
+pub(crate) fn entity_with_file_id(world: &mut World, id: u64) -> Option<Entity> {
+    let entities = scene_entities(world);
+    entities.into_iter().find(|&entity| {
+        world
+            .get_entity(entity)
+            .is_ok_and(|entity| file_id(entity) == Some(id))
+    })
+}
+
 fn select_keys(world: &mut World, keys: &[u64]) {
     let entities: HashMap<_, _> = world
         .query_filtered::<(Entity, &SceneEntityKey), SceneFilter>()

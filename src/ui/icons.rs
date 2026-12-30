@@ -39,6 +39,7 @@ icons! {
     MOVE_3D = "move-3d.svg";
     MOVE_3D_SMALL = "move-3d-small.svg";
     PACKAGE_PLUS = "package-plus.svg";
+    PAUSE = "pause.svg";
     PLAY = "play.svg";
     PLUS = "plus.svg";
     ROTATE_3D = "rotate-3d.svg";

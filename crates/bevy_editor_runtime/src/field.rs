@@ -57,7 +57,24 @@ pub fn write_field(
     let Some(mut root) = component.reflect_mut(&mut entity) else {
         return false;
     };
-    let Some(target) = field_value_mut(root.as_partial_reflect_mut(), map_keys, path) else {
+    set_value(
+        root.as_partial_reflect_mut(),
+        map_keys,
+        path,
+        new,
+        &registry,
+    )
+}
+
+/// Writes one value inside a component's value.
+pub fn set_value(
+    root: &mut dyn PartialReflect,
+    map_keys: &[MapKey],
+    path: &str,
+    new: &dyn Reflect,
+    registry: &TypeRegistry,
+) -> bool {
+    let Some(target) = field_value_mut(root, map_keys, path) else {
         return false;
     };
     if matches!(
@@ -68,7 +85,7 @@ pub fn write_field(
         .is_some()
     {
         // Applying reflected collections merges entries. Replace the whole value to replay removals.
-        let Some(replacement) = clone_value(new.as_partial_reflect(), &registry) else {
+        let Some(replacement) = clone_value(new.as_partial_reflect(), registry) else {
             return false;
         };
         return target

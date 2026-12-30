@@ -25,6 +25,7 @@ mod hierarchy;
 mod history;
 pub mod icons;
 mod inspector;
+mod live_panel;
 mod new_entity;
 pub(crate) mod panels;
 pub(crate) mod picker;
@@ -174,6 +175,7 @@ impl Plugin for EditorUiPlugin {
             .init_resource::<window_frame::WindowMaximized>()
             .init_resource::<hierarchy::SceneTreeState>()
             .init_resource::<console_panel::ConsoleView>()
+            .init_resource::<live_panel::LiveView>()
             .init_resource::<inspector::InspectorState>()
             .init_resource::<inspector::AssetSelection>()
             .add_systems(
@@ -204,6 +206,15 @@ impl Plugin for EditorUiPlugin {
                     title_bar::update_scene_tabs,
                     title_bar::update_game_controls,
                     game_debug::refresh,
+                    (
+                        live_panel::read_filter,
+                        live_panel::follow_selection,
+                        live_panel::update_toolbar,
+                        live_panel::update_entities,
+                        live_panel::update_components,
+                        live_panel::refresh_values,
+                    )
+                        .chain(),
                     crate::dialog::update,
                     (
                         status_bar::update_project_label,

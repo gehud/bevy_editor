@@ -19,12 +19,10 @@ use crate::{
 use super::{
     icons,
     style::{HoverBackground, colors, hex, ink, label},
-    widgets::search_field,
+    widgets::{place_rows, rows_in_view, search_field, tool_button},
 };
 
 const ROW_HEIGHT: f32 = 17.0;
-/// Rows created above and below the visible ones.
-const OVERSCAN: usize = 10;
 
 const ERROR: Color = hex(0xF07070);
 const WARNING: Color = hex(0xE5C07B);
@@ -87,9 +85,9 @@ pub(super) fn content() -> impl Scene {
                 Node { flex_grow: 1.0, min_width: px(0) }
                 ConsoleSearch
                 --
-                @button("Copy") on(copy)
+                @tool_button("Copy") on(copy)
                 --
-                @button("Clear") on(clear)
+                @tool_button("Clear") on(clear)
             ]
             --
             Node {
@@ -99,19 +97,6 @@ pub(super) fn content() -> impl Scene {
             ScrollArea
             ConsoleRows
         ]
-    }
-}
-
-fn button(title: &'static str) -> impl Scene {
-    bsn! {
-        Button
-        Node {
-            height: percent(100), padding: UiRect::horizontal(px(9)), flex_shrink: 0.0,
-            align_items: AlignItems::Center, border_radius: BorderRadius::all(px(4)),
-        }
-        BackgroundColor(colors::ITEM_BG)
-        HoverBackground { normal: colors::ITEM_BG, hover: colors::ITEM_BG_ACTIVE }
-        Children [ @label(title, ink::E6) Pickable::IGNORE ]
     }
 }
 
@@ -239,9 +224,10 @@ pub(super) fn update(
         }
         view.end = end;
     }
-    let first = (scroll.y.clamp(0.0, end) / ROW_HEIGHT) as usize / OVERSCAN * OVERSCAN;
-    let shown = (height / ROW_HEIGHT).ceil() as usize + 3 * OVERSCAN;
-    let range = first.saturating_sub(OVERSCAN)..first.saturating_add(shown).min(view.matches.len());
+    let count = view.matches.len();
+    let Some(range) = rows_in_view(node, scroll.y, count, ROW_HEIGHT) else {
+        return;
+    };
     if !refilter && range == view.range {
         return;
     }
@@ -257,20 +243,7 @@ pub(super) fn update(
             )
         })
         .collect();
-    let above = px(range.start as f32 * ROW_HEIGHT);
-    let below = px((view.matches.len() - range.end) as f32 * ROW_HEIGHT);
-    commands
-        .entity(panel)
-        .despawn_related::<Children>()
-        .apply_scene(bsn! {
-            Children [
-                Node { height: above, flex_shrink: 0.0 }
-                --
-                {rows}
-                --
-                Node { height: below, flex_shrink: 0.0 }
-            ]
-        });
+    place_rows(&mut commands, panel, range, count, ROW_HEIGHT, rows);
 }
 
 fn row(line: &Line, source: Option<Location>) -> Box<dyn Scene> {

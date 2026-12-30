@@ -18,6 +18,8 @@ pub mod field;
 #[doc(hidden)]
 pub mod instance;
 #[doc(hidden)]
+pub mod live;
+#[doc(hidden)]
 pub mod overrides;
 #[doc(hidden)]
 pub mod primitives;

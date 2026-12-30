@@ -72,6 +72,12 @@ fn register_builtin_panels_into(extensions: &mut Extensions) {
         scene: Arc::new(|_| Box::new(super::console_panel::content())),
     });
     extensions.register_panel(PanelRegistration {
+        id: "game",
+        instance: 0,
+        title: "Game".into(),
+        scene: Arc::new(|_| Box::new(super::live_panel::content())),
+    });
+    extensions.register_panel(PanelRegistration {
         id: "assets",
         instance: 0,
         title: "Assets".into(),
@@ -165,7 +171,7 @@ pub fn default_layout(panels: &Panels) -> DockLayout {
         vec![(main_view, 713.0), (side_views, 351.0)],
     );
     // The bottom area opens on the asset browser.
-    let assets = layout.add_leaf(vec![id("console", 0), id("assets", 0)]);
+    let assets = layout.add_leaf(vec![id("console", 0), id("assets", 0), id("game", 0)]);
     layout.activate(assets, 1);
     let middle = layout.add_split(Axis::Vertical, vec![(views, 573.0), (assets, 245.0)]);
 

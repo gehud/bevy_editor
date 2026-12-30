@@ -13,10 +13,12 @@ pub const SCREENSHOT_ENV: &str = "BEVY_EDITOR_SCREENSHOT";
 const COMMANDS_ENV: &str = "BEVY_EDITOR_SCREENSHOT_COMMANDS";
 /// The first command runs after this many frames, and the others follow.
 const COMMAND_FRAME: u32 = 60;
+/// Captures after this many frames instead of [`CAPTURE_FRAME`].
+const FRAME_ENV: &str = "BEVY_EDITOR_SCREENSHOT_FRAME";
 /// Frames to wait before capturing, so assets and layout have settled.
 const CAPTURE_FRAME: u32 = 120;
 /// Frames to wait after capturing before exiting, so the file is written.
-const EXIT_FRAME: u32 = CAPTURE_FRAME + 30;
+const EXIT_DELAY: u32 = 30;
 
 pub struct DevPlugin;
 
@@ -51,11 +53,15 @@ fn capture_screenshot(
             }
         });
     }
-    if *frame == CAPTURE_FRAME {
+    let capture = std::env::var(FRAME_ENV)
+        .ok()
+        .and_then(|frame| frame.parse().ok())
+        .unwrap_or(CAPTURE_FRAME);
+    if *frame == capture {
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(request.0.clone()));
-    } else if *frame == EXIT_FRAME {
+    } else if *frame == capture + EXIT_DELAY {
         exit.write(AppExit::Success);
     }
 }

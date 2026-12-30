@@ -51,7 +51,7 @@ listed as tasks in the pending milestones.
 | --- | --- | --- | --- |
 | [M12 Stabilize the baseline](#m12-stabilize-the-baseline) (in progress) | M | | 0.2 |
 | [M16 Everyday scene editing](#m16-everyday-scene-editing) (in progress) | L | M12 | 0.3 |
-| [M17 Play, inspect and debug](#m17-play-inspect-and-debug) | L | M13 | 0.3 |
+| [M17 Play, inspect and debug](#m17-play-inspect-and-debug) (in progress) | L | M13 | 0.3 |
 | [M18 Assets and materials](#m18-assets-and-materials) | XL | M16 | 0.4 |
 | [M19 Reusable scenes](#m19-reusable-scenes) | L | M15, D1 | 0.5 |
 | [M20 2D and UI](#m20-2d-and-ui) | XL | M16 | 0.6 |
@@ -83,7 +83,7 @@ Measured on 2026-12-29 on Linux (Wayland, RTX 3050 laptop GPU, 144 Hz display).
 | Check | Result |
 | --- | --- |
 | Code size | 22,828 lines of Rust in `src`, `crates` and `examples` |
-| `cargo test --workspace` | 95 passed, 0 failed |
+| `cargo test --workspace` | 106 passed, 0 failed |
 | `cargo clippy --workspace --all-targets` | No warnings |
 | `cargo fmt --check` on the workspace crates | Clean |
 | Editor on the sample project | Starts and renders |
@@ -372,20 +372,23 @@ shortcuts, and every object in it can be selected in the viewport.
 - [ ] Try Bevy's own inspector before building one. The `bevy_inspector` crate shows entities,
   components, resources and diagnostics, and can connect to a separate running game. It is on
   Bevy's main branch and planned for 0.21, but is not part of 0.20.
-- [ ] Console with separate entries, levels, filters, search, clear and copy. It is one block of
-  text today, laid out again for each new line.
+- [x] Console with one row per line, filters by level, search, clear and copy.
 - [ ] Try Bevy's `hotpatching` feature for changing game systems without a restart. It needs the
   Dioxus command line tool.
-- [ ] Build and Restart on Windows.
-- [ ] Pause, single step and time scale. Bevy's inspector has controls for all three.
-- [ ] Play the open scene, not only the startup scene.
-- [ ] Live entity tree and Inspector for the running game. If Bevy's inspector does not fit, the
-  remote protocol has methods to query, watch and change components and resources.
-- [ ] Copy values changed during Play back into the scene as an undoable edit.
-- [ ] Panics shown with their backtrace and a link to the source file.
-- [ ] Ask the game to exit before killing it. Stop kills it at once today.
-- [ ] Frame time, entity counts and system timings.
-- [ ] Launch arguments, and several game instances at once for multiplayer.
+- [x] Build and Restart on Windows. A test covers replacing the running program file, but the whole
+  command has not been tried there.
+- [x] Pause, single step and time scale.
+- [x] Play the open scene, not only the startup scene.
+- [x] Game panel: a live entity tree, resources and components of the running game, with editable
+  values.
+- [ ] Color, asset, entity and list editing in the Game panel. It has text fields only.
+- [x] Copy values changed during Play back into the scene as an undoable edit.
+- [ ] The same for entities inside linked scenes.
+- [x] Panics shown with their backtrace and a link to the source file.
+- [x] Ask the game to exit before killing it.
+- [x] Frame time and entity counts.
+- [ ] System timings. Bevy measures them only with its `trace` feature.
+- [x] Launch arguments, and several game instances at once for multiplayer.
 - [ ] Show the game inside a panel. See decision D5.
 
 **Done when** a bug planted in the sample game can be found by pausing, inspecting an entity and
@@ -556,7 +559,7 @@ Every Bevy release:
 | --- | --- | --- | --- |
 | D1 | Which scene format? | Keep `.scn.ron` for now behind one module, and move to `.bsn` when Bevy can both read and write it. | M19 |
 | D2 | Stay independent, or join Jackdaw or the official effort? | Decided on 2026-12-30: stay independent. Bevy's own inspector may still be used for the running game, see M17. | M16, M17 |
-| D3 | How does the editor learn about game types? | Keep compiling the game into the editor for editing, and use the remote protocol for the running game. | M17 |
+| D3 | How does the editor learn about game types? | Keep compiling the game into the editor for editing, and talk to the running game over its standard input and output. Bevy's remote protocol would need a network port and an extra dependency in the game. | M17 |
 | D4 | Which kind of game comes first? | 3D, because every viewport tool so far is 3D. | M18 |
 | D5 | Where does the running game appear? | Keep its separate window until the rest of M17 is done. | M17 |
 | D6 | Which license? | Decided: MIT or Apache-2.0, the terms Bevy uses. | M12 |

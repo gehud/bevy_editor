@@ -44,7 +44,7 @@ pub(super) fn content(data: Data) -> impl Scene {
 
 pub(super) fn refresh(world: &mut World, mut editor: Local<(Option<Instant>, Inspection)>) {
     let now = Instant::now();
-    if world.resource::<GameSession>().inspection.is_none()
+    if world.resource::<GameSession>().live.inspection.is_none()
         && editor.0.is_none_or(|deadline| now >= deadline)
     {
         editor.1 = inspect(world);
@@ -52,6 +52,7 @@ pub(super) fn refresh(world: &mut World, mut editor: Local<(Option<Instant>, Ins
     }
     world.resource_scope(|world, game: Mut<GameSession>| {
         let (source, data) = game
+            .live
             .inspection
             .as_ref()
             .map_or(("Editor world", &editor.1), |inspection| {
