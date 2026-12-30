@@ -200,9 +200,8 @@ pub(super) fn register(app: &mut App) {
         .add_systems(
             Update,
             (
-                follow_focus,
-                finish_press,
-                update.before(finish_press),
+                (follow_focus, finish_press, update.before(finish_press))
+                    .run_if(any_with_component::<TimelinePanel>),
                 keep_drawing,
             ),
         );

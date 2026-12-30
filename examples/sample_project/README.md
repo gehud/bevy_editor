@@ -20,8 +20,12 @@ In the editor, open the **Assets** pane to browse:
 
 | Source | Files |
 | --- | --- |
-| **Project Assets** | `models/low-poly-dragon.gltf`, `textures/stone-checker.png` |
+| **Project Assets** | `models/low-poly-dragon.gltf`, `models/fox.glb`, `animations/`, `textures/stone-checker.png` |
 | **Embedded Assets (read-only)** → `sample_project` | `textures/team-banner.png`, `audio/notification.ogg` |
+
+`scenes/animation.scn.ron` shows animations: a door that opens with a clip, and a fox that stands, walks and
+runs with an animator, with footsteps that raise dust. Credits for the fox are in
+[CREDITS.md](../../CREDITS.md).
 
 The dragon and both textures are used in the scene. The notification sound is included as an
 audio sample and does not play automatically.

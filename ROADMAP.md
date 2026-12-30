@@ -2,7 +2,7 @@
 
 This file tracks what Bevy Editor can do today and what is left before it is a full editor.
 
-Last reviewed on 2026-12-29 at commit `d2eef7a`, with Bevy 0.20.1 from the fork in `bevy/`.
+Last reviewed on 2026-12-30 at commit `1d92e67`, with Bevy 0.20.1 from the fork in `bevy/`.
 
 ## What "full editor" means here
 
@@ -20,7 +20,7 @@ All of this has to stay responsive with 10,000 entities in a scene.
 
 ## Status at a glance
 
-Fifteen milestones are complete and nine are pending. Milestone numbers never change, so
+Sixteen milestones are complete and eight are pending. Milestone numbers never change, so
 they can be used in issues and commits.
 
 ### Completed
@@ -43,6 +43,7 @@ they can be used in issues and commits.
 | [M14 Large scenes](#m14-large-scenes) | 1 |
 | [M15 Rust iteration and scene compatibility](#m15-rust-iteration-and-scene-compatibility) | 5 |
 | [M20 2D and UI](#m20-2d-and-ui) | 0 |
+| [M21 Animation](#m21-animation) | 20 |
 
 "Complete" means the listed features exist from the UI down to saved files. Missing parts are
 listed as tasks in the pending milestones.
@@ -55,7 +56,6 @@ listed as tasks in the pending milestones.
 | [M17 Play, inspect and debug](#m17-play-inspect-and-debug) (in progress) | L | M13 | 0.3 |
 | [M18 Assets and materials](#m18-assets-and-materials) (in progress) | XL | M16 | 0.4 |
 | [M19 Reusable scenes](#m19-reusable-scenes) (in progress) | L | M15, D1 | 0.5 |
-| [M21 Animation](#m21-animation) (in progress) | XL | M16 | 0.7 |
 | [M22 Projects, builds and export](#m22-projects-builds-and-export) | L | M13 | 0.8 |
 | [M23 Extension ecosystem](#m23-extension-ecosystem) | M | M13, M16 | 0.9 |
 | [M24 1.0 readiness](#m24-10-readiness) | L | All | 1.0 |
@@ -81,8 +81,8 @@ Measured on 2026-12-29 on Linux (Wayland, RTX 3050 laptop GPU, 144 Hz display).
 
 | Check | Result |
 | --- | --- |
-| Code size | 22,828 lines of Rust in `src`, `crates` and `examples` |
-| `cargo test --workspace` | 133 passed, 0 failed on 2026-12-30 |
+| Code size | 53,563 lines of Rust in `src`, `crates` and `examples` |
+| `cargo test --workspace` | 177 passed, 0 failed on 2026-12-30 |
 | `cargo clippy --workspace --all-targets` | No warnings |
 | `cargo fmt --check` on the workspace crates | Clean |
 | Editor on the sample project | Starts and renders |
@@ -214,7 +214,7 @@ Code: [lib.rs](src/lib.rs), [project.rs](src/project.rs), [game_session.rs](src/
 
 - [x] Projects can add panels, commands with shortcuts, component editors, asset previews and
   viewport tools.
-- [x] The editor's own transform gizmo, Animation panel and asset previews use the same API.
+- [x] The editor's own transform gizmo, Timeline panel and asset previews use the same API.
 
 Code: [extensions.rs](src/extensions.rs). Example:
 [editor.rs](examples/sample_project/src/editor.rs)
@@ -224,7 +224,8 @@ Code: [extensions.rs](src/extensions.rs). Example:
 - [x] A component that stores position, rotation and scale keys for one entity.
 - [x] Capture keys from the current pose, preview them on a copy, and play them in the game.
 
-Code: [animation.rs](crates/bevy_editor_runtime/src/animation.rs), [animation.rs](src/ui/animation.rs)
+Code: [animation.rs](crates/bevy_editor_runtime/src/animation.rs), replaced in the editor by the clips of
+[M21](#m21-animation)
 
 ### M13. Split the runtime from the editor
 
@@ -464,17 +465,23 @@ Play.
 
 **Goal:** author animations for objects, and set up animations for imported characters.
 
-- [ ] Timeline with tracks, scrubbing, and moving and copying keys.
-- [ ] Curve editor with easing.
-- [ ] Animate any reflected field, and several entities in one clip.
-- [ ] Save clips as asset files. Bevy can load animation graphs from files, but clips come only from
-  glTF.
-- [ ] List, preview and trim clips from glTF files, and add events to them.
-- [ ] Animation graph editor for blending, masks and transitions.
-- [ ] Convert existing transform clips.
+- [x] Timeline with tracks, scrubbing, and moving and copying keys.
+- [x] Curve editor with easing.
+- [x] Animate any reflected field of a component, and several entities in one clip.
+- [x] Save clips as asset files.
+- [x] List, preview and trim clips from glTF files, and add events to them.
+- [x] Animation graph editor for blending, masks and transitions.
+- [x] Convert existing transform clips.
+
+Values inside other assets, such as the color of a shared material, cannot be animated yet. While a
+character is animated in the editor, its selection outline is hidden, because outlines do not bend.
 
 **Done when** an imported character blends between idle, walk and run with footstep events, and a
 door opens with a clip made in the editor.
+
+Code: [clip.rs](crates/bevy_editor_runtime/src/clip.rs),
+[animator.rs](crates/bevy_editor_runtime/src/animator.rs), [clip_preview.rs](src/clip_preview.rs),
+[timeline.rs](src/ui/timeline.rs), [animator.rs](src/ui/animator.rs)
 
 ## Phase 4: Shipping
 

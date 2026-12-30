@@ -407,13 +407,78 @@ When spawning game UI directly into an editor app, attach `bevy_editor::editing:
 authored entity. Use `EditorOnly` on extension-owned entities with transforms, such as preview meshes and
 cameras.
 
-## Previews and transform clips
+## Animation
 
-The Assets Inspector previews glTF materials on a lit sphere and auditions audio files
-supported by the project's Bevy loaders. In the **Animation** panel, select an entity
-with a `TransformClip` component, pose it, and use **Capture Keyframe** to append a
-local transform key. Edit key times and poses in the Inspector. A clip needs at least
-two keys with distinct, non-negative times. **Preview Mesh** plays the clip on a
-separate copy of the selected standard-material mesh. The runtime plays the authored
-clip through Bevy when it loads the scene for entities without an existing animation
-player.
+### Clips
+
+A clip changes fields of components over time. It is a `.clip.ron` file in the project's assets.
+`ClipPlayer` plays it on an entity and on the entities inside it, which the clip finds by their names.
+
+1. Select an object and open **View → Timeline**.
+2. Click **Choose Animation…** for a new clip, a clip of the project or an animation of the model.
+3. Turn on **Record** and move the playhead. Every change of the object, or of an object inside it, becomes
+   a key. The scene itself stays as it is. **Add Key** (K) adds one without a change, and **Add Track…**
+   lists every field that can be animated.
+
+| In the Timeline | Does |
+| --- | --- |
+| Drag a key | Moves the selected keys. Ctrl turns off snapping, and Alt copies them. |
+| Click, Shift+click, drag a box | Selects keys |
+| Ctrl+C, Ctrl+V, Delete | Copies, pastes at the playhead or deletes keys, or deletes the chosen track |
+| **Easing…** | Chooses how a value gets to the next key |
+| **Curves** | Shows the chosen track as curves with keys and handles to drag |
+| Wheel, Shift+wheel, middle button | Zooms, scrolls the tracks, moves the view |
+
+An animation that comes with a model cannot be changed. **Edit as Clip…** makes a clip that plays it, and
+that can have events and further tracks. **Cut Before** and **Cut After** remove the rest of it.
+**Convert Transform Clip…** turns a `TransformClip` of earlier versions into a clip. Such components still
+play in the game.
+
+**Add Event…** marks a moment. The game observes it:
+
+```rust,ignore
+fn play_footsteps(event: On<ClipEvent>) {
+    if event.name == "footstep" && event.weight > 0.5 {
+        // `event.entity` plays the clip, and `event.value` is any further text.
+    }
+}
+```
+
+`weight` is below 1 while the clip blends with others.
+
+### Animators
+
+An animator chooses and blends the animations of a character. It is an `.animator.ron` file, which
+`AnimatorPlayer` plays. Select the character and open **View → Animator**.
+
+- **States** show nothing, a clip, or a **blend** of several clips by a number, such as standing, walking and
+  running by speed. The clips of a blend stay in step. The state with the green border is active first.
+- **Transitions** start at the dot of a state. Drag it to another state, or drag the one of **Any State**.
+  A transition happens when all its conditions are true and, if it waits for the end, when the
+  animation has ended.
+- **Parameters** are the numbers, flags and triggers that conditions and blends use. The game sets them.
+- **Layers** cover the ones above them in the list. Give one **Animated Parts**, such as the bone of the
+  chest, to wave while walking. A state without a motion shows the layers it covers.
+
+Click a value to type it, or drag a number to the side. **Play** runs the animator in the viewports. Then the
+values of the parameters are only for this preview, and the green line in each state shows how much of
+it is visible.
+
+```rust,ignore
+fn animate(mut players: Query<(&mut AnimatorPlayer, &Velocity)>, keys: Res<ButtonInput<KeyCode>>) {
+    for (mut player, velocity) in &mut players {
+        player.set_number("speed", velocity.0.length());
+        if keys.just_pressed(KeyCode::Space) {
+            player.trigger("jump");
+        }
+    }
+}
+```
+
+`AnimatorPlayback` on the same entity tells which state is active. The sample project's
+`scenes/animation.scn.ron` has a door with a clip, and a fox with an animator and footsteps.
+
+## Asset previews
+
+The Assets Inspector previews glTF materials on a lit sphere and auditions audio files supported by the
+project's Bevy loaders.

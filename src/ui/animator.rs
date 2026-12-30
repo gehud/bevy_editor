@@ -203,7 +203,12 @@ struct WeightBar(usize);
 pub(super) fn register(app: &mut App) {
     app.init_resource::<AnimatorPanel>()
         .register_editor_panel(PANEL, "Animator", content)
-        .add_systems(Update, (follow_focus, finish_press, update).chain());
+        .add_systems(
+            Update,
+            (follow_focus, finish_press, update)
+                .chain()
+                .run_if(any_with_component::<Panel>),
+        );
 }
 
 fn content() -> impl Scene {

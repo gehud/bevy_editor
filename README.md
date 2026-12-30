@@ -14,6 +14,7 @@ early stage. Keep your scenes under version control.
 - Imports files and folders, and updates references when you move or rename assets.
 - Shows where an asset is used, and which assets are unused or missing.
 - Creates and edits materials with a live preview, and files for your game's own asset types.
+- Animates any field with clips on a timeline, and characters with a graph of states and blends.
 - Reuses scenes inside other scenes, with overrides for each instance.
 - Runs the game in its own process with **Play**.
 - Can be extended with your own panels, commands, component editors and viewport tools.

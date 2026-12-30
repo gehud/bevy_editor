@@ -82,9 +82,10 @@ pub(crate) struct ClipPreviewPlugin;
 
 impl Plugin for ClipPreviewPlugin {
     fn build(&self, app: &mut App) {
+        let is_active = |preview: Res<ClipPreview>| preview.active.is_some();
         let previews_animator = |preview: Res<ClipPreview>| preview.animator().is_some();
         app.init_resource::<ClipPreview>()
-            .add_systems(Update, follow)
+            .add_systems(Update, follow.run_if(is_active))
             .add_systems(
                 PostUpdate,
                 (
@@ -92,7 +93,7 @@ impl Plugin for ClipPreviewPlugin {
                     (animator::build_animators, animator::update_animators)
                         .chain()
                         .run_if(previews_animator),
-                    pose,
+                    pose.run_if(is_active),
                 )
                     .chain()
                     .before(bevy::app::AnimationSystems),

@@ -278,7 +278,7 @@ pub fn blend_weights(places: &[f32], value: f32) -> Vec<f32> {
 
 /// Plays an [`Animator`] on an entity and the entities inside it.
 ///
-/// ```
+/// ```no_run,standalone_crate
 /// # use bevy::prelude::*;
 /// # use bevy_editor_runtime::AnimatorPlayer;
 /// # #[derive(Component)] struct Velocity(Vec3);

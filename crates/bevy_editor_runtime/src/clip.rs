@@ -101,7 +101,7 @@ pub struct ClipMarker {
 
 /// Triggered on the entity that plays a clip when it reaches a [`ClipMarker`].
 ///
-/// ```
+/// ```no_run,standalone_crate
 /// # use bevy::prelude::*;
 /// # use bevy_editor_runtime::ClipEvent;
 /// fn play_footsteps(event: On<ClipEvent>) {
