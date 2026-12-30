@@ -76,7 +76,7 @@ mod instances;
 mod material;
 mod model_preview;
 use instances::InstanceView;
-pub(super) use model_preview::render_preview_models;
+pub(super) use model_preview::{Stage, render_preview_models, sphere_mesh};
 
 pub(super) use import::selected_project_asset;
 pub(super) use import::{

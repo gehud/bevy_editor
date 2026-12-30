@@ -234,6 +234,25 @@ The sample editor plugin registers **Sample Tools** and a custom **Health** edit
 **Restore full health** button edits the selected entity through scene history.
 [Sample editor plugin](../examples/sample_project/src/editor.rs)
 
+## Organize assets
+
+The Assets panel shows the files in the project's assets folder. Ctrl+click and Shift+click select
+several files and folders. Right-click them to create, rename, move or delete, or drag them onto
+another folder.
+
+When you move or rename files, the editor also changes what refers to them: scenes, materials, glTF
+models and the startup scene. It asks first if other files change. Files that are still in use
+cannot be deleted. Some references are yours to change:
+
+- Paths in Rust code.
+- Imports in WESL shaders. The editor lists shaders that seem to import a moved one.
+
+**Find Uses** shows what refers to a file. **Project → Report Unused and Missing Assets** lists the
+files nothing refers to, and the references to files that do not exist.
+
+Changed files are loaded again when you save them, also from other programs. Shader errors appear in
+the Console, with the editor's other warnings and errors.
+
 ## Materials
 
 **New Material…** in the Assets panel creates a `.mat.ron` file. Select it to edit it in the

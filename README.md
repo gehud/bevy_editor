@@ -11,7 +11,8 @@ early stage. Keep your scenes under version control.
 
 - Edits 3D scenes in Bevy's `.scn.ron` format, with undo, crash recovery and several scenes open.
 - Shows and edits any reflected component, including the ones from your game.
-- Imports files and folders, and updates references when you move or rename an asset.
+- Imports files and folders, and updates references when you move or rename assets.
+- Shows where an asset is used, and which assets are unused or missing.
 - Creates and edits materials with a live preview.
 - Reuses scenes inside other scenes, with overrides for each instance.
 - Runs the game in its own process with **Play**.

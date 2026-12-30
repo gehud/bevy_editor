@@ -179,6 +179,7 @@ pub(super) fn refresh_catalog(
     server: Res<AssetServer>,
     mut scan: Local<Scan>,
     mut catalog: ResMut<Catalog>,
+    mut thumbnails: ResMut<super::Thumbnails>,
     mut commands: Commands,
 ) {
     let project_assets = match (project.as_deref(), settings.as_deref()) {
@@ -237,6 +238,7 @@ pub(super) fn refresh_catalog(
                         }
                     }
                     super::reload_asset_inspection(&server, &path);
+                    thumbnails.file_changed(&path);
                 }
             }
         }

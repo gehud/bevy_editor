@@ -2,8 +2,10 @@
 
 mod catalog;
 mod inspection;
+mod thumbnails;
 
 use std::{
+    any::TypeId,
     collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
 };
@@ -18,12 +20,13 @@ use bevy::{
 };
 use bevy_editor_runtime::material::is_material;
 
-pub(super) use self::catalog::Catalog;
 use self::catalog::{Entry, EntryKind, Folder, Source, refresh_catalog};
 pub(super) use self::inspection::AssetDetails;
 pub(crate) use self::inspection::register_asset_inspection_source;
 use self::inspection::{DetailsLoader, TILE_THUMBNAIL};
 pub(super) use self::inspection::{Inspections, inspection_request, reload_asset_inspection};
+use self::thumbnails::{Subject, ThumbnailSlot};
+pub(super) use self::{catalog::Catalog, thumbnails::Thumbnails};
 use super::{
     asset_files::{
         BrowserItem, FolderTarget, MarkedAssets, drop_on_folder, empty_space_menu, folder_menu,
@@ -91,6 +94,7 @@ impl Plugin for AssetBrowserPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AssetBrowserState>()
             .init_resource::<Catalog>()
+            .init_resource::<Thumbnails>()
             .init_asset::<AssetDetails>()
             .init_asset_loader::<DetailsLoader>()
             .add_systems(Startup, scene_drag_preview.spawn())
@@ -100,6 +104,7 @@ impl Plugin for AssetBrowserPlugin {
                     refresh_catalog,
                     read_filter,
                     sync_browser.run_if(browser_can_rebuild),
+                    thumbnails::update,
                 )
                     .chain(),
             )
@@ -763,20 +768,24 @@ fn folder_tiles(
     for &entry in entries.iter().take(limit) {
         let file = entry.asset_path();
         let details = file.and_then(|path| inspections.get(path));
-        let thumbnail = details
+        let icon = asset_icon(entry, true);
+        let image = details
             .and_then(|details| Some((details.tile_thumbnail.clone()?, details.dimensions?)));
+        let art = match (
+            image,
+            file.zip(details)
+                .and_then(|(path, details)| thumbnail_slot(path, details)),
+        ) {
+            (Some((image, size)), _) => image_art(image, size),
+            (None, Some(slot)) => rendered_art(icon, slot),
+            (None, None) => icon_art(icon),
+        };
         let details = details.filter(|details| !details.labels.is_empty());
         let expanded = details
             .zip(file)
             .map(|(_, path)| state.expanded_files.contains(path));
         let button = entry_button(entry, expanded.is_some());
-        let root = tile(
-            entry.name.clone(),
-            tile_art(asset_icon(entry, true), thumbnail),
-            button,
-            expanded,
-            None,
-        );
+        let root = tile(entry.name.clone(), art, button, expanded, None);
         if let Some((details, file)) = details.zip(file).filter(|_| expanded == Some(true)) {
             let children: Vec<Box<dyn Scene>> = details
                 .labels
@@ -785,7 +794,16 @@ fn folder_tiles(
                     let path = file.clone().with_label(name.clone());
                     let child = tile(
                         format!("#{name}"),
-                        tile_art(labeled_asset_icon(kind), None),
+                        match label_subject(kind) {
+                            Some(subject) => {
+                                let path = file.clone().with_label(name.clone());
+                                rendered_art(
+                                    labeled_asset_icon(kind),
+                                    ThumbnailSlot { path, subject },
+                                )
+                            }
+                            None => icon_art(labeled_asset_icon(kind)),
+                        },
                         Some(label_target(path, kind)),
                         None,
                         Some(kind),
@@ -941,18 +959,63 @@ fn expanded_tiles(root: impl Scene, children: Vec<Box<dyn Scene>>) -> impl Scene
     }
 }
 
-fn tile_art(icon: &'static str, thumbnail: Option<(Handle<Image>, UVec2)>) -> Box<dyn Scene> {
-    if let Some((image, size)) = thumbnail {
-        let scale = (TILE_THUMBNAIL as f32 / size.max_element() as f32).min(1.0);
-        let width = px(size.x as f32 * scale);
-        let height = px(size.y as f32 * scale);
-        return Box::new(bsn! {
-            ImageNode { image: {image} }
-            Node { width, height, flex_shrink: 0.0 }
-            Pickable::IGNORE
-        });
-    }
+fn icon_art(icon: &'static str) -> Box<dyn Scene> {
     Box::new(bsn! { @icon_sq(icon, 30.0, ink::C8C8) Pickable::IGNORE })
+}
+
+fn image_art(image: Handle<Image>, size: UVec2) -> Box<dyn Scene> {
+    let scale = (TILE_THUMBNAIL as f32 / size.max_element() as f32).min(1.0);
+    let width = px(size.x as f32 * scale);
+    let height = px(size.y as f32 * scale);
+    Box::new(bsn! {
+        ImageNode { image: {image} }
+        Node { width, height, flex_shrink: 0.0 }
+        Pickable::IGNORE
+    })
+}
+
+/// An icon that a picture replaces once it is rendered.
+fn rendered_art(icon: &'static str, slot: ThumbnailSlot) -> Box<dyn Scene> {
+    let icon = icon_art(icon);
+    let size = px(TILE_THUMBNAIL as f32);
+    Box::new(bsn! {
+        slot
+        Node {
+            width: size,
+            height: size,
+            flex_shrink: 0.0,
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+        }
+        Pickable::IGNORE
+        Children [ @{icon} ]
+    })
+}
+
+/// What to render for a file, if there is something to see.
+fn thumbnail_slot(
+    path: &AssetPath<'static>,
+    details: &inspection::FileLabels,
+) -> Option<ThumbnailSlot> {
+    let kind = details.root_type_id;
+    let (path, subject) = if let Some(scene) = &details.preview_scene {
+        (scene.clone(), Subject::Model)
+    } else if kind == TypeId::of::<StandardMaterial>() {
+        (path.clone(), Subject::Material)
+    } else if kind == TypeId::of::<DynamicWorld>() {
+        (path.clone(), Subject::Scene)
+    } else {
+        return None;
+    };
+    Some(ThumbnailSlot { path, subject })
+}
+
+fn label_subject(kind: &str) -> Option<Subject> {
+    match kind {
+        "WorldAsset" => Some(Subject::Model),
+        "StandardMaterial" => Some(Subject::Material),
+        _ => None,
+    }
 }
 
 fn tile(

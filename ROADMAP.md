@@ -82,7 +82,7 @@ Measured on 2026-12-29 on Linux (Wayland, RTX 3050 laptop GPU, 144 Hz display).
 | Check | Result |
 | --- | --- |
 | Code size | 22,828 lines of Rust in `src`, `crates` and `examples` |
-| `cargo test --workspace` | 112 passed, 0 failed on 2026-12-30 |
+| `cargo test --workspace` | 121 passed, 0 failed on 2026-12-30 |
 | `cargo clippy --workspace --all-targets` | No warnings |
 | `cargo fmt --check` on the workspace crates | Clean |
 | Editor on the sample project | Starts and renders |
@@ -409,11 +409,13 @@ changing a value.
 - [ ] Texture compression. It belongs to the export in M22, which processes assets anyway.
 - [x] Replace materials on glTF models, and keep the changes when the model is exported again.
 - [ ] Replace materials on objects inside a linked scene.
-- [ ] Create, rename and move folders, and move several assets at once.
-- [ ] Thumbnails for scenes, models and materials.
-- [ ] Show where an asset is used, and report unused assets and broken references.
-- [ ] Update references in every asset type, not only scenes and glTF.
-- [ ] Shader errors shown in the Console, with reload on save.
+- [x] Create, rename and move folders, and move several assets at once.
+- [x] Thumbnails for scenes, models and materials.
+- [x] Show where an asset is used, and report unused assets and broken references.
+- [x] Update references in every asset type that has them: scenes, materials, glTF models and the
+  startup scene. WESL imports name modules instead of files, so the editor only lists the shaders
+  that may need a change.
+- [x] Shader errors shown in the Console, with reload on save.
 - [x] Sky, environment lighting, fog and post-processing for a scene.
 
 **Done when** a glTF model can be imported with all its files, given a new textured material and
