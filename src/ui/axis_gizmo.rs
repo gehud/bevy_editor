@@ -140,20 +140,30 @@ pub(super) fn update_axis_gizmos(
                 let sign = if circle.positive { 1.0 } else { -1.0 };
                 let v = view(circle.axis) * sign;
                 let position = center + Vec2::new(v.x, -v.y) * REACH - CIRCLE / 2.0;
-                node.left = px(position.x);
-                node.top = px(position.y);
+                // Unchanged nodes must not count as changed, or the editor never becomes idle.
+                node.set_if_neq(Node {
+                    left: px(position.x),
+                    top: px(position.y),
+                    ..node.clone()
+                });
                 // Nearer circles on top; lines sit just under their circle.
-                *z = ZIndex((v.z * 100.0) as i32 * 2 + 1);
+                z.set_if_neq(ZIndex((v.z * 100.0) as i32 * 2 + 1));
             } else if let Ok((line, mut node, mut z, mut transform)) = lines.get_mut(part) {
                 let v = view(line.axis);
                 let offset = Vec2::new(v.x, -v.y) * REACH;
                 let length = offset.length();
                 let middle = center + offset / 2.0;
-                node.width = px(length);
-                node.left = px(middle.x - length / 2.0);
-                node.top = px(middle.y - LINE / 2.0);
-                transform.rotation = Rot2::radians(offset.y.atan2(offset.x));
-                *z = ZIndex((v.z * 100.0) as i32 * 2);
+                node.set_if_neq(Node {
+                    width: px(length),
+                    left: px(middle.x - length / 2.0),
+                    top: px(middle.y - LINE / 2.0),
+                    ..node.clone()
+                });
+                transform.set_if_neq(UiTransform {
+                    rotation: Rot2::radians(offset.y.atan2(offset.x)),
+                    ..*transform
+                });
+                z.set_if_neq(ZIndex((v.z * 100.0) as i32 * 2));
             }
         }
     }

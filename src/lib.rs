@@ -16,6 +16,7 @@ mod git;
 mod grid;
 mod project;
 mod project_assets;
+mod redraw;
 mod scene_edit;
 mod scene_file;
 mod scene_instance;
@@ -108,6 +109,7 @@ impl Plugin for EditorPlugin {
             grid::InfiniteGridPlugin,
             dev::DevPlugin,
             benchmark::BenchmarkPlugin,
+            redraw::RedrawPlugin,
         ));
         app.add_systems(Startup, ui::register_demo_assets)
             .add_systems(

@@ -7,7 +7,6 @@ use bevy::{
     prelude::*,
     ui_widgets::ScrollArea,
     window::{PresentMode, PrimaryWindow},
-    winit::{UpdateMode, WinitSettings},
 };
 
 use crate::{
@@ -42,15 +41,8 @@ impl Plugin for BenchmarkPlugin {
     }
 }
 
-fn unlock_frame_rate(
-    mut window: Single<&mut Window, With<PrimaryWindow>>,
-    mut settings: ResMut<WinitSettings>,
-) {
+fn unlock_frame_rate(mut window: Single<&mut Window, With<PrimaryWindow>>) {
     window.present_mode = PresentMode::AutoNoVsync;
-    *settings = WinitSettings {
-        focused_mode: UpdateMode::Continuous,
-        unfocused_mode: UpdateMode::Continuous,
-    };
 }
 
 #[derive(Default)]

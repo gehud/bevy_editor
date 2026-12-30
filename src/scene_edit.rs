@@ -99,6 +99,9 @@ enum HistoryEntry {
     },
 }
 
+/// Undo steps kept for each scene. Older ones are dropped.
+const HISTORY_LIMIT: usize = 1000;
+
 pub(crate) struct SceneHistory {
     entries: Vec<HistoryEntry>,
     cursor: usize,
@@ -314,7 +317,7 @@ pub(crate) fn change_overrides(
 }
 
 fn record(world: &mut World, entry: HistoryEntry) {
-    let discarded = {
+    let (discarded, expired) = {
         let mut documents = world.resource_mut::<SceneDocuments>();
         let history = documents.active_history_mut();
         if history.saved.is_some_and(|saved| saved > history.cursor) {
@@ -324,10 +327,20 @@ fn record(world: &mut World, entry: HistoryEntry) {
         history.entries.push(entry);
         history.cursor += 1;
         history.generation += 1;
-        discarded
+        let excess = history.entries.len().saturating_sub(HISTORY_LIMIT);
+        let expired: Vec<_> = history.entries.drain(..excess).collect();
+        history.cursor -= excess;
+        history.saved = history.saved.and_then(|saved| saved.checked_sub(excess));
+        (discarded, expired)
     };
     for entry in discarded {
         if let HistoryEntry::Creation { edit, .. } = entry {
+            edit.discard_parked(world);
+        }
+    }
+    // These deletions can no longer be undone.
+    for entry in expired {
+        if let HistoryEntry::Deletion(edit) = entry {
             edit.discard_parked(world);
         }
     }
@@ -706,5 +719,39 @@ mod tests {
                 .history
                 .is_dirty()
         );
+    }
+
+    #[test]
+    fn history_drops_the_oldest_steps_and_their_deleted_entities() {
+        let mut world = World::new();
+        world.init_resource::<SceneDocuments>();
+        world.init_resource::<Selection>();
+        world.init_resource::<RootOrder>();
+        world.register_disabling_component::<DeletedScene>();
+        let first = world
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        let second = world.spawn(Transform::IDENTITY).id();
+        assert!(SceneEdit::Delete(vec![second]).commit(&mut world));
+        for _ in 0..HISTORY_LIMIT - 1 {
+            assert!(SceneEdit::ToggleVisibility(first).commit(&mut world));
+        }
+        assert!(world.get_entity(second).is_ok(), "still undoable");
+        assert!(SceneEdit::ToggleVisibility(first).commit(&mut world));
+        assert!(world.get_entity(second).is_err());
+        let history = &world.resource::<SceneDocuments>().tabs[0].history;
+        assert_eq!(history.entries.len(), HISTORY_LIMIT);
+        assert_eq!(history.cursor, HISTORY_LIMIT);
+        assert!(history.is_dirty());
+        for _ in 0..HISTORY_LIMIT + 5 {
+            step_history(&mut world, false);
+        }
+        // The saved state is out of reach, so the scene stays unsaved.
+        assert!(
+            world.resource::<SceneDocuments>().tabs[0]
+                .history
+                .is_dirty()
+        );
+        assert_eq!(world.get::<Visibility>(first), Some(&Visibility::Inherited));
     }
 }

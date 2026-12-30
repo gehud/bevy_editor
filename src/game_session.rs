@@ -43,6 +43,10 @@ enum Output {
 }
 
 impl GameSession {
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
     pub fn label(&self) -> &'static str {
         if self.running.is_some() {
             "Game running"

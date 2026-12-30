@@ -9,8 +9,10 @@ pub(crate) use bevy_editor_runtime::{
 };
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::Mutex,
+    time::SystemTime,
 };
 
 use bevy::{
@@ -155,6 +157,9 @@ fn key(world: &World, path: &AssetPath<'static>) -> SceneKey {
         .map_or_else(|| SceneKey::Asset(path.clone()), |file| file_key(&file))
 }
 
+type Stamp = (SystemTime, u64);
+type LinkCache = HashMap<PathBuf, (Stamp, Vec<AssetPath<'static>>)>;
+
 /// Visit each file once. Only a link back into the current branch (or to the
 /// document being written) is a cycle; siblings may share an asset.
 pub(crate) fn validate_links(
@@ -166,6 +171,9 @@ pub(crate) fn validate_links(
         Enter(AssetPath<'static>),
         Leave(SceneKey),
     }
+    /// The links of each scene file, valid while its time and size stay the same.
+    static LINKS: Mutex<Option<LinkCache>> = Mutex::new(None);
+
     let mut active = HashSet::new();
     if let Some(document) = document {
         active.insert(file_key(document));
@@ -185,6 +193,22 @@ pub(crate) fn validate_links(
                 if !active.insert(key.clone()) {
                     return Err(format!("Recursive scene reference to {path}").into());
                 }
+                let stamp = match &key {
+                    SceneKey::File(file) => std::fs::metadata(file)
+                        .and_then(|data| Ok((data.modified()?, data.len())))
+                        .ok()
+                        .map(|stamp| (file.clone(), stamp)),
+                    SceneKey::Asset(_) => None,
+                };
+                if let Some((file, stamp)) = &stamp
+                    && let Some((cached, links)) =
+                        LINKS.lock().unwrap().get_or_insert_default().get(file)
+                    && cached == stamp
+                {
+                    pending.push(Visit::Leave(key));
+                    pending.extend(links.iter().cloned().map(Visit::Enter));
+                    continue;
+                }
                 let source = world.resource::<AssetServer>().get_source(path.source())?;
                 let bytes = block_on(async {
                     let mut bytes = Vec::new();
@@ -200,7 +224,15 @@ pub(crate) fn validate_links(
                 let scene =
                     decode(world, &bytes).map_err(|e| format!("Cannot instantiate {path}: {e}"))?;
                 pending.push(Visit::Leave(key));
-                pending.extend(links(&scene).into_iter().map(Visit::Enter));
+                let links = links(&scene);
+                if let Some((file, stamp)) = stamp {
+                    LINKS
+                        .lock()
+                        .unwrap()
+                        .get_or_insert_default()
+                        .insert(file, (stamp, links.clone()));
+                }
+                pending.extend(links.into_iter().map(Visit::Enter));
             }
             Visit::Leave(key) => {
                 active.remove(&key);
