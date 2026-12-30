@@ -131,7 +131,7 @@ fn scene_drag_preview() -> impl Scene {
 
 fn update_scene_drag_preview(
     state: Res<PointerState>,
-    assets: Query<&SceneAsset>,
+    assets: Query<&AssetTarget>,
     preview: Single<(&mut Node, &mut Text), With<SceneDragPreview>>,
 ) {
     let (mut node, mut text) = preview.into_inner();
@@ -145,8 +145,13 @@ fn update_scene_drag_preview(
         node.display = Display::Flex;
         node.left = px(position.x + 12.);
         node.top = px(position.y + 12.);
-        if text.0 != asset.name() {
-            text.0 = asset.name().to_owned();
+        let path = &asset.0;
+        let name = path
+            .label()
+            .or_else(|| path.path().file_name()?.to_str())
+            .unwrap_or_default();
+        if text.0 != name {
+            name.clone_into(&mut text.0);
         }
     } else if node.display != Display::None {
         node.display = Display::None;

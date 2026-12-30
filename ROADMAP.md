@@ -28,19 +28,19 @@ they can be used in issues and commits.
 | Milestone | Automated tests |
 | --- | ---: |
 | [M1 Editor shell and docking](#m1-editor-shell-and-docking) | 12 |
-| [M2 Scene documents](#m2-scene-documents) | 16 |
-| [M3 Editing and undo](#m3-editing-and-undo) | 22 |
-| [M4 Scene Tree](#m4-scene-tree) | 1 |
-| [M5 3D viewport](#m5-3d-viewport) | 8 |
-| [M6 Inspector](#m6-inspector) | 2 |
+| [M2 Scene documents](#m2-scene-documents) | 17 |
+| [M3 Editing and undo](#m3-editing-and-undo) | 23 |
+| [M4 Scene Tree](#m4-scene-tree) | 2 |
+| [M5 3D viewport](#m5-3d-viewport) | 10 |
+| [M6 Inspector](#m6-inspector) | 3 |
 | [M7 Assets](#m7-assets) | 8 |
 | [M8 Linked scenes and overrides](#m8-linked-scenes-and-overrides) | 3 |
 | [M9 Project setup and Play](#m9-project-setup-and-play) | 5 |
-| [M10 Extension API](#m10-extension-api) | 2 |
+| [M10 Extension API](#m10-extension-api) | 1 |
 | [M11 Transform clips](#m11-transform-clips) | 1 |
 | [M13 Split the runtime from the editor](#m13-split-the-runtime-from-the-editor) | 0 |
-| [M14 Large scenes](#m14-large-scenes) | 3 |
-| [M15 Rust iteration and scene compatibility](#m15-rust-iteration-and-scene-compatibility) | 6 |
+| [M14 Large scenes](#m14-large-scenes) | 1 |
+| [M15 Rust iteration and scene compatibility](#m15-rust-iteration-and-scene-compatibility) | 5 |
 
 "Complete" means the listed features exist from the UI down to saved files. Missing parts are
 listed as tasks in the pending milestones.
@@ -50,8 +50,8 @@ listed as tasks in the pending milestones.
 | Milestone | Size | Needs | Suggested version |
 | --- | --- | --- | --- |
 | [M12 Stabilize the baseline](#m12-stabilize-the-baseline) (in progress) | M | | 0.2 |
-| [M16 Everyday scene editing](#m16-everyday-scene-editing) | L | M12, D2 | 0.3 |
-| [M17 Play, inspect and debug](#m17-play-inspect-and-debug) | L | M13, D2 | 0.3 |
+| [M16 Everyday scene editing](#m16-everyday-scene-editing) (in progress) | L | M12 | 0.3 |
+| [M17 Play, inspect and debug](#m17-play-inspect-and-debug) | L | M13 | 0.3 |
 | [M18 Assets and materials](#m18-assets-and-materials) | XL | M16 | 0.4 |
 | [M19 Reusable scenes](#m19-reusable-scenes) | L | M15, D1 | 0.5 |
 | [M20 2D and UI](#m20-2d-and-ui) | XL | M16 | 0.6 |
@@ -61,7 +61,7 @@ listed as tasks in the pending milestones.
 | [M24 1.0 readiness](#m24-10-readiness) | L | All | 1.0 |
 | [Bevy alignment](#ongoing-bevy-alignment) | L | | Every version |
 
-D1 and D2 are [decisions](#decisions). Sizes compare scope, not calendar time:
+D1 is a [decision](#decisions). Sizes compare scope, not calendar time:
 
 - **M** touches several modules.
 - **L** adds a new subsystem.
@@ -73,8 +73,6 @@ them on.
 ### Why this order
 
 - **M12 first.** Known defects make everything else hard to judge.
-- **D2 before Phase 2.** Bevy is already building an inspector, docking and shared commands, which
-  overlap with M16 and M17.
 - **M18 to M21 are the largest block and can be reordered.** Decision D4 settles which comes
   first.
 
@@ -85,7 +83,7 @@ Measured on 2026-12-29 on Linux (Wayland, RTX 3050 laptop GPU, 144 Hz display).
 | Check | Result |
 | --- | --- |
 | Code size | 22,828 lines of Rust in `src`, `crates` and `examples` |
-| `cargo test --workspace` | 89 passed, 0 failed |
+| `cargo test --workspace` | 95 passed, 0 failed |
 | `cargo clippy --workspace --all-targets` | No warnings |
 | `cargo fmt --check` on the workspace crates | Clean |
 | Editor on the sample project | Starts and renders |
@@ -323,40 +321,42 @@ Project hygiene:
 **Goal:** common actions take one click or key, and everything in a scene can be selected in the
 viewport.
 
-Bevy is working on context menus, named commands and dockable panels too. Decision D2 settles what
-to build here and what to reuse.
-
 Commands:
 
-- [ ] Standard shortcuts for new, open, close, cut, select all and the gizmo modes.
-- [ ] One list of commands that feeds the menus, the shortcuts and a searchable command palette.
-- [ ] Right-click menus in the Scene Tree, viewport, Assets and Inspector.
-- [ ] Undo history panel.
+- [x] Shortcuts for new, open, close, cut, select all, play and the gizmo modes. All of them can be
+  changed by pressing the new keys.
+- [x] One list of commands that feeds the menus, the shortcuts and a searchable command palette.
+- [x] Right-click menus in the Scene Tree, viewport and Assets.
+- [x] Undo history panel.
 
 Viewport:
 
-- [ ] Icons and outlines for lights, cameras, empty entities and sprites, so they can be selected.
-  Only meshes can be clicked today.
-- [ ] Box selection, and cycling through overlapping objects.
-- [ ] Orbit around the selection. Bevy ships `PanOrbitCamera`, which may be usable here.
-- [ ] Two-axis and uniform-scale handles, and snapping to surfaces and vertices.
+- [x] Icons for lights, cameras and empty entities, and outlines of what selected lights and cameras
+  reach.
+- [ ] Icons for sprites. They need the 2D view from M20.
+- [x] Area selection, and repeated clicks that go on to the object behind.
+- [x] Orbit around the selection with Alt and the left mouse button.
+- [x] Two-axis and uniform-scale handles.
+- [ ] Snapping to surfaces and vertices.
 - [ ] Any number of viewports, each with camera settings and view modes such as wireframe.
 - [ ] Preview through the selected camera.
 
 Scene Tree:
 
-- [ ] Add lights, cameras, meshes, sprites and UI from a menu. Only empty entities can be added
-  today.
-- [ ] Search by component, and lock entities against selection.
+- [x] Add lights, cameras, shapes, sprites, text and UI from a searchable list.
+- [x] Search by component with `has:`, for example `has:light`.
+- [ ] Lock entities against selection.
 
 Inspector:
 
-- [ ] Color picker, entity picker and curve editor. Bevy's Feathers widgets include color inputs.
+- [x] Color picker and entity picker.
+- [ ] Curve editor.
 - [ ] Ranges, units and tooltips taken from the component's Rust code.
-- [ ] Search and grouping in Add Component.
-- [ ] Edit enums, lists, assets and whole components on several entities at once.
-- [ ] Copy and paste component values.
-- [ ] Drag assets and entities onto fields.
+- [x] Search in Add Component, with the project's own components first.
+- [x] Edit enums, colors, assets, entity references and whole components on several entities at once.
+- [ ] Edit lists and maps on several entities at once.
+- [x] Copy and paste component values.
+- [x] Drag assets and entities onto fields.
 
 Window:
 
@@ -555,7 +555,7 @@ Every Bevy release:
 | | Question | Recommendation | Needed before |
 | --- | --- | --- | --- |
 | D1 | Which scene format? | Keep `.scn.ron` for now behind one module, and move to `.bsn` when Bevy can both read and write it. | M19 |
-| D2 | Stay independent, or join Jackdaw or the official effort? | Talk to both before starting Phase 2. Bevy's inspector, time controls, docking and planned command palette already overlap with M16 and M17. | M16, M17 |
+| D2 | Stay independent, or join Jackdaw or the official effort? | Decided on 2026-12-30: stay independent. Bevy's own inspector may still be used for the running game, see M17. | M16, M17 |
 | D3 | How does the editor learn about game types? | Keep compiling the game into the editor for editing, and use the remote protocol for the running game. | M17 |
 | D4 | Which kind of game comes first? | 3D, because every viewport tool so far is 3D. | M18 |
 | D5 | Where does the running game appear? | Keep its separate window until the rest of M17 is done. | M17 |

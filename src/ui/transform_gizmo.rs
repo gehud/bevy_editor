@@ -32,6 +32,10 @@ use super::{
 
 const AXES: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
 const AXIS_COLORS: [Color; 3] = [palette::X_AXIS, palette::Y_AXIS, palette::Z_AXIS];
+/// Handles with these indices move in the plane across axis 0, 1 or 2.
+const PLANES: std::ops::Range<usize> = 3..6;
+/// This handle scales all axes alike.
+const UNIFORM: usize = 6;
 const RADIUS: f32 = 64.0;
 const RING_SEGMENTS: usize = 40;
 const MOVE_STEP: f32 = 0.5;
@@ -115,10 +119,17 @@ enum DragKind {
         axis: Dir3,
         motion: RotationMotion,
     },
+    Plane {
+        origin: Vec3,
+        normal: Dir3,
+        axes: [Vec3; 2],
+        start: Vec3,
+    },
     Scale {
         axis: usize,
         offset: Vec2,
     },
+    ScaleAll,
 }
 
 #[derive(Clone, Copy)]
@@ -352,6 +363,10 @@ pub(super) fn handles() -> Vec<Box<dyn Scene>> {
         }
         let u = AXES[(index + 1) % 3];
         let v = AXES[(index + 2) % 3];
+        // A square between the two axes of the plane.
+        let plane = PLANES.start + index;
+        let (start, end) = (u * 0.28 + v * 0.38, u * 0.48 + v * 0.38);
+        handles.push(segment(Tool::Move, plane, start, end, 12.0));
         let ring = |step: usize| {
             let angle = step as f32 * TAU / RING_SEGMENTS as f32;
             u * angle.cos() + v * angle.sin()
@@ -366,6 +381,8 @@ pub(super) fn handles() -> Vec<Box<dyn Scene>> {
             ));
         }
     }
+    let center = Vec3::ONE * 0.01;
+    handles.push(segment(Tool::Scale, UNIFORM, -center, center, 14.0));
     handles
 }
 
@@ -393,7 +410,7 @@ fn segment(tool: Tool, axis: usize, start: Vec3, end: Vec3, width: f32) -> Box<d
         on(drag_handle)
         Children [
             Node { width: percent(100), height: px(width), border_radius: BorderRadius::all(px(radius)) }
-            BackgroundColor({AXIS_COLORS[axis]})
+            BackgroundColor({handle_color(axis)})
             Pickable::IGNORE
         ]
     })
@@ -471,6 +488,15 @@ fn position_handles(
             let endpoints = projection
                 .filter(|_| tools.tool == handle.tool)
                 .and_then(|project| Some((project(handle.start)?, project(handle.end)?)));
+            let endpoints = if handle.axis == UNIFORM {
+                // Always a small square, from whatever side it is seen.
+                endpoints.map(|(start, end)| {
+                    let middle = (start + end) / 2.0;
+                    (middle - Vec2::X * 7.0, middle + Vec2::X * 7.0)
+                })
+            } else {
+                endpoints
+            };
             let Some((start, end)) = endpoints else {
                 node.set_if_neq(Node {
                     display: Display::None,
@@ -517,7 +543,7 @@ fn position_handles(
                 color.set_if_neq(BackgroundColor(if highlighted_axis == Some(handle.axis) {
                     Color::WHITE
                 } else {
-                    AXIS_COLORS[handle.axis]
+                    handle_color(handle.axis)
                 }));
             }
         }
@@ -632,9 +658,27 @@ fn begin_drag(
     }
     let pointer = press.pointer.position;
     let (pivot, basis) = gizmo_frame(&tools, &selection, &targets, global);
-    let axis = basis * AXES[handle.axis];
+    let axis = basis * AXES[handle.axis % 3];
     let kind = match handle.tool {
         Tool::Select => return,
+        Tool::Move if PLANES.contains(&handle.axis) => {
+            let Some(ray) = viewport_ray(pointer, viewport, node, transform, &cameras) else {
+                return;
+            };
+            let Ok(normal) = Dir3::new(basis * AXES[handle.axis - PLANES.start]) else {
+                return;
+            };
+            let Some(distance) = ray.intersect_plane(pivot, InfinitePlane3d::new(normal)) else {
+                return;
+            };
+            DragKind::Plane {
+                origin: pivot,
+                normal,
+                axes: plane_axes(handle.axis).map(|axis| basis * AXES[axis]),
+                start: ray.get_point(distance),
+            }
+        }
+        Tool::Scale if handle.axis == UNIFORM => DragKind::ScaleAll,
         Tool::Move => {
             let Some(ray) = viewport_ray(pointer, viewport, node, transform, &cameras) else {
                 return;
@@ -688,6 +732,27 @@ fn begin_drag(
         basis,
     });
     commands.queue(move |world: &mut World| TransformPreview::begin_group(world, preview));
+}
+
+/// The axes of a plane handle.
+fn plane_axes(handle: usize) -> [usize; 2] {
+    let across = handle - PLANES.start;
+    [(across + 1) % 3, (across + 2) % 3]
+}
+
+fn handle_color(handle: usize) -> Color {
+    match handle {
+        UNIFORM => ink::E6,
+        handle if PLANES.contains(&handle) => AXIS_COLORS[handle - PLANES.start].with_alpha(0.75),
+        handle => AXIS_COLORS[handle],
+    }
+}
+
+/// How far the pointer moved in a plane, in steps along each of its axes.
+fn plane_offset(moved: Vec3, axes: [Vec3; 2], step: f32, enabled: bool) -> Vec3 {
+    axes.into_iter()
+        .map(|axis| axis * snap(moved.dot(axis), step, enabled))
+        .sum()
 }
 
 fn axis_position(ray: Ray3d, origin: Vec3, axis: Vec3, plane: Dir3) -> Option<f32> {
@@ -749,6 +814,31 @@ fn drag_handle(
             let distance = snap(position - start, tools.move_step, tools.snap);
             Affine3A::from_translation(axis * distance)
         }
+        DragKind::Plane {
+            origin,
+            normal,
+            axes,
+            start,
+        } => {
+            let Some(point) = viewport_ray(pointer, viewport, node, ui_transform, &cameras)
+                .and_then(|ray| {
+                    let distance = ray.intersect_plane(origin, InfinitePlane3d::new(normal))?;
+                    Some(ray.get_point(distance))
+                })
+            else {
+                return;
+            };
+            let offset = plane_offset(point - start, axes, tools.move_step, tools.snap);
+            Affine3A::from_translation(offset)
+        }
+        DragKind::ScaleAll => {
+            let change = (displacement.x - displacement.y) / RADIUS;
+            let factor = 1.0 + snap(change, tools.scale_step / 100.0, tools.snap);
+            around_pivot(
+                Affine3A::from_scale(Vec3::splat(factor.max(0.001))),
+                drag.pivot,
+            )
+        }
         DragKind::Rotate { axis, motion } => {
             let radians = match motion {
                 RotationMotion::Ring { origin, start } => {
@@ -785,7 +875,7 @@ fn drag_handle(
     let Some(changes) = apply_group_delta(
         &drag.targets,
         delta,
-        matches!(drag.kind, DragKind::Move { .. }),
+        matches!(drag.kind, DragKind::Move { .. } | DragKind::Plane { .. }),
     ) else {
         return;
     };
@@ -938,6 +1028,21 @@ mod tests {
         assert_eq!(
             world.get::<Transform>(child).unwrap().translation,
             Vec3::X * 2.0
+        );
+    }
+
+    #[test]
+    fn plane_drags_snap_along_both_axes_only() {
+        let axes = plane_axes(PLANES.start + 1).map(|axis| AXES[axis]);
+        assert_eq!(axes, [Vec3::Z, Vec3::X]);
+        let moved = Vec3::new(1.3, 9.0, -0.6);
+        assert_eq!(
+            plane_offset(moved, axes, 0.5, false),
+            Vec3::new(1.3, 0.0, -0.6)
+        );
+        assert_eq!(
+            plane_offset(moved, axes, 0.5, true),
+            Vec3::new(1.5, 0.0, -0.5)
         );
     }
 }

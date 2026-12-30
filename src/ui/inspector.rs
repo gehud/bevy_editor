@@ -33,7 +33,7 @@ use bevy::{
     },
     input::keyboard::{Key, KeyboardInput},
     input_focus::{FocusLost, FocusedInput, InputFocus},
-    picking::events::PointerClick,
+    picking::events::{PointerClick, PointerDragDrop},
     platform::collections::HashSet,
     prelude::*,
     reflect::{ReflectRef, TypeRegistry},
@@ -1184,6 +1184,14 @@ fn read_entity(value: &dyn PartialReflect) -> Option<Entity> {
     }
 }
 
+fn write_entity(target: &mut dyn PartialReflect, entity: Option<Entity>) {
+    if let Some(target) = target.try_downcast_mut::<Option<Entity>>() {
+        *target = entity;
+    } else if let (Some(target), Some(entity)) = (target.try_downcast_mut::<Entity>(), entity) {
+        *target = entity;
+    }
+}
+
 fn open_entity_choices(event: On<Activate>, fields: Query<&FieldBinding>, mut commands: Commands) {
     if let Ok(binding) = fields.get(event.entity).cloned()
         && binding.kind == FieldKind::Entity
@@ -1230,13 +1238,7 @@ fn pick_entity(world: &mut World, binding: FieldBinding) {
             Entity::PLACEHOLDER,
             true,
             move |target| {
-                if let Some(target) = target.try_downcast_mut::<Option<Entity>>() {
-                    *target = chosen;
-                } else if let (Some(target), Some(chosen)) =
-                    (target.try_downcast_mut::<Entity>(), chosen)
-                {
-                    *target = chosen;
-                }
+                write_entity(target, chosen);
             },
         );
         world.flush();
@@ -1851,6 +1853,7 @@ fn choice_field(caption: Option<String>, binding: FieldBinding, current: String)
                 on(open_enum_choices)
                 on(open_asset_choices)
                 on(open_entity_choices)
+                on(drop_on_field)
                 Children [
                     @text(current, 11.0, Weight::Regular, ink::DCDC)
                     Pickable::IGNORE
@@ -2060,6 +2063,78 @@ fn open_asset_choices(
     if let Some(handle) = handle {
         picker.show(event.entity, handle.type_id(), false, &mut commands);
     }
+}
+
+/// Assigns an asset dragged from the Assets panel, or an entity dragged from the Scene Tree.
+#[expect(clippy::too_many_arguments, reason = "a Bevy observer")]
+fn drop_on_field(
+    mut drop: On<PointerDragDrop>,
+    fields: Query<&FieldBinding>,
+    assets: Query<&AssetTarget>,
+    rows: Query<&super::hierarchy::RowEntity>,
+    catalog: Res<Catalog>,
+    mut inspections: Inspections,
+    scene: Query<EntityRef, SceneFilter>,
+    registry: Res<AppTypeRegistry>,
+    mut commands: Commands,
+) {
+    let Ok(binding) = fields.get(drop.entity) else {
+        return;
+    };
+    if drop.button != PointerButton::Primary {
+        return;
+    }
+    let source = drop.entity;
+    if binding.kind == FieldKind::Entity
+        && let Ok(row) = rows.get(drop.dropped)
+    {
+        drop.propagate(false);
+        let entity = row.0;
+        write_field(&mut commands, binding, source, true, move |target| {
+            write_entity(target, Some(entity));
+        });
+        return;
+    }
+    let Ok(AssetTarget(dropped)) = assets.get(drop.dropped) else {
+        return;
+    };
+    if binding.kind != FieldKind::Asset {
+        return;
+    }
+    drop.propagate(false);
+    let asset_type = scene.get(binding.entity).ok().and_then(|entity| {
+        let registry = registry.read();
+        let root = registry
+            .get_type_data::<ReflectComponent>(binding.component)?
+            .reflect(entity)?;
+        let value = field_value(root.as_partial_reflect(), &binding.map_keys, &binding.path)?;
+        Some(reflected_handle(value, &registry)?.type_id())
+    });
+    let Some(asset_type) = asset_type else {
+        return;
+    };
+    let (compatible, _) = compatible_assets(&catalog, &mut inspections, asset_type);
+    // A model file stands for the first part of it that fits, such as its first mesh.
+    let path = compatible.iter().find(|path| *path == dropped).or_else(|| {
+        compatible
+            .iter()
+            .find(|path| dropped.label().is_none() && path.without_label() == *dropped)
+    });
+    let Some(path) = path.cloned() else {
+        let text = format!("{dropped} does not fit this field.");
+        commands.queue(move |world: &mut World| {
+            crate::dialog::message(world, "Assign Asset", text);
+        });
+        return;
+    };
+    let field = SceneField {
+        entity: binding.entity,
+        component: binding.component,
+        path: binding.path.clone(),
+        map_keys: binding.map_keys.clone(),
+    };
+    let peers = binding.peers.clone();
+    commands.queue(move |world: &mut World| field.assign_asset(world, source, &peers, path));
 }
 
 pub(super) fn refresh_asset_picker(

@@ -8,7 +8,8 @@
 //! - Click a row to select its entity ([`Selection`]); Ctrl+click adds or removes it, Shift+click
 //!   selects the range from the last clicked row.
 //! - Type in the filter field to show only entities whose name contains the text (ignoring
-//!   case), with their ancestors (dimmed) and everything expanded.
+//!   case), with their ancestors (dimmed) and everything expanded. `has:light` shows the entities
+//!   with a component whose name contains "light".
 //! - Click the chevron to collapse or expand its children.
 //! - Scene instance roots have a stacked-square icon and an "Instance" badge.
 //! - Click the eye to hide or show the entity ([`Visibility`]).
@@ -22,7 +23,7 @@
 
 use bevy::{
     camera::Camera,
-    ecs::system::SystemParam,
+    ecs::{archetype::Archetype, component::Components, system::SystemParam},
     feathers::{
         controls::{FeathersTextInput, FeathersTextInputContainer},
         theme::ThemeBackgroundColor,
@@ -59,6 +60,8 @@ const ROW_HEIGHT: f32 = 24.0;
 const ROW_PITCH: f32 = ROW_HEIGHT + ROW_GAP;
 /// Rows kept above and below the visible ones. The window moves in steps of this many rows.
 const OVERSCAN: usize = 8;
+/// A filter that starts with this searches components instead of names.
+const COMPONENT_FILTER: &str = "has:";
 /// How far the pointer must move before pressing a row turns into dragging it, in pixels.
 const DRAG_THRESHOLD: f32 = 4.0;
 /// Longest interval between the two clicks of a double-click, in seconds.
@@ -282,6 +285,8 @@ pub(super) struct SceneTree<'w, 's> {
     branches: Query<'w, 's, Option<&'static Children>, SceneFilter>,
     parents: Query<'w, 's, &'static ChildOf>,
     selection: Res<'w, Selection>,
+    archetypes: Query<'w, 's, &'static Archetype, SceneFilter>,
+    components: &'w Components,
 }
 
 impl SceneTree<'_, '_> {
@@ -293,10 +298,13 @@ impl SceneTree<'_, '_> {
         let mut shown = HashSet::new();
         if filtering {
             for (entity, name, ..) in &self.scene {
-                if display_name(entity, name)
-                    .to_lowercase()
-                    .contains(&state.filter)
-                {
+                let matches = match state.filter.strip_prefix(COMPONENT_FILTER) {
+                    Some(component) => self.has_component(entity, component.trim()),
+                    None => display_name(entity, name)
+                        .to_lowercase()
+                        .contains(&state.filter),
+                };
+                if matches {
                     matched.insert(entity);
                     shown.insert(entity);
                     shown.extend(self.parents.iter_ancestors(entity));
@@ -336,6 +344,18 @@ impl SceneTree<'_, '_> {
             });
         }
         items
+    }
+
+    /// Whether the name of one of the entity's components contains this lowercase text.
+    fn has_component(&self, entity: Entity, text: &str) -> bool {
+        self.archetypes.get(entity).is_ok_and(|archetype| {
+            archetype.components().iter().any(|&id| {
+                self.components.get_info(id).is_some_and(|info| {
+                    let name = info.name().shortname().to_string();
+                    name.to_lowercase().contains(text)
+                })
+            })
+        })
     }
 
     fn row(&self, item: &TreeItem, state: &SceneTreeState) -> Option<Row> {
@@ -1238,6 +1258,9 @@ mod tests {
         // A filter also searches collapsed parents.
         world.resource_mut::<SceneTreeState>().filter = "barr".into();
         assert_eq!(rows(&mut world), ["~Tank", "-*~Turret", "--Barrel"]);
+        world.entity_mut(turret).insert(PointLight::default());
+        world.resource_mut::<SceneTreeState>().filter = "has:pointl".into();
+        assert_eq!(rows(&mut world), ["~Tank", "-*Turret"]);
         world.resource_mut::<SceneTreeState>().filter = "nothing".into();
         assert!(rows(&mut world).is_empty());
     }
