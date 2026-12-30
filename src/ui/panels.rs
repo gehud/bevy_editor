@@ -69,7 +69,7 @@ fn register_builtin_panels_into(extensions: &mut Extensions) {
         id: "console",
         instance: 0,
         title: "Console".into(),
-        scene: Arc::new(|_| Box::new(super::project_menu::console_content())),
+        scene: Arc::new(|_| Box::new(super::console_panel::content())),
     });
     extensions.register_panel(PanelRegistration {
         id: "assets",

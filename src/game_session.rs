@@ -280,7 +280,7 @@ mod tests {
         poll_until(&mut world, |world| {
             world.resource::<GameSession>().running.is_none()
         });
-        let text = &world.resource::<ConsoleLog>().text;
+        let text = world.resource::<ConsoleLog>().text();
         assert!(text.contains("hello\n") && text.contains("oops\n"));
         assert!(!text.contains(REPORT_PREFIX));
         assert!(text.contains("Game exited (exit status: 3)."));
@@ -294,8 +294,8 @@ mod tests {
         stop(&mut world);
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(world.resource::<GameSession>().label(), "Editor");
-        assert_eq!(world.resource::<ConsoleLog>().text, "Game stopped.\n");
+        assert_eq!(world.resource::<ConsoleLog>().text(), "Game stopped.\n");
         stop(&mut world);
-        assert_eq!(world.resource::<ConsoleLog>().text, "Game stopped.\n");
+        assert_eq!(world.resource::<ConsoleLog>().text(), "Game stopped.\n");
     }
 }

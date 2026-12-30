@@ -10,7 +10,6 @@ use bevy::{
 
 use crate::{
     ProjectRoot,
-    console::ConsoleLog,
     project::{PROJECT_FILE, ProjectResult, ProjectSettings, save_settings},
 };
 
@@ -239,34 +238,6 @@ fn save_form(world: &mut World) -> ProjectResult<()> {
     world.despawn(entity);
     world.resource_mut::<InputFocus>().clear();
     Ok(())
-}
-
-#[derive(Component, Clone, Default)]
-pub(super) struct ConsoleText;
-
-pub(super) fn console_content() -> impl Scene {
-    bsn! {
-        Node {
-            flex_grow: 1.0, min_height: px(0), flex_direction: FlexDirection::Column,
-            overflow: Overflow::scroll(), padding: UiRect::all(px(8)),
-        }
-        BackgroundColor(colors::PANE_BG)
-        ScrollArea
-        Children [ @label("No output", ink::DADA) ConsoleText ]
-    }
-}
-
-pub(super) fn refresh_console(log: Res<ConsoleLog>, mut text: Query<&mut Text, With<ConsoleText>>) {
-    for mut text in &mut text {
-        let value = if log.text.is_empty() {
-            "No output"
-        } else {
-            &log.text
-        };
-        if text.0 != value {
-            text.0 = value.to_owned();
-        }
-    }
 }
 
 pub(crate) fn show_console(world: &mut World) {

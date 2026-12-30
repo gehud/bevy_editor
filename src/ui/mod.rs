@@ -16,6 +16,7 @@
 mod animation;
 mod asset_browser;
 mod axis_gizmo;
+mod console_panel;
 mod context_menu;
 pub(crate) mod dock;
 mod game_debug;
@@ -172,6 +173,7 @@ impl Plugin for EditorUiPlugin {
             .add_systems(PreStartup, panels::restore_layout)
             .init_resource::<window_frame::WindowMaximized>()
             .init_resource::<hierarchy::SceneTreeState>()
+            .init_resource::<console_panel::ConsoleView>()
             .init_resource::<inspector::InspectorState>()
             .init_resource::<inspector::AssetSelection>()
             .add_systems(
@@ -198,7 +200,7 @@ impl Plugin for EditorUiPlugin {
                     title_bar::sync_menus,
                     (shortcuts::capture, picker::update, history::update),
                     project_menu::init_settings_fields,
-                    project_menu::refresh_console,
+                    (console_panel::read_filter, console_panel::update).chain(),
                     title_bar::update_scene_tabs,
                     title_bar::update_game_controls,
                     game_debug::refresh,

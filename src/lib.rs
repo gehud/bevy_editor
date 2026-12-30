@@ -24,6 +24,7 @@ mod scene_edit;
 mod scene_file;
 mod scene_instance;
 mod scene_selection;
+mod source_code;
 mod ui;
 mod workspace;
 

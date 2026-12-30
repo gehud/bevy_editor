@@ -11,7 +11,7 @@ default = ["dev"]
 dev = ["bevy/dynamic_linking"]
 
 [dependencies]
-bevy = { workspace = true, features = ["bevy_feathers", "system_font_discovery", "debug"] }
+bevy = { workspace = true, features = ["bevy_feathers", "system_clipboard", "system_font_discovery", "debug"] }
 bevy_editor_runtime = { path = "crates/bevy_editor_runtime" }
 bevy_ui_svg = { path = "crates/bevy_ui_svg" }
 percent-encoding = "2"
