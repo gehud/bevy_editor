@@ -327,6 +327,7 @@ pub(super) fn sync_inspector(
             if info.type_id().is_some_and(|id| {
                 [
                     TypeId::of::<bevy::gltf::GltfSceneEntityKey>(),
+                    TypeId::of::<bevy::transform::components::TransformTreeChanged>(),
                     TypeId::of::<SceneContent>(),
                     TypeId::of::<InstanceMember>(),
                     TypeId::of::<InstanceOverrides>(),
