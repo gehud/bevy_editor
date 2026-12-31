@@ -6,11 +6,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bevy::{asset::AssetPath, image::ImageLoader, prelude::*};
+use bevy::{asset::AssetPath, image::ImageLoader, prelude::*, reflect::TypeRegistry};
+use bevy_editor_runtime::asset_file::AssetFile;
 
 use crate::{
     project::{ProjectResult, ProjectSettings},
-    project_assets::{AssetUses, collect_files, gltf, sidecar},
+    project_assets::{AssetUses, collect_files, gltf, is_scene, sidecar},
     ui::read_import_settings,
 };
 
@@ -116,7 +117,7 @@ pub(super) fn collect(
             waiting.extend(all.keys().filter(|file| is_shader(file)).cloned());
         }
         // Also in scenes and asset files: a text field can hold a path.
-        if is_data(&file) && file.metadata()?.len() < TEXT_LIMIT {
+        if is_data(&file, &registry.read()) && file.metadata()?.len() < TEXT_LIMIT {
             waiting.extend(mentioned(&String::from_utf8_lossy(&fs::read(&file)?), &all));
         }
     }
@@ -196,12 +197,14 @@ fn is_shader(path: &Path) -> bool {
     has_extension(path, &["wesl", "wgsl", "glsl", "vert", "frag"])
 }
 
-fn is_data(path: &Path) -> bool {
-    has_extension(path, &["ron", "json", "toml", "txt", "csv", "yaml", "yml"])
+fn is_data(path: &Path, registry: &TypeRegistry) -> bool {
+    is_scene(path)
+        || AssetFile::find(registry, path).is_some()
+        || has_extension(path, &["ron", "json", "toml", "txt", "csv", "yaml", "yml"])
 }
 
 fn is_material(path: &Path) -> bool {
-    path.to_string_lossy().ends_with(".mat.ron")
+    has_extension(path, &["mat"])
 }
 
 /// The textures that only materials and models use. Anything else may read the pixels of an image,
@@ -328,11 +331,11 @@ mod tests {
             )
         };
         write(
-            "assets/main.scn.ron",
+            "assets/main.bsn",
             &name("project://models/tree.gltf#Scene0"),
         );
         write(
-            "assets/other.scn.ron",
+            "assets/other.bsn",
             &name("project://models/rock.gltf#Scene0"),
         );
         write(
@@ -364,7 +367,7 @@ mod tests {
         write("assets/unused.png", "data");
         write("src/main.rs", "fn main() { load(\"levels.ron\"); }");
         write("export/game/bevy-editor.ron", "()");
-        write("export/game/assets/main.scn.ron", "(broken");
+        write("export/game/assets/main.bsn", "(broken");
         folder
     }
 
@@ -380,7 +383,7 @@ mod tests {
     fn only_assets_that_the_game_reaches_are_exported() {
         let folder = project();
         let mut settings = ProjectSettings {
-            startup_scene: Some("assets/main.scn.ron".into()),
+            startup_scene: Some("assets/main.bsn".into()),
             ..default()
         };
         settings.export.include = vec!["assets/extra".into()];
@@ -388,7 +391,7 @@ mod tests {
         let expected = [
             "assets/extra/a.txt",
             "assets/levels.ron",
-            "assets/main.scn.ron",
+            "assets/main.bsn",
             "assets/models/bark.png",
             "assets/models/bark.png.meta",
             "assets/models/both.png",
@@ -398,7 +401,7 @@ mod tests {
             "assets/voices/hello.ogg",
         ];
         assert_eq!(assets.files, expected.map(PathBuf::from).into());
-        let left_out = ["models/rock.gltf", "other.scn.ron", "unused.png"];
+        let left_out = ["models/rock.gltf", "other.bsn", "unused.png"];
         let left_out = left_out.map(|path| Path::new("assets").join(path));
         assert_eq!(assets.left_out, left_out);
         assert!(assets.problems.is_empty(), "{:?}", assets.problems);
@@ -420,14 +423,14 @@ mod tests {
         let folder = project();
         let mut settings = ProjectSettings::default();
         assert!(collect_all(folder.path(), &settings).is_err());
-        settings.startup_scene = Some("assets/none.scn.ron".into());
+        settings.startup_scene = Some("assets/none.bsn".into());
         assert!(collect_all(folder.path(), &settings).is_err());
-        settings.startup_scene = Some("assets/main.scn.ron".into());
+        settings.startup_scene = Some("assets/main.bsn".into());
         fs::remove_file(folder.path().join("assets/models/tree.bin")).unwrap();
         let assets = collect_all(folder.path(), &settings).unwrap();
         assert_eq!(assets.problems.len(), 1);
         assert!(assets.problems[0].contains("tree.bin"));
-        fs::write(folder.path().join("assets/main.scn.ron"), "(broken").unwrap();
+        fs::write(folder.path().join("assets/main.bsn"), "(broken").unwrap();
         assert!(collect_all(folder.path(), &settings).is_err());
     }
 }

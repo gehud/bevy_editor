@@ -49,7 +49,7 @@ pub(crate) fn create_variant(
 ) -> Result<(), Error> {
     cancel_previews(world);
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let name = Name::new(name.trim_end_matches(".scn.ron").to_owned());
+    let name = Name::new(name.trim_end_matches(".bsn").to_owned());
     let base: Handle<DynamicWorld> = world.resource::<AssetServer>().load(base);
     // The link is gone before Bevy fills it.
     let link = world
@@ -126,7 +126,7 @@ pub(crate) fn extract_scene(
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let name = match world.get::<Name>(first) {
         Some(name) if roots.len() == 1 => name.clone(),
-        _ => Name::new(name.trim_end_matches(".scn.ron").to_owned()),
+        _ => Name::new(name.trim_end_matches(".bsn").to_owned()),
     };
     let order: Vec<_> = roots.iter().map(|root| root.0).collect();
     let next = next_sibling(world, parent, &order);
@@ -423,8 +423,8 @@ mod tests {
         };
         let object = world.spawn((Transform::default(), kit)).id();
         world.resource_mut::<Selection>().select(object);
-        let file = assets.join("kit.scn.ron");
-        extract_scene(world, &file, "project://kit.scn.ron".into()).unwrap();
+        let file = assets.join("kit.bsn");
+        extract_scene(world, &file, "project://kit.bsn".into()).unwrap();
         let link = world.resource::<Selection>().primary().unwrap();
         wait_for(app, |world| !members(world).is_empty());
         (link, members(app.world_mut())[0].0)
@@ -487,7 +487,7 @@ mod tests {
         // One for each field, although some were changed twice.
         assert_eq!(world.get::<InstanceOverrides>(link).unwrap().0.len(), 4);
 
-        let main = assets.join("main.scn.ron");
+        let main = assets.join("main.bsn");
         save_tab(world, &main).unwrap();
         crate::project_assets::AssetChangeContext::capture(world)
             .unwrap()
@@ -543,8 +543,8 @@ mod tests {
         let world = app.world_mut();
         set_place(world, inner, 2.0);
         world.resource_mut::<Selection>().select(link);
-        let file = assets.join("outer.scn.ron");
-        extract_scene(world, &file, "project://outer.scn.ron".into()).unwrap();
+        let file = assets.join("outer.bsn");
+        extract_scene(world, &file, "project://outer.bsn".into()).unwrap();
         let outer = world.resource::<Selection>().primary().unwrap();
         let kit = |world: &mut World| {
             let mut kits =
@@ -561,7 +561,7 @@ mod tests {
         let nested = kit(world).unwrap();
         set_place(world, nested, 5.0);
         assert!(world.get::<InstanceOverrides>(outer).is_some());
-        let main = assets.join("main.scn.ron");
+        let main = assets.join("main.bsn");
         save_tab(world, &main).unwrap();
         crate::scene_file::close_active_tab(world);
         crate::scene_file::try_open_tab(world, &main).unwrap();
@@ -639,8 +639,8 @@ mod tests {
             ChildOf(object),
         ));
         world.resource_mut::<Selection>().select(object);
-        let file = assets.join("unit.scn.ron");
-        extract_scene(world, &file, "project://unit.scn.ron".into()).unwrap();
+        let file = assets.join("unit.bsn");
+        extract_scene(world, &file, "project://unit.bsn".into()).unwrap();
         let link = world.resource::<Selection>().primary().unwrap();
         wait_for(&mut app, |world| members(world).len() == 2);
         let find = |world: &mut World, name: &str| {
@@ -695,7 +695,7 @@ mod tests {
         let problems = world.get::<crate::scene_instance::OverrideProblems>(link);
         assert!(problems.unwrap().0.is_empty());
 
-        let main = assets.join("main.scn.ron");
+        let main = assets.join("main.bsn");
         save_tab(world, &main).unwrap();
         crate::scene_file::close_active_tab(world);
         crate::scene_file::try_open_tab(world, &main).unwrap();
@@ -760,20 +760,20 @@ mod tests {
             .id();
         world.spawn((Name::new("Blade"), Transform::default(), ChildOf(weapon)));
         world.resource_mut::<Selection>().select(weapon);
-        let weapon_file = assets.join("weapon.scn.ron");
-        extract_scene(world, &weapon_file, "project://weapon.scn.ron".into()).unwrap();
+        let weapon_file = assets.join("weapon.bsn");
+        extract_scene(world, &weapon_file, "project://weapon.bsn".into()).unwrap();
         let world = app.world_mut();
         world.resource_mut::<Selection>().select(enemy);
-        let enemy_file = assets.join("enemy.scn.ron");
-        extract_scene(world, &enemy_file, "project://enemy.scn.ron".into()).unwrap();
-        save_tab(world, &assets.join("start.scn.ron")).unwrap();
+        let enemy_file = assets.join("enemy.bsn");
+        extract_scene(world, &enemy_file, "project://enemy.bsn".into()).unwrap();
+        save_tab(world, &assets.join("start.bsn")).unwrap();
         crate::scene_file::close_active_tab(world);
 
         // The variant moves the blade.
-        let elite_file = assets.join("elite.scn.ron");
-        let base = || AssetPath::from("project://enemy.scn.ron");
+        let elite_file = assets.join("elite.bsn");
+        let base = || AssetPath::from("project://enemy.bsn");
         create_variant(world, base(), &elite_file).unwrap();
-        assert!(create_variant(world, "project://elite.scn.ron".into(), &elite_file).is_err());
+        assert!(create_variant(world, "project://elite.bsn".into(), &elite_file).is_err());
         crate::scene_file::try_open_tab(world, &elite_file).unwrap();
         wait_for(&mut app, |world| x(world, "Blade").is_some());
         edit(app.world_mut(), "Blade", ".translation.x", 1.0);
@@ -783,11 +783,11 @@ mod tests {
         // The level uses the variant, and moves the same blade in another direction.
         let world = app.world_mut();
         let server = world.resource::<AssetServer>().clone();
-        let elite = DynamicWorldRoot(server.load("project://elite.scn.ron"));
+        let elite = DynamicWorldRoot(server.load("project://elite.bsn"));
         world.spawn((Name::new("Boss"), Transform::default(), elite));
         wait_for(&mut app, |world| x(world, "Blade") == Some(1.0));
         edit(app.world_mut(), "Blade", ".translation.y", 2.0);
-        let level = assets.join("level.scn.ron");
+        let level = assets.join("level.bsn");
         save_tab(app.world_mut(), &level).unwrap();
 
         // Changes of the sources arrive, but the differences stay.
@@ -856,12 +856,12 @@ mod tests {
             crate::scene_edit::RootOrder::refresh(world);
             assert!(is_authored(world, entity));
         }
-        save_tab(world, &assets.join("main.scn.ron")).unwrap();
+        save_tab(world, &assets.join("main.bsn")).unwrap();
 
         world.resource_mut::<Selection>().select(turret);
         assert_eq!(scene_name(world).unwrap(), "Turret");
-        let file = assets.join("turret.scn.ron");
-        let asset = AssetPath::from("project://turret.scn.ron");
+        let file = assets.join("turret.bsn");
+        let asset = AssetPath::from("project://turret.bsn");
         extract_scene(world, &file, asset).unwrap();
         // The object is at the origin of its scene, and the link is where the object was.
         assert_eq!(world.get::<Transform>(turret).unwrap().translation.x, 5.0);
@@ -912,7 +912,7 @@ mod tests {
         let turret = world.get::<ChildOf>(barrel).unwrap().parent();
         assert_eq!(world.get::<Target>(barrel).unwrap().0, turret);
         assert_eq!(world.get::<ChildOf>(turret).unwrap().parent(), root);
-        save_tab(world, &assets.join("main.scn.ron")).unwrap();
+        save_tab(world, &assets.join("main.bsn")).unwrap();
         step_history(world, false);
         assert_eq!(siblings(world, None), [first, link, last]);
         assert!(named(world, "Barrel").is_empty());

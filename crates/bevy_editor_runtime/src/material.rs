@@ -1,10 +1,10 @@
-//! Material files: `.mat.ron`, an [`AssetFile`] for Bevy's [`StandardMaterial`].
+//! Material files: `.mat`, an [`AssetFile`] for Bevy's [`StandardMaterial`].
 
 use bevy::{image::ImageLoaderSettings, prelude::*};
 
 use crate::asset_file::{self, AssetFile};
 
-const EXTENSION: &str = "mat.ron";
+const EXTENSION: &str = "mat";
 
 /// The textures that hold colors. The others hold numbers and must not be converted from sRGB.
 const COLOR_TEXTURES: [&str; 3] = [
@@ -85,7 +85,7 @@ mod tests {
         register(&mut app);
         let server = app.world().resource::<AssetServer>().clone();
         let registry = app.world().resource::<AppTypeRegistry>().read();
-        let file = AssetFile::find(&registry, "a.mat.ron".as_ref()).unwrap();
+        let file = AssetFile::find(&registry, "a.mat".as_ref()).unwrap();
         let unchanged = file
             .encode(&registry, &StandardMaterial::default())
             .unwrap();

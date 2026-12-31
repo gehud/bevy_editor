@@ -1,6 +1,6 @@
-//! Reads scene files: Bevy's `.scn.ron` format, with editor data in comments at the top.
+//! Reads scene files: `.bsn` files with the contents of Bevy's `DynamicWorld` format, and editor data in comments at the top.
 
-use std::{collections::HashMap, fs, path::Path};
+use std::collections::HashMap;
 
 use bevy::{
     asset::LoadFromPath,
@@ -14,16 +14,15 @@ use serde::de::DeserializeSeed;
 
 use crate::overrides::InstanceOverrides;
 
-pub fn load_game_scene(world: &mut World, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let bytes = fs::read(path)?;
-    let mut scene = decode(world, &bytes)?;
+pub fn load_game_scene(world: &mut World, bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut scene = decode(world, bytes)?;
     attach_overrides(
         &mut scene,
-        &bytes,
+        bytes,
         &world.resource::<AppTypeRegistry>().read(),
     )
     .map_err(|error| error.to_string())?;
-    let references = instance_references(&bytes)?;
+    let references = instance_references(bytes)?;
     let mut map = EntityHashMap::default();
     scene.write_to_world(world, &mut map)?;
     if std::env::var_os(crate::session::SESSION_ENV).is_some() {
@@ -37,12 +36,9 @@ pub fn load_game_scene(world: &mut World, path: &Path) -> Result<(), Box<dyn std
 pub fn register_scene_loader(app: &mut App) {
     app.register_type::<InstanceOverrides>()
         .register_type::<crate::compat::MissingComponents>();
-    // This loader replaces Bevy's on purpose: the last one registered for a type and extension
-    // wins. Silence the duplicate-loader warning for this registration only.
-    bevy::log::tracing::subscriber::with_default(
-        bevy::log::tracing::subscriber::NoSubscriber::default(),
-        || app.init_asset_loader::<crate::loader::EditorSceneLoader>(),
-    );
+    // The last loader is for requests that do not name a type.
+    app.init_asset_loader::<crate::loader::ScenePatchLoader>()
+        .init_asset_loader::<crate::loader::EditorSceneLoader>();
     crate::material::register(app);
     crate::model_materials::register(app);
     app.register_type::<crate::environment::SceneEnvironment>();

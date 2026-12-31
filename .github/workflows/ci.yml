@@ -119,5 +119,5 @@ jobs:
         run: |
           # Windows has no unzip.
           python -m zipfile -l my-game-*.zip | tee files.txt
-          grep -q "assets/scenes/main.scn.ron" files.txt
+          grep -q "assets/scenes/main.bsn" files.txt
           grep -q "bevy-editor.ron" files.txt

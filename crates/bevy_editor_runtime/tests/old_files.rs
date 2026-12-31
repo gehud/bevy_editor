@@ -49,7 +49,7 @@ impl Plugin for Types {
     fn build(&self, app: &mut App) {
         app.register_type::<Health>()
             .register_type::<Target>()
-            .register_asset_file::<Weapon>("weapon.ron");
+            .register_asset_file::<Weapon>("weapon");
     }
 }
 
@@ -126,7 +126,7 @@ fn project_settings_of_1_0() {
     assert_eq!(settings.asset_roots["shared"], Path::new("assets"));
     assert_eq!(
         settings.startup_scene.as_deref(),
-        Some(Path::new("assets/scenes/main.scn.ron"))
+        Some(Path::new("assets/scenes/main.bsn"))
     );
     assert_eq!(settings.build_command.len(), 4);
     assert_eq!(settings.launch_arguments, ["--level", "2"]);
@@ -142,7 +142,7 @@ fn project_settings_of_1_0() {
 #[test]
 fn scenes_of_1_0() {
     let (root, app) = open("1.0");
-    let file = root.join("assets/scenes/main.scn.ron");
+    let file = root.join("assets/scenes/main.bsn");
     let main = scene(&app, &file);
     assert_eq!(main.entities.len(), 3);
     assert_eq!(get::<Name>(&main, 2).as_str(), "Child");
@@ -170,7 +170,7 @@ fn scenes_of_1_0() {
     let references = instance_references(&bytes).unwrap();
     assert_eq!((references[0].reference, references[0].root), (8, 3));
 
-    let flat = scene(&app, &root.join("assets/scenes/2d.scn.ron"));
+    let flat = scene(&app, &root.join("assets/scenes/2d.bsn"));
     let sheet: SpriteSheet = get(&flat, 3);
     assert_eq!(
         sheet.grid,
@@ -187,17 +187,16 @@ fn scenes_of_1_0() {
 fn asset_files_of_1_0() {
     let (root, app) = open("1.0");
     let assets = root.join("assets");
-    let (material, paths) =
-        asset::<StandardMaterial>(&app, &assets.join("materials/brick.mat.ron"));
+    let (material, paths) = asset::<StandardMaterial>(&app, &assets.join("materials/brick.mat"));
     assert_eq!(material.perceptual_roughness, 0.75);
     assert_eq!(paths, ["project://textures/brick.png"]);
 
-    let (weapon, paths) = asset::<Weapon>(&app, &assets.join("weapons/sword.weapon.ron"));
+    let (weapon, paths) = asset::<Weapon>(&app, &assets.join("weapons/sword.weapon"));
     assert_eq!((weapon.damage, weapon.range), (40.0, 0.0));
     assert!(weapon.icon.is_some());
     assert_eq!(paths, ["project://textures/brick.png"]);
 
-    let (clip, _) = asset::<Clip>(&app, &assets.join("animations/door.clip.ron"));
+    let (clip, _) = asset::<Clip>(&app, &assets.join("animations/door.clip"));
     assert_eq!(clip.duration, 4.0);
     assert_eq!(clip.tracks[0].keys.len(), 4);
     assert!(matches!(
@@ -205,7 +204,7 @@ fn asset_files_of_1_0() {
         KeyValue::Number(90000.0)
     ));
 
-    let (animator, _) = asset::<Animator>(&app, &assets.join("animations/fox.animator.ron"));
+    let (animator, _) = asset::<Animator>(&app, &assets.join("animations/fox.animator"));
     let body = &animator.layers[0];
     assert_eq!((body.states.len(), body.transitions.len()), (2, 2));
     assert!(matches!(&body.states[0].motion, Motion::Blend { clips, .. } if clips.len() == 3));

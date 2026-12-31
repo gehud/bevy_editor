@@ -355,7 +355,7 @@ pub(super) fn source_name(
             Some(label) => label.to_owned(),
             None => {
                 let name = path.path().file_name().unwrap_or_default();
-                name.to_string_lossy().trim_end_matches(".clip.ron").into()
+                name.to_string_lossy().trim_end_matches(".clip").into()
             }
         })
     };
@@ -1855,9 +1855,9 @@ pub(super) fn clip_choices(
         let item = picker::Item::new(name, "In the model");
         choices.push((item, ClipChoice::Imported(clip)));
     }
-    for file in project_files(world, ".clip.ron") {
+    for file in project_files(world, ".clip") {
         let name = file.rsplit('/').next().unwrap_or(&file);
-        let name = name.trim_end_matches(".clip.ron").to_owned();
+        let name = name.trim_end_matches(".clip").to_owned();
         choices.push((picker::Item::new(name, &file), ClipChoice::File(file)));
     }
     choices.into_iter().unzip()

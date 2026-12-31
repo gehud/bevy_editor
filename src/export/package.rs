@@ -118,9 +118,11 @@ fn is_export(folder: &Path) -> bool {
 }
 
 /// Moves the new files to their place. Only replaces a game that was exported before.
-pub(super) fn replace_folder(from: &Path, to: &Path) -> ProjectResult<()> {
+/// `program` is relative to the folder.
+pub(super) fn replace_folder(from: &Path, to: &Path, program: &Path) -> ProjectResult<()> {
     if to.exists() {
-        if !is_export(to) {
+        // With packed or embedded assets, there are no settings to recognize a game by.
+        if !is_export(to) && !to.join(program).is_file() {
             return Err(format!("{} exists and is not an exported game", to.display()).into());
         }
         fs::remove_dir_all(to)?;
@@ -212,14 +214,17 @@ mod tests {
             fs::write(from.join("assets/a.txt"), text).unwrap();
         };
         make("one");
-        replace_folder(&from, &to).unwrap();
+        let program = Path::new("game");
+        replace_folder(&from, &to, program).unwrap();
         make("two");
-        replace_folder(&from, &to).unwrap();
+        replace_folder(&from, &to, program).unwrap();
         assert_eq!(fs::read_to_string(to.join("assets/a.txt")).unwrap(), "two");
         make("three");
         fs::remove_file(to.join("bevy-editor.ron")).unwrap();
-        assert!(replace_folder(&from, &to).is_err());
+        assert!(replace_folder(&from, &to, program).is_err());
         assert!(to.join("assets/a.txt").exists());
+        fs::write(to.join("game"), "program").unwrap();
+        replace_folder(&from, &to, program).unwrap();
     }
 
     #[test]

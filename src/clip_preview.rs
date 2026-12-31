@@ -785,11 +785,11 @@ mod tests {
         let world = app.world_mut();
         let kind = {
             let registry = world.resource::<AppTypeRegistry>().read();
-            AssetFile::find(&registry, "door.clip.ron".as_ref()).unwrap()
+            AssetFile::find(&registry, "door.clip".as_ref()).unwrap()
         };
-        let file = assets.join("door.clip.ron");
+        let file = assets.join("door.clip");
         crate::asset_file::create(world, &kind, &file, &clip).unwrap();
-        let path = format!("{PROJECT_ASSET_SOURCE}://door.clip.ron");
+        let path = format!("{PROJECT_ASSET_SOURCE}://door.clip");
         let handle: Handle<Clip> = world.resource::<AssetServer>().load(path);
         let player = ClipPlayer {
             clip: ClipSource::Clip(handle.clone()),

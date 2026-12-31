@@ -638,7 +638,7 @@ impl FileAction {
 }
 
 fn scene_dialog(world: &World) -> AsyncFileDialog {
-    let dialog = AsyncFileDialog::new().add_filter("Bevy scene", &["scn.ron", "ron"]);
+    let dialog = AsyncFileDialog::new().add_filter("Bevy scene", &["bsn"]);
     let documents = world.resource::<SceneDocuments>();
     let tab = &documents.tabs[documents.active];
     if let Some(dir) = tab
@@ -682,7 +682,7 @@ fn save_from_dialog(
         .or(tab.recovered_from.as_deref())
         .and_then(Path::file_name)
         .and_then(|name| name.to_str())
-        .unwrap_or("Untitled.scn.ron");
+        .unwrap_or("Untitled.bsn");
     let picker = scene_dialog(world).set_file_name(name);
     crate::dialog::save_file(world, picker, move |world, path| {
         select_tab(world, id);
@@ -1525,9 +1525,9 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let assets = project.path().canonicalize().unwrap().join("assets");
         fs::create_dir_all(assets.join("moved")).unwrap();
-        let source = assets.join("source.scn.ron");
-        let containing = assets.join("containing.scn.ron");
-        let moved = assets.join("moved/new.scn.ron");
+        let source = assets.join("source.bsn");
+        let containing = assets.join("containing.bsn");
+        let moved = assets.join("moved/new.bsn");
         let mut app = App::new();
         register_asset_source(&mut app, project.path());
         app.add_plugins((
@@ -1543,7 +1543,7 @@ mod tests {
         let authored = world.spawn(Transform::default()).id();
         save_tab(world, &source).unwrap();
         FileAction::New.apply(world).unwrap();
-        let link = SceneAsset::Dynamic("project://source.scn.ron".into());
+        let link = SceneAsset::Dynamic("project://source.bsn".into());
         link.instantiate(world, None, Vec3::ZERO).unwrap();
         let first = world.resource::<Selection>().primary().unwrap();
         link.instantiate(world, None, Vec3::X).unwrap();
@@ -1588,7 +1588,7 @@ mod tests {
         let world = app.world_mut();
         let plan = AssetChangeContext::capture(world)
             .unwrap()
-            .prepare(&[("source.scn.ron".into(), Some("moved/new.scn.ron".into()))])
+            .prepare(&[("source.bsn".into(), Some("moved/new.bsn".into()))])
             .unwrap();
         assert!(plan.documents.contains(&containing));
         plan.commit(world).unwrap();
@@ -1620,7 +1620,7 @@ mod tests {
         FileAction::New.apply(world).unwrap();
         let docs = world.resource::<SceneDocuments>();
         let nested = docs.tabs[docs.active].id;
-        SceneAsset::Dynamic("project://containing.scn.ron".into())
+        SceneAsset::Dynamic("project://containing.bsn".into())
             .instantiate(world, None, Vec3::ZERO)
             .unwrap();
         wait_for(&mut app, |world| {
@@ -1714,10 +1714,10 @@ mod tests {
                 .unwrap();
             fs::write(folder.join(filename), data).unwrap();
         };
-        write("leaf.scn.ron", &[]);
-        write("branch.scn.ron", &["leaf.scn.ron", "leaf.scn.ron"]);
-        write("cycle.scn.ron", &["branch.scn.ron"]);
-        let asset = SceneAsset::Dynamic("project://branch.scn.ron".into());
+        write("leaf.bsn", &[]);
+        write("branch.bsn", &["leaf.bsn", "leaf.bsn"]);
+        write("cycle.bsn", &["branch.bsn"]);
+        let asset = SceneAsset::Dynamic("project://branch.bsn".into());
         let parent = world.spawn(Transform::default()).id();
         let position = Vec3::new(1., 2., 3.);
         asset.instantiate(world, Some(parent), position).unwrap();
@@ -1733,7 +1733,7 @@ mod tests {
             position
         );
         let entities = scene_entities(world);
-        let leaf = folder.join("leaf.scn.ron");
+        let leaf = folder.join("leaf.bsn");
         assert!(
             serialize(world, &entities, &leaf)
                 .unwrap_err()
@@ -1743,14 +1743,14 @@ mod tests {
         world.resource_mut::<SceneDocuments>().tabs[0].path = Some(leaf.clone());
         assert!(asset.instantiate(world, None, position).is_err());
         assert!(
-            SceneAsset::Dynamic("project://leaf.scn.ron".into())
+            SceneAsset::Dynamic("project://leaf.bsn".into())
                 .instantiate(world, None, position)
                 .is_err()
         );
         assert_eq!(world.resource::<Selection>().primary(), Some(instance));
         // Now create an already-cyclic graph on disk: branch -> leaf -> branch.
-        fs::copy(folder.join("cycle.scn.ron"), leaf).unwrap();
-        let cycle = folder.join("cycle.scn.ron");
+        fs::copy(folder.join("cycle.bsn"), leaf).unwrap();
+        let cycle = folder.join("cycle.bsn");
         assert!(
             open(world, Some(&cycle), &fs::read(&cycle).unwrap())
                 .unwrap_err()
@@ -1774,7 +1774,7 @@ mod tests {
         world.resource_mut::<Selection>().select(root);
         world.resource_mut::<RootOrder>().entities.push(root);
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("scene.scn.ron");
+        let path = folder.path().join("scene.bsn");
         let saved = serialize(world, &EntityHashSet::from_iter([root]), &path).unwrap();
         fs::write(&path, &saved).unwrap();
         try_open_tab(world, &path).unwrap();
@@ -1821,7 +1821,7 @@ mod tests {
         try_open_tab(world, &path).unwrap();
 
         fs::write(&path, "incomplete scene").unwrap();
-        let invalid = folder.path().join("invalid.scn.ron");
+        let invalid = folder.path().join("invalid.bsn");
         fs::rename(path, &invalid).unwrap();
         assert!(try_open_tab(world, &invalid).is_err());
         assert_eq!(world.resource::<SceneDocuments>().tabs.len(), 2);
@@ -1853,7 +1853,7 @@ mod tests {
         assert!(world.get::<DeletedScene>(late_child).is_some());
 
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("scene.scn.ron");
+        let path = folder.path().join("scene.bsn");
         save_tab(world, &path).unwrap();
         let data = fs::read_to_string(&path).unwrap();
         assert!(data.contains("Parent"));
@@ -1876,7 +1876,7 @@ mod tests {
         let world = app.world_mut();
         let root = world.spawn((Name::new("Saved"), Transform::IDENTITY)).id();
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("scene.scn.ron");
+        let path = folder.path().join("scene.bsn");
         save_tab(world, &path).unwrap();
         FileAction::New.apply(world).unwrap();
 
@@ -1903,7 +1903,7 @@ mod tests {
             .spawn((Name::new("Original"), Transform::IDENTITY))
             .id();
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("scene.scn.ron");
+        let path = folder.path().join("scene.bsn");
         save_tab(world, &path).unwrap();
         assert!(SceneEdit::Rename(vec![root], "Edited".into()).commit(world));
 
@@ -1928,7 +1928,7 @@ mod tests {
                 .is_dirty()
         );
 
-        let recovered = folder.path().join("unsaved-edits.scn.ron");
+        let recovered = folder.path().join("unsaved-edits.bsn");
         save_tab(world, &recovered).unwrap();
         assert!(
             !world.resource::<SceneDocuments>().tabs[0]
@@ -2077,10 +2077,8 @@ mod tests {
         let asset =
             encode_scene(world, &EntityHashSet::from_iter([source]), &[source], None).unwrap();
         world.despawn(source);
-        fs::write(assets.join("linked.scn.ron"), asset).unwrap();
-        let handle = world
-            .resource::<AssetServer>()
-            .load("project://linked.scn.ron");
+        fs::write(assets.join("linked.bsn"), asset).unwrap();
+        let handle = world.resource::<AssetServer>().load("project://linked.bsn");
         let root = world
             .spawn((Transform::default(), DynamicWorldRoot(handle)))
             .id();
@@ -2235,13 +2233,13 @@ mod tests {
         world.spawn((Name::new("Editor UI"), Node::default()));
         let snapshot = scene_snapshot(world);
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("play.scn.ron");
+        let path = dir.path().join("play.bsn");
         fs::write(&path, &snapshot).unwrap();
         let old = scene_entities(world);
         assert_eq!(old.len(), 5);
         remove_entities(world, &old);
 
-        load_game_scene(world, &path).unwrap();
+        load_game_scene(world, &fs::read(&path).unwrap()).unwrap();
         assert_eq!(world.query::<&Sprite>().iter(world).count(), 1);
         assert_eq!(world.query::<&Mesh2d>().iter(world).count(), 0);
         assert_eq!(world.query::<&Node>().iter(world).count(), 3);
@@ -2299,7 +2297,7 @@ mod tests {
         world.resource_mut::<RootOrder>().entities = vec![second_root, root];
         let old = scene_entities(world);
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("roundtrip.scn.ron");
+        let path = dir.path().join("roundtrip.bsn");
         let data = serialize(world, &old, &path).unwrap();
         fs::write(&path, b"incomplete file").unwrap();
         assert!(open(world, Some(&path), b"incomplete file").is_err());
@@ -2330,7 +2328,7 @@ mod tests {
         use crate::dialog::answer_with;
 
         let files = tempfile::tempdir().unwrap();
-        let path = files.path().join("first.scn.ron");
+        let path = files.path().join("first.bsn");
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), SceneFilePlugin))
             .init_resource::<WorldInstanceSpawner>()

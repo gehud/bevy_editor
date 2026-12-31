@@ -115,7 +115,7 @@ You want many coins that you can change at once.
 
 1. Select the coin, and use **Entity → Make Linked Scene…**. Name the scene `coin`. The coin in the tree
    turns blue: it is now a link to that scene.
-2. Drag `coin.scn.ron` from the Assets panel into the viewport to place more of them. Press
+2. Drag `coin.bsn` from the Assets panel into the viewport to place more of them. Press
    **G** to place them in steps.
 3. The arrow at the right of a coin in the Scene Tree opens its scene. Changes there appear in all coins
    when you save. A value that you change on one coin belongs to that coin only. Set the **Value** of one
@@ -134,7 +134,8 @@ live values.
 
 Use **Project → Export Game…** and click **Export**. The first export compiles Bevy again. The Console
 then shows the zip file, in the `export` folder of the project. It contains the game for your platform
-and only the assets it uses.
+and only the assets it uses. **Project Settings → Export** can put the assets into one file, or into the
+program.
 
 ## Go on
 

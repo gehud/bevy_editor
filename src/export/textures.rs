@@ -2,10 +2,13 @@
 //!
 //! A compressed texture keeps its path, so nothing that refers to it changes. Its import settings
 //! tell the game that the file has another format than its name says.
+//!
+//! Results are kept for the next export, because the conversion is slow.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
+    io::{Cursor, Write},
     path::{Path, PathBuf},
     sync::Mutex,
     thread,
@@ -28,11 +31,14 @@ pub(super) fn compress(
     folder: &Path,
     textures: &BTreeMap<PathBuf, bool>,
     mipmaps: bool,
+    cache: &Path,
 ) -> ProjectResult<()> {
     if textures.is_empty() {
         return Ok(());
     }
     println!("Compressing {} textures", textures.len());
+    fs::create_dir_all(cache)?;
+    let used = Mutex::new(BTreeSet::new());
     let waiting = Mutex::new(textures.iter());
     let problems = Mutex::new(Vec::new());
     let threads = thread::available_parallelism().map_or(1, usize::from);
@@ -44,10 +50,12 @@ pub(super) fn compress(
                     let Some((path, &color)) = next else {
                         break;
                     };
-                    match compress_file(&folder.join(path), color, mipmaps) {
-                        Ok(None) => {}
+                    match compress_file(&folder.join(path), color, mipmaps, cache) {
+                        Ok(Compressed::File(file)) => {
+                            used.lock().unwrap().insert(file);
+                        }
                         // The game works with the original, so this does not stop the export.
-                        Ok(Some(reason)) => {
+                        Ok(Compressed::Unchanged(reason)) => {
                             println!("  {} stays as it is: {reason}", path.display());
                         }
                         Err(error) => {
@@ -59,6 +67,14 @@ pub(super) fn compress(
             });
         }
     });
+    // Older versions of the textures are not needed again.
+    let used = used.into_inner().unwrap();
+    for entry in fs::read_dir(cache)? {
+        let path = entry?.path();
+        if !used.contains(&path) {
+            fs::remove_file(path)?;
+        }
+    }
     let problems = problems.into_inner().unwrap();
     if problems.is_empty() {
         Ok(())
@@ -67,20 +83,58 @@ pub(super) fn compress(
     }
 }
 
-/// Returns why a file was left alone.
-fn compress_file(path: &Path, color: bool, mipmaps: bool) -> ProjectResult<Option<String>> {
+enum Compressed {
+    /// The file in the cache.
+    File(PathBuf),
+    /// Why a file was left alone.
+    Unchanged(String),
+}
+
+/// Change this when the conversion gives other results.
+const VERSION: u8 = 1;
+
+fn compress_file(
+    path: &Path,
+    color: bool,
+    mipmaps: bool,
+    cache: &Path,
+) -> ProjectResult<Compressed> {
+    let original = fs::read(path)?;
+    let mut hash = blake3::Hasher::new();
+    hash.update(&[VERSION, u8::from(color), u8::from(mipmaps)]);
+    hash.update(&original);
+    let cached = cache.join(hash.finalize().to_hex().as_str());
+    if !cached.is_file() {
+        let bytes = match convert(&original, color, mipmaps)? {
+            Ok(bytes) => bytes,
+            Err(reason) => return Ok(Compressed::Unchanged(reason)),
+        };
+        // An export that stops here must not leave half of a file.
+        let mut file = tempfile::NamedTempFile::new_in(cache)?;
+        file.write_all(&bytes)?;
+        file.persist(&cached)?;
+    }
     let meta = sidecar(path);
     let mut settings = read_import_settings::<ImageLoader>(fs::read(&meta).ok().as_deref())?;
-    let image = match image::ImageReader::open(path)?
+    settings.format = ImageFormatSetting::Format(ImageFormat::Ktx2);
+    settings.is_srgb = color;
+    fs::copy(&cached, path)?;
+    fs::write(meta, write_import_settings::<ImageLoader>(&settings)?)?;
+    Ok(Compressed::File(cached))
+}
+
+/// The inner error is why an image cannot be converted.
+fn convert(bytes: &[u8], color: bool, mipmaps: bool) -> ProjectResult<Result<Vec<u8>, String>> {
+    let image = match image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()?
         .decode()
     {
         Ok(image) => image.into_rgba8(),
-        Err(error) => return Ok(Some(error.to_string())),
+        Err(error) => return Ok(Err(error.to_string())),
     };
     let (width, height) = image.dimensions();
     if width % 4 != 0 || height % 4 != 0 {
-        return Ok(Some(format!(
+        return Ok(Err(format!(
             "{width} × {height} pixels, which are not multiples of 4"
         )));
     }
@@ -128,12 +182,7 @@ fn compress_file(path: &Path, color: bool, mipmaps: bool) -> ProjectResult<Optio
         ..Default::default()
     };
     // The files are packed later, so they need no compression of their own.
-    let bytes = convert_and_encode(source, convert, Container::ktx2())?;
-    settings.format = ImageFormatSetting::Format(ImageFormat::Ktx2);
-    settings.is_srgb = color;
-    fs::write(path, bytes)?;
-    fs::write(meta, write_import_settings::<ImageLoader>(&settings)?)?;
-    Ok(None)
+    Ok(Ok(convert_and_encode(source, convert, Container::ktx2())?))
 }
 
 #[cfg(test)]
@@ -159,7 +208,34 @@ mod tests {
             ("odd.png", true),
         ];
         let textures = textures.map(|(path, color)| (path.into(), color)).into();
-        compress(folder.path(), &textures, true).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let old = cache.path().join("old");
+        fs::write(&old, "old").unwrap();
+        let originals = tempfile::tempdir().unwrap();
+        fs::copy(
+            folder.path().join("color.png"),
+            originals.path().join("color.png"),
+        )
+        .unwrap();
+        compress(folder.path(), &textures, true, cache.path()).unwrap();
+        assert!(!old.exists());
+        // The second time, the result comes from the cache.
+        let cached = |path: PathBuf| -> Vec<PathBuf> {
+            let files = fs::read_dir(path).unwrap();
+            files.map(|file| file.unwrap().path()).collect()
+        };
+        assert_eq!(cached(cache.path().into()).len(), 2);
+        let color = [("color.png".into(), true)].into();
+        compress(originals.path(), &color, true, cache.path()).unwrap();
+        let file = &cached(cache.path().into())[..];
+        assert_eq!(file.len(), 1);
+        fs::write(&file[0], "marked").unwrap();
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([200, 100, 50, 255]))
+            .save(originals.path().join("color.png"))
+            .unwrap();
+        compress(originals.path(), &color, true, cache.path()).unwrap();
+        let bytes = fs::read(originals.path().join("color.png")).unwrap();
+        assert_eq!(bytes, b"marked");
         assert!(!folder.path().join("odd.png.meta").exists());
 
         let mut app = App::new();

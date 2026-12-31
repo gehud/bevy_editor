@@ -598,7 +598,7 @@ fn value_text(world: &World, act: Act) -> Option<String> {
         let path = world.resource::<AssetServer>().get_path(&handle);
         let name = path.and_then(|path| {
             let name = path.path().file_name()?.to_string_lossy();
-            Some(name.trim_end_matches(".animator.ron").to_owned())
+            Some(name.trim_end_matches(".animator").to_owned())
         });
         return Some(name.unwrap_or_else(|| "None".into()));
     }
@@ -1783,11 +1783,11 @@ fn choose(world: &mut World) {
     let Some(entity) = selected_player(world).or_else(|| new_player(world)) else {
         return crate::dialog::message(world, "Animator", "Select an object to animate.");
     };
-    let files = project_files(world, ".animator.ron");
+    let files = project_files(world, ".animator");
     let mut items = vec![picker::Item::new("New Animator…", "")];
     items.extend(files.iter().map(|file| {
         let name = file.rsplit('/').next().unwrap_or(file);
-        picker::Item::new(name.trim_end_matches(".animator.ron"), file)
+        picker::Item::new(name.trim_end_matches(".animator"), file)
     }));
     picker::open(world, "Animator to play", items, move |world, index| {
         if let Some(index) = index.checked_sub(1) {

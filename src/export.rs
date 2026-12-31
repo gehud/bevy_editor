@@ -18,7 +18,11 @@ use std::{
 };
 
 use bevy::prelude::*;
-use bevy_editor_runtime::check::{check_scenes, headless_app};
+use bevy_editor_runtime::{
+    check::{check_files, headless_app},
+    files::{GameFiles, PACK_FILE, write_pack},
+    project::{Delivery, ExportSettings},
+};
 
 use crate::project::{PROJECT_FILE, ProjectResult, ProjectSettings, save_settings};
 use package::Platform;
@@ -95,7 +99,7 @@ fn run(root: &Path, options: &Options, shared: impl Plugin) -> ProjectResult<Pat
     // Problems with the assets show up before the long build.
     let app = headless_app(root, shared)?;
     let assets = assets::collect(app.world(), root, &settings)?;
-    let known = scene_problems(app.world(), root)?;
+    let known = scene_problems(app.world(), &GameFiles::folder(root))?;
     println!("Exporting {} asset files", assets.files.len());
     if !assets.left_out.is_empty() {
         println!(
@@ -111,24 +115,28 @@ fn run(root: &Path, options: &Options, shared: impl Plugin) -> ProjectResult<Pat
     }
 
     let game = Package::find(root)?;
-    let program = game.build(root, options.target.as_deref())?;
     let platform = Platform::new(options.target.as_deref());
     let name = settings.export.name.as_deref().unwrap_or(&game.name);
 
     // The old version stays until the new one is complete.
     fs::create_dir_all(&options.folder)?;
-    let files = tempfile::Builder::new()
+    let work = tempfile::Builder::new()
         .prefix(".exporting-")
         .tempdir_in(&options.folder)?;
-    let layout = platform.layout(name, &game.program);
-    let place = |path: &Path| files.path().join(path);
-    copy(&program, &place(&layout.program))?;
-    for (path, text) in &layout.files {
-        write(&place(path), text.as_bytes())?;
+    let staged = work.path().join("assets");
+    let files = work.path().join("game");
+    for path in &assets.files {
+        copy(&root.join(path), &staged.join(path))?;
     }
-    let data = place(&layout.data);
+    let cache = game.build_folder.join("bevy-editor");
+    if settings.export.compress_textures {
+        let imported = cache.join("textures");
+        textures::compress(&staged, &assets.textures, settings.mipmaps, &imported)?;
+    }
+    let mut placed = Placed::new(&settings.export, &GameFiles::folder(&staged).list()?);
+    placed.add_settings(settings.export.assets);
     save_settings(
-        &data.join(PROJECT_FILE),
+        &staged.join(PROJECT_FILE),
         &ProjectSettings {
             asset_roots: settings.asset_roots.clone(),
             startup_scene: settings.startup_scene.clone(),
@@ -137,21 +145,53 @@ fn run(root: &Path, options: &Options, shared: impl Plugin) -> ProjectResult<Pat
             ..default()
         },
     )?;
-    for path in &assets.files {
-        copy(&root.join(path), &data.join(path))?;
+
+    let layout = platform.layout(name, &game.program);
+    let data = files.join(&layout.data);
+    fs::create_dir_all(&data)?;
+    if !placed.packed.is_empty() {
+        println!("Packing {} files into {PACK_FILE}", placed.packed.len());
+        write_pack(&data.join(PACK_FILE), &staged, paths(&placed.packed))?;
     }
-    if settings.export.compress_textures {
-        textures::compress(&data, &assets.textures, settings.mipmaps)?;
+    let embedded = if placed.embedded.is_empty() {
+        None
+    } else {
+        println!("Embedding {} files in the program", placed.embedded.len());
+        fs::create_dir_all(&cache)?;
+        let pack = cache.join("embedded.pak");
+        write_pack(&pack, &staged, paths(&placed.embedded))?;
+        if pack.metadata()?.len() > EMBEDDED_LIMIT {
+            return Err(
+                "More than 1 GB of assets cannot be embedded in the program. \
+                        Store them in a pack or as files."
+                    .into(),
+            );
+        }
+        Some(pack)
+    };
+    for path in &placed.files {
+        copy(&staged.join(path), &data.join(path))?;
     }
-    if let Some(problem) = scene_problems(app.world(), &data)?
+
+    // Check what the game will read, not what it was made from.
+    let exported = GameFiles::exported_with(&data, embedded.as_deref())?;
+    if exported.list()? != GameFiles::folder(&staged).list()? {
+        return Err("The exported files are not complete.".into());
+    }
+    if let Some(problem) = scene_problems(app.world(), &exported)?
         .difference(&known)
         .next()
     {
         return Err(format!("The packed game would not work. {problem}").into());
     }
 
+    let program = game.build(root, options.target.as_deref(), embedded.as_deref())?;
+    copy(&program, &files.join(&layout.program))?;
+    for (path, text) in &layout.files {
+        write(&files.join(path), text.as_bytes())?;
+    }
     let folder = options.folder.join(format!("{name}-{}", platform.name));
-    package::replace_folder(files.path(), &folder)?;
+    package::replace_folder(&files, &folder, &layout.program)?;
     if !options.zip {
         return Ok(folder);
     }
@@ -161,9 +201,56 @@ fn run(root: &Path, options: &Options, shared: impl Plugin) -> ProjectResult<Pat
     Ok(archive)
 }
 
-/// The problems of all scenes and asset files in a folder.
-fn scene_problems(world: &World, root: &Path) -> ProjectResult<BTreeSet<String>> {
-    let (_, scenes) = check_scenes(world, root)?;
+/// Programs on Windows cannot be larger than 2 GB.
+const EMBEDDED_LIMIT: u64 = 1 << 30;
+
+/// Where the files of the game go. Paths are relative to the project.
+#[derive(Default)]
+struct Placed {
+    files: BTreeSet<PathBuf>,
+    packed: BTreeSet<PathBuf>,
+    embedded: BTreeSet<PathBuf>,
+}
+
+impl Placed {
+    fn new(settings: &ExportSettings, files: &BTreeSet<PathBuf>) -> Self {
+        let mut placed = Self::default();
+        for path in files {
+            // Import settings stay with their file.
+            let asset = path.extension().filter(|extension| *extension == "meta");
+            let asset = asset.map_or_else(|| path.clone(), |_| path.with_extension(""));
+            placed.get(settings.delivery(&asset)).insert(path.clone());
+        }
+        placed
+    }
+
+    /// Settings in a file mark the folder as a game of its own, so that the editor does not take its
+    /// assets for those of the project.
+    fn add_settings(&mut self, delivery: Delivery) {
+        let delivery = if self.files.is_empty() {
+            delivery
+        } else {
+            Delivery::Files
+        };
+        self.get(delivery).insert(PROJECT_FILE.into());
+    }
+
+    fn get(&mut self, delivery: Delivery) -> &mut BTreeSet<PathBuf> {
+        match delivery {
+            Delivery::Files => &mut self.files,
+            Delivery::Packed => &mut self.packed,
+            Delivery::Embedded => &mut self.embedded,
+        }
+    }
+}
+
+fn paths(files: &BTreeSet<PathBuf>) -> impl Iterator<Item = &Path> {
+    files.iter().map(PathBuf::as_path)
+}
+
+/// The problems of all scenes and asset files.
+fn scene_problems(world: &World, files: &GameFiles) -> ProjectResult<BTreeSet<String>> {
+    let (_, scenes) = check_files(world, files)?;
     Ok(scenes
         .iter()
         .flat_map(|scene| {
@@ -198,6 +285,8 @@ struct Package {
     features: Vec<String>,
     /// Whether the project defines how to build exported games.
     has_profile: bool,
+    /// The folder `target`.
+    build_folder: PathBuf,
 }
 
 fn defines_profile(manifest: &str) -> bool {
@@ -209,6 +298,8 @@ fn defines_profile(manifest: &str) -> bool {
                 .is_some()
         })
 }
+
+const EMBEDDED_ENV: &str = "BEVY_EDITOR_EMBEDDED_PACK";
 
 /// Features that exported games do not have.
 const DEVELOPMENT: [&str; 2] = ["dev", "editor"];
@@ -268,6 +359,9 @@ impl Package {
             name: package["name"].as_str().unwrap_or(&program).to_owned(),
             program,
             features,
+            build_folder: metadata["target_directory"]
+                .as_str()
+                .map_or_else(|| manifest.with_file_name("target"), PathBuf::from),
             has_profile: metadata["workspace_root"]
                 .as_str()
                 .and_then(|root| fs::read_to_string(Path::new(root).join("Cargo.toml")).ok())
@@ -308,9 +402,20 @@ impl Package {
     }
 
     /// Returns the path of the program.
-    fn build(&self, root: &Path, target: Option<&str>) -> ProjectResult<PathBuf> {
+    fn build(
+        &self,
+        root: &Path,
+        target: Option<&str>,
+        embedded: Option<&Path>,
+    ) -> ProjectResult<PathBuf> {
         println!("Building {} without the editor", self.program);
-        let mut child = Command::new("cargo")
+        let mut command = Command::new("cargo");
+        // The build script of the runtime reads this.
+        match embedded {
+            Some(pack) => command.env(EMBEDDED_ENV, pack),
+            None => command.env_remove(EMBEDDED_ENV),
+        };
+        let mut child = command
             .args(self.arguments(target))
             .current_dir(root)
             .stdin(Stdio::null())
@@ -356,6 +461,46 @@ mod tests {
         assert!(parse("a b").is_err());
         assert!(parse("--target").is_err());
         assert!(parse("--unknown").is_err());
+    }
+
+    #[test]
+    fn files_go_where_the_settings_say() {
+        let mut settings = ExportSettings {
+            assets: Delivery::Packed,
+            ..default()
+        };
+        let place = [
+            ("assets/ui", Delivery::Embedded),
+            ("assets/ui/big.png", Delivery::Files),
+        ];
+        settings.placed = place.map(|(path, delivery)| (path.into(), delivery)).into();
+        let files = [
+            "assets/a.png",
+            "assets/ui/b.png",
+            "assets/ui/b.png.meta",
+            "assets/ui/big.png",
+            "assets/ui/big.png.meta",
+            "assets/uis.png",
+        ];
+        let mut placed = Placed::new(&settings, &files.map(PathBuf::from).into());
+        let names = |files: &BTreeSet<PathBuf>| -> Vec<String> {
+            let files = files.iter().map(|path| path.to_string_lossy().into_owned());
+            files.collect()
+        };
+        assert_eq!(names(&placed.packed), ["assets/a.png", "assets/uis.png"]);
+        assert_eq!(
+            names(&placed.embedded),
+            ["assets/ui/b.png", "assets/ui/b.png.meta"]
+        );
+        assert_eq!(
+            names(&placed.files),
+            ["assets/ui/big.png", "assets/ui/big.png.meta"]
+        );
+        placed.add_settings(settings.assets);
+        assert!(placed.files.contains(Path::new(PROJECT_FILE)));
+        placed.files.clear();
+        placed.add_settings(settings.assets);
+        assert!(placed.packed.contains(Path::new(PROJECT_FILE)));
     }
 
     #[test]

@@ -123,7 +123,7 @@ Code: [title_bar.rs](src/ui/title_bar.rs), [window_frame.rs](src/ui/window_frame
 
 ### M2. Scene documents
 
-- [x] Several scenes open at once, in Bevy's `.scn.ron` world format.
+- [x] Several scenes open at once, in Bevy's world format.
 - [x] Saving goes through a temporary file, so a failed save cannot damage the original.
 - [x] Saving checks whether the file changed on disk in the meantime.
 - [x] Hierarchy and component data are validated before a scene opens.
@@ -405,7 +405,7 @@ changing a value.
 
 - [x] Create, edit, preview and save materials, and assign them by dragging. Bevy 0.20 has no file
   format for standard materials, so they are saved as
-  [`.mat.ron`](docs/project-integration.md#materials) files.
+  [`.mat`](docs/project-integration.md#materials) files.
 - [x] Create and edit assets of the game's own types, in
   [files](docs/project-integration.md#asset-files) with one line of registration.
 - [x] Import several files or folders at once, including by dropping them on the window. Wayland
@@ -499,6 +499,7 @@ Code: [clip.rs](crates/bevy_editor_runtime/src/clip.rs),
 - [ ] Export for the web and mobile.
 - [x] Include only the assets the game uses, with the textures of materials and models compressed
   (BC7).
+- [x] Store the assets of an exported game as files, in a pack or in the program, also mixed by folder.
 - [x] Export from the command line for CI.
 - [ ] Installable editor releases. The workflow `release.yml` builds them, but has not run yet.
 - [x] Show changed files from Git, and merge scenes field by field.
@@ -589,7 +590,7 @@ Every Bevy release:
 
 | | Question | Recommendation | Needed before |
 | --- | --- | --- | --- |
-| D1 | Which scene format? | Keep `.scn.ron` for now behind one module, and move to `.bsn` when Bevy can both read and write it. | M19 |
+| D1 | Which scene format? | Files are named `.bsn`, and `bsn!` can include them. They keep the RON of `DynamicWorld` for now, behind one module, and move to the BSN syntax when Bevy can both read and write it. | M19 |
 | D2 | Stay independent, or join Jackdaw or the official effort? | Decided on 2026-12-30: stay independent. Bevy's own inspector may still be used for the running game, see M17. | M16, M17 |
 | D3 | How does the editor learn about game types? | Keep compiling the game into the editor for editing, and talk to the running game over its standard input and output. Bevy's remote protocol would need a network port and an extra dependency in the game. | M17 |
 | D4 | Which kind of game comes first? | 3D, because every viewport tool so far is 3D. | M18 |

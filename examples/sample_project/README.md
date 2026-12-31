@@ -12,7 +12,7 @@ The project is one binary with three plugins. The editor is an optional feature,
 - `SampleEditor` adds the **Sample Tools** panel and a custom `Health` editor (`src/editor.rs`).
 - `SampleRuntime` hosts the simulation and the game camera (`src/lib.rs`).
 
-- `cargo run -p sample_project` runs the game and loads `assets/scenes/main.scn.ron`.
+- `cargo run -p sample_project` runs the game and loads `assets/scenes/main.bsn`.
 - `cargo run -p sample_project -- --editor` opens the editor on this project.
 - The editor's **Play** button runs the same binary without `--editor`.
 
@@ -23,7 +23,7 @@ In the editor, open the **Assets** pane to browse:
 | **Project Assets** | `models/low-poly-dragon.gltf`, `models/fox.glb`, `animations/`, `textures/stone-checker.png` |
 | **Embedded Assets (read-only)** → `sample_project` | `textures/team-banner.png`, `audio/notification.ogg` |
 
-`scenes/animation.scn.ron` shows animations: a door that opens with a clip, and a fox that stands, walks and
+`scenes/animation.bsn` shows animations: a door that opens with a clip, and a fox that stands, walks and
 runs with an animator, with footsteps that raise dust. Credits for the fox are in
 [CREDITS.md](../../CREDITS.md).
 

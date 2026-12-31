@@ -888,9 +888,7 @@ fn entry_button(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
 fn entry_action(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
     match &entry.kind {
         EntryKind::Folder(folder) => Some(Box::new(folder_button(folder.clone(), false))),
-        EntryKind::File(path)
-            if entry.name.ends_with(".scn.ron") || entry.name.ends_with(".scn") =>
-        {
+        EntryKind::File(path) if crate::project_assets::is_scene(path.path()) => {
             let asset = SceneAsset::Dynamic(path.clone());
             let path = AssetTarget(path.clone());
             Some(Box::new(

@@ -654,7 +654,7 @@ pub(crate) fn new_variant(world: &mut World) {
     let base = world.resource::<super::AssetSelection>().path().cloned();
     let name = base.as_ref().and_then(|base| {
         let name = base.path().file_name()?.to_str()?;
-        name.strip_suffix(".scn.ron").map(ToOwned::to_owned)
+        name.strip_suffix(".bsn").map(ToOwned::to_owned)
     });
     let Some((base, name)) = base.zip(name) else {
         return crate::dialog::message(world, ERROR, "Select a scene file in the Assets panel.");
@@ -690,14 +690,14 @@ fn save_scene(
     let picker = rfd::AsyncFileDialog::new()
         .set_title(title)
         .set_directory(&root)
-        .set_file_name(format!("{name}.scn.ron"))
-        .add_filter("Bevy scene", &["scn.ron"]);
+        .set_file_name(format!("{name}.bsn"))
+        .add_filter("Bevy scene", &["bsn"]);
     crate::dialog::save_file(world, picker, move |world, path| {
         let Some(mut path) = path else {
             return;
         };
-        if !path.to_string_lossy().ends_with(".scn.ron") {
-            path.as_mut_os_string().push(".scn.ron");
+        if !path.to_string_lossy().ends_with(".bsn") {
+            path.as_mut_os_string().push(".bsn");
         }
         let result = (|| {
             let relative = relative_to(&root, &path)?;

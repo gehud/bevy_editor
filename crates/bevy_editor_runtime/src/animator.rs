@@ -15,12 +15,12 @@ use crate::{
     clip::{BakedClips, ClipSource, animated_root, connect_targets},
 };
 
-pub const ANIMATOR_EXTENSION: &str = "animator.ron";
+pub const ANIMATOR_EXTENSION: &str = "animator";
 
 /// Bevy has 64 mask groups.
 const MAX_LAYERS: usize = 64;
 
-/// Chooses and blends animations, in an `.animator.ron` file. Use it with an [`AnimatorPlayer`].
+/// Chooses and blends animations, in an `.animator` file. Use it with an [`AnimatorPlayer`].
 #[derive(Asset, Reflect, Clone, Debug, Default, PartialEq)]
 #[reflect(Default, Clone, PartialEq)]
 pub struct Animator {

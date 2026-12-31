@@ -1006,6 +1006,7 @@ dependencies = [
  "bevy",
  "bevy_editor_runtime",
  "bevy_ui_svg",
+ "blake3",
  "ctt",
  "image",
  "percent-encoding",

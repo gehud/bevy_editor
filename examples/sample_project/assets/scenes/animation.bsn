@@ -28,7 +28,7 @@
       components: {
         "bevy_ecs::name::Name": "Gate",
         "bevy_transform::components::transform::Transform": (translation: (-2.0, 0.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
-        "bevy_editor_runtime::clip::ClipPlayer": (clip: Clip(Path("project://animations/door.clip.ron")), playing: true, repeat: true, speed: 1.0),
+        "bevy_editor_runtime::clip::ClipPlayer": (clip: Clip(Path("project://animations/door.clip")), playing: true, repeat: true, speed: 1.0),
         "bevy_camera::visibility::Visibility": Inherited,
         "bevy_ecs::hierarchy::Children": ([5, 6, 7, 8, 10]),
       },
@@ -91,7 +91,7 @@
         "bevy_ecs::name::Name": "Fox",
         "bevy_transform::components::transform::Transform": (translation: (1.6, 0.0, 0.6), rotation: (0.0, 0.258819, 0.0, 0.965926), scale: (0.018, 0.018, 0.018)),
         "bevy_world_serialization::components::WorldAssetRoot": (Path("project://models/fox.glb#Scene0")),
-        "bevy_editor_runtime::animator::AnimatorPlayer": (animator: Path("project://animations/fox.animator.ron"), parameters: []),
+        "bevy_editor_runtime::animator::AnimatorPlayer": (animator: Path("project://animations/fox.animator"), parameters: []),
         "sample_project::scene::Pace": (fastest: 3.0),
       },
     ),

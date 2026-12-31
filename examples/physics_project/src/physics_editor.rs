@@ -146,7 +146,7 @@ fn import_level(file: &Path, output: &Path) -> Result<(), ImportError> {
     }
     let name = file.file_stem().ok_or("The file has no name")?;
     let scene = format!("(\n  resources: {{}},\n  entities: {{{objects}\n  }},\n)\n");
-    let target = Path::new(name).with_extension("scn.ron");
+    let target = Path::new(name).with_extension("bsn");
     fs::write(output.join(target), scene)?;
     Ok(())
 }
@@ -164,7 +164,7 @@ mod tests {
         fs::create_dir(&assets).unwrap();
         let level = Path::new(env!("CARGO_MANIFEST_DIR")).join("levels/first.level");
         import_level(&level, &assets).unwrap();
-        let scene = fs::read_to_string(assets.join("first.scn.ron")).unwrap();
+        let scene = fs::read_to_string(assets.join("first.bsn")).unwrap();
         assert_eq!(scene.matches("RigidBody").count(), 21);
 
         let app = bevy_editor::game_runtime::check::headless_app(

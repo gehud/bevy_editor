@@ -294,8 +294,8 @@ fn reopening_workspace_restores_saved_health_edit_tabs_and_dock() {
 
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("workspace.ron");
-    let scene = folder.path().join("health.scn.ron");
-    let other = folder.path().join("other.scn.ron");
+    let scene = folder.path().join("health.bsn");
+    let other = folder.path().join("other.bsn");
     let mut app = setup(&path);
     let world = app.world_mut();
     world.spawn((Transform::IDENTITY, Health::default()));

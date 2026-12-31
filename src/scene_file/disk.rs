@@ -165,8 +165,8 @@ mod tests {
     #[test]
     fn external_changes_are_reported_once_and_reload_in_place() {
         let files = tempfile::tempdir().unwrap();
-        let first = files.path().join("first.scn.ron");
-        let second = files.path().join("second.scn.ron");
+        let first = files.path().join("first.bsn");
+        let second = files.path().join("second.bsn");
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), SceneFilePlugin))
             .init_resource::<WorldInstanceSpawner>()

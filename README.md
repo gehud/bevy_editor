@@ -9,7 +9,7 @@ early stage. Keep your scenes under version control.
 
 ## What it does
 
-- Edits 3D scenes in Bevy's `.scn.ron` format, with undo, crash recovery and several scenes open.
+- Edits 3D scenes in `.bsn` files that `bsn!` can include, with undo, crash recovery and several scenes open.
 - Shows and edits any reflected component, including the ones from your game.
 - Imports files and folders, and updates references when you move or rename assets.
 - Shows where an asset is used, and which assets are unused or missing.
@@ -17,7 +17,8 @@ early stage. Keep your scenes under version control.
 - Animates any field with clips on a timeline, and characters with a graph of states and blends.
 - Reuses scenes inside other scenes, with overrides for each instance.
 - Runs the game in its own process with **Play**.
-- Creates projects from templates, and exports them as a zip file for players.
+- Creates projects from templates, and exports them for players, with assets as files, in a pack or in the
+  program.
 - Shows changed files from Git, and merges scenes that two branches changed.
 - Can be extended with your own panels, commands, component editors and viewport tools.
 

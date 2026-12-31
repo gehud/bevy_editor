@@ -12,8 +12,10 @@ use bevy::{
 };
 
 use crate::{
-    animation, instance, overrides,
-    project::{ProjectResult, ProjectSettings, register_asset_sources},
+    animation,
+    files::GameFiles,
+    instance, overrides,
+    project::{ProjectResult, ProjectSettings},
     scene, session,
 };
 
@@ -81,22 +83,32 @@ fn take_screenshot(
     }
 }
 
-/// The folder with the settings and assets of an exported game: next to the program, or in the
-/// resources of an app on macOS.
+/// The folder with the files of an exported game: next to the program, or in the resources of an app
+/// on macOS.
 fn installed_root(program: &Path) -> Option<PathBuf> {
     let folder = program.parent()?;
     [folder.to_owned(), folder.with_file_name("Resources")]
         .into_iter()
-        .find(|folder| folder.join(crate::project::PROJECT_FILE).is_file())
+        .find(|folder| GameFiles::is_exported(folder))
 }
 
-/// The folder to load the game from. `project` is the one of the source code.
-pub(crate) fn find_root(project: &Path) -> std::io::Result<PathBuf> {
-    env::var_os(PROJECT_ENV)
-        .map(PathBuf::from)
-        .or(installed_root(&env::current_exe()?))
-        .unwrap_or_else(|| project.to_owned())
-        .canonicalize()
+/// The folder to load the game from, and the files in it. `project` is the one of the source code.
+pub(crate) fn find_files(project: &Path) -> std::io::Result<(PathBuf, GameFiles)> {
+    let program = env::current_exe()?;
+    if env::var_os(PROJECT_ENV).is_none() {
+        let embedded = || program.parent().filter(|_| GameFiles::has_embedded());
+        let folder = installed_root(&program).or_else(|| embedded().map(Path::to_owned));
+        if let Some(folder) = folder {
+            let folder = folder.canonicalize()?;
+            let files = GameFiles::exported(&folder)?;
+            return Ok((folder, files));
+        }
+    }
+    let folder = env::var_os(PROJECT_ENV)
+        .map_or_else(|| project.to_owned(), PathBuf::from)
+        .canonicalize()?;
+    let files = GameFiles::folder(&folder);
+    Ok((folder, files))
 }
 
 /// Installs Bevy's default plugins, the project's asset mappings and the startup scene.
@@ -104,15 +116,14 @@ pub(crate) fn find_root(project: &Path) -> std::io::Result<PathBuf> {
 /// this function. The startup scene loads after Startup, so procedural handles can be populated
 /// there.
 pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()> {
-    let root = find_root(root.as_ref())?;
-    let settings = ProjectSettings::load(&root)?;
+    let (root, files) = find_files(root.as_ref())?;
+    let settings = ProjectSettings::load_from(&files)?;
     let scene = env::var_os(session::SCENE_ENV)
-        .map(Into::into)
+        .map(PathBuf::from)
         .or_else(|| settings.startup_scene.clone())
-        .map(|path: PathBuf| root.join(path))
         .ok_or("Set a startup scene in bevy-editor.ron")?;
 
-    register_asset_sources(app, &root, &settings);
+    files.register_sources(app, &settings);
     let asset_root = root.join(&settings.asset_roots[crate::project::PROJECT_ASSET_SOURCE]);
     app.add_plugins(
         DefaultPlugins.set(AssetPlugin {
@@ -150,7 +161,11 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
         app.add_systems(Update, take_screenshot);
     }
     app.add_systems(PostStartup, move |world: &mut World| {
-        if let Err(error) = scene::load_game_scene(world, &scene) {
+        if let Err(error) = files
+            .read(&scene)
+            .map_err(Into::into)
+            .and_then(|bytes| scene::load_game_scene(world, &bytes))
+        {
             error!("Could not load {}: {error}", scene.display());
             world.insert_resource(SceneLoadFailed);
             world.write_message(AppExit::error());

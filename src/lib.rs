@@ -35,6 +35,7 @@ mod scene_selection;
 mod source_code;
 mod start;
 mod ui;
+mod upgrade;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -90,6 +91,17 @@ impl Plugin for EditorPlugin {
             match project::ProjectSettings::load(root) {
                 Ok(settings) => {
                     project::register_asset_sources(app, root, &settings);
+                    if upgrade::has_old_files(root, &settings) {
+                        console::report(
+                            app.world_mut(),
+                            format!(
+                                "Some scenes or assets have file names of an older version, such as \
+                                 .scn.ron, and are not found. Close the editor and run: \
+                                 bevy_editor upgrade {:?}",
+                                root.display()
+                            ),
+                        );
+                    }
                     app.insert_resource(settings);
                 }
                 Err(err) => console::report(

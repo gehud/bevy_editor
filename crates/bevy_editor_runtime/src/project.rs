@@ -2,10 +2,11 @@
 
 use std::{
     collections::BTreeMap,
-    fs, io,
+    io,
     path::{Component, Path, PathBuf},
 };
 
+use crate::files::GameFiles;
 use bevy::{
     asset::io::{AssetSourceBuilder, file::FileAssetReader},
     prelude::*,
@@ -44,10 +45,26 @@ pub struct ProjectSettings {
     pub extensions: BTreeMap<String, Box<RawValue>>,
 }
 
+/// How an exported game stores assets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Delivery {
+    /// As files in folders, next to the program.
+    #[default]
+    Files,
+    /// In one file next to the program.
+    Packed,
+    /// In the program itself.
+    Embedded,
+}
+
 /// What an exported game contains.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExportSettings {
+    /// How the game stores its assets and settings.
+    pub assets: Delivery,
+    /// Files and folders that it stores in another way, relative to the project.
+    pub placed: BTreeMap<PathBuf, Delivery>,
     /// The name of the exported files. The name of the package if absent.
     pub name: Option<String>,
     /// Files and folders that the game loads in a way that the editor does not find, relative to
@@ -62,11 +79,23 @@ pub struct ExportSettings {
 impl Default for ExportSettings {
     fn default() -> Self {
         Self {
+            assets: Delivery::default(),
+            placed: BTreeMap::new(),
             name: None,
             include: Vec::new(),
             all_assets: false,
             compress_textures: true,
         }
+    }
+}
+
+impl ExportSettings {
+    /// How the game stores a file. The path is relative to the project.
+    pub fn delivery(&self, path: &Path) -> Delivery {
+        path.ancestors()
+            .find_map(|path| self.placed.get(path))
+            .copied()
+            .unwrap_or(self.assets)
     }
 }
 
@@ -105,7 +134,11 @@ impl ProjectSettings {
     }
 
     pub fn load(root: &Path) -> ProjectResult<Self> {
-        let settings: Self = match fs::read(root.join(PROJECT_FILE)) {
+        Self::load_from(&GameFiles::folder(root))
+    }
+
+    pub fn load_from(files: &GameFiles) -> ProjectResult<Self> {
+        let settings: Self = match files.read(Path::new(PROJECT_FILE)) {
             Ok(bytes) => ron::de::from_bytes(&bytes)?,
             Err(err) if err.kind() == io::ErrorKind::NotFound => Self::default(),
             Err(err) => return Err(err.into()),
@@ -142,7 +175,13 @@ impl ProjectSettings {
         {
             return Err("The startup scene must be relative to the project folder.".into());
         }
-        if let Some(path) = self.export.include.iter().find(|path| !relative_path(path)) {
+        if let Some(path) = self
+            .export
+            .include
+            .iter()
+            .chain(self.export.placed.keys())
+            .find(|path| !relative_path(path))
+        {
             let path = path.display();
             return Err(format!("{path} to export must be relative to the project folder.").into());
         }

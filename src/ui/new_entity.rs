@@ -217,7 +217,7 @@ mod tests {
             add(world, preset);
             assert!(world.resource::<Selection>().primary().is_some());
         }
-        let path = files.path().join("presets.scn.ron");
+        let path = files.path().join("presets.bsn");
         save_tab(world, &path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         for preset in PRESETS {
@@ -227,8 +227,8 @@ mod tests {
             step_history(world, false);
         }
         assert!(world.resource::<Selection>().entities().is_empty());
-        std::fs::copy(&path, files.path().join("copy.scn.ron")).unwrap();
-        try_open_tab(world, &files.path().join("copy.scn.ron")).unwrap();
+        std::fs::copy(&path, files.path().join("copy.bsn")).unwrap();
+        try_open_tab(world, &files.path().join("copy.bsn")).unwrap();
         assert_eq!(
             world
                 .resource::<crate::scene_edit::RootOrder>()

@@ -916,8 +916,8 @@ pub(in crate::ui) fn create_scene_asset(_: On<Activate>, mut commands: Commands)
         path: &Path,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let path = asset_file(root, &relative_to(root, path)?)?;
-        if !path.to_string_lossy().ends_with(".scn.ron") {
-            return Err("Give the scene a .scn.ron extension".into());
+        if !path.to_string_lossy().ends_with(".bsn") {
+            return Err("Give the scene a .bsn extension".into());
         }
         create_scene(world, &path)?;
         crate::scene_file::open_tab(world, &path);
@@ -932,8 +932,8 @@ pub(in crate::ui) fn create_scene_asset(_: On<Activate>, mut commands: Commands)
         let picker = rfd::AsyncFileDialog::new()
             .set_title("Create reusable scene")
             .set_directory(&root)
-            .set_file_name("New Scene.scn.ron")
-            .add_filter("Bevy scene", &["scn.ron"]);
+            .set_file_name("New Scene.bsn")
+            .add_filter("Bevy scene", &["bsn"]);
         crate::dialog::save_file(world, picker, move |world, path| {
             if let Some(path) = path
                 && let Err(error) = create(world, &root, &path)

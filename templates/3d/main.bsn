@@ -20,7 +20,7 @@
         "bevy_ecs::name::Name": "Ground",
         "bevy_transform::components::transform::Transform": (translation: (0.0, 0.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
         "bevy_mesh::components::Mesh3d": (Uuid("6d1c0a52-3f0e-4a43-9c1f-2f6d1b7e0003")),
-        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Path("project://materials/ground.mat.ron")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Path("project://materials/ground.mat")),
       },
     ),
     4: (
@@ -28,7 +28,7 @@
         "bevy_ecs::name::Name": "Player",
         "bevy_transform::components::transform::Transform": (translation: (0.0, 1.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
         "bevy_mesh::components::Mesh3d": (Uuid("6d1c0a52-3f0e-4a43-9c1f-2f6d1b7e0005")),
-        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Path("project://materials/player.mat.ron")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Path("project://materials/player.mat")),
         "{{crate}}::game::Player": (speed: 5.0),
       },
     ),

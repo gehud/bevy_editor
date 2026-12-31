@@ -35,7 +35,7 @@ mod tests {
             ProjectSettings::default()
         );
         let mut settings = ProjectSettings {
-            startup_scene: Some("assets/main.scn.ron".into()),
+            startup_scene: Some("assets/main.bsn".into()),
             ..default()
         };
         settings.asset_roots.insert("shared".into(), "art".into());
@@ -61,7 +61,7 @@ mod tests {
         settings.asset_roots.clear();
         assert!(settings.validate().is_err());
         let settings = ProjectSettings {
-            startup_scene: Some("/tmp/main.scn.ron".into()),
+            startup_scene: Some("/tmp/main.bsn".into()),
             ..default()
         };
         assert!(settings.validate().is_err());

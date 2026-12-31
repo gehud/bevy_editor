@@ -14,8 +14,8 @@
             parameter: "speed",
             clips: [
               (at: 0.0, clip: Imported(Path("project://models/fox.glb#Animation0"))),
-              (at: 1.0, clip: Clip(Path("project://animations/fox-walk.clip.ron"))),
-              (at: 3.0, clip: Clip(Path("project://animations/fox-run.clip.ron"))),
+              (at: 1.0, clip: Clip(Path("project://animations/fox-walk.clip"))),
+              (at: 3.0, clip: Clip(Path("project://animations/fox-run.clip"))),
             ],
           ),
           position: (40.0, 60.0),

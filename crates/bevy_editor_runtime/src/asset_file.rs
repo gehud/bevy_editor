@@ -38,8 +38,8 @@ impl<T: Asset + Reflect + FromReflect + Typed + GetTypeRegistration + Default> F
 
 /// Saves assets of the game's own types in files that the editor creates and edits.
 pub trait AssetFileExt {
-    /// Files that end with `.` and `extension` hold a `T`, for example `"weapon.ron"` for
-    /// `sword.weapon.ron`.
+    /// Files that end with `.` and `extension` hold a `T`, for example `"weapon"` for
+    /// `sword.weapon`.
     ///
     /// This replaces `init_asset`, `register_asset_reflect` and an asset loader. Call it in the
     /// project's shared plugin, once for each type.
@@ -67,8 +67,9 @@ pub(crate) fn register<T: FileAsset>(app: &mut App, file: AssetFile) {
     let extension = file.extension;
     assert!(
         !extension.starts_with('.')
-            && !["", "ron", "meta", "scn", "scn.ron", "gltf", "glb"].contains(&extension),
-        "\"{extension}\" cannot be the extension of an asset file. Use one like \"weapon.ron\"."
+            && !extension.ends_with(".ron")
+            && !["", "ron", "meta", "bsn", "gltf", "glb"].contains(&extension),
+        "\"{extension}\" cannot be the extension of an asset file. Use one like \"weapon\"."
     );
     app.register_type::<T>().register_type::<AssetDraft<T>>();
     let registry = app.world().resource::<AppTypeRegistry>().clone();
@@ -212,7 +213,6 @@ impl AssetFile {
             return path.to_owned();
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let name = name.strip_suffix(".ron").unwrap_or(&name);
         path.with_file_name(format!("{name}.{}", self.extension))
     }
 
@@ -537,8 +537,8 @@ mod tests {
                 ..default()
             },
         ))
-        .register_asset_file::<Weapon>("weapon.ron")
-        .register_asset_file::<Mood>("mood.ron");
+        .register_asset_file::<Weapon>("weapon")
+        .register_asset_file::<Mood>("mood");
         app
     }
 
@@ -561,14 +561,14 @@ mod tests {
         let weapon = Weapon {
             effects: vec![Effect::Burn { seconds: 2.5 }],
             prices: HashMap::default(),
-            next: Some(server.load("axe.weapon.ron")),
+            next: Some(server.load("axe.weapon")),
             ..default()
         };
         let text = format.encode(&registry, &weapon).unwrap();
         assert_eq!(
             text,
             "// bevy_editor_asset_version 1\n(\n    effects: [\n        Burn(seconds: 2.5),\n    \
-             ],\n    prices: {},\n    next: Some(Path(\"axe.weapon.ron\")),\n)\n"
+             ],\n    prices: {},\n    next: Some(Path(\"axe.weapon\")),\n)\n"
         );
         let read = format
             .load(&registry, text.as_bytes(), &mut server)
@@ -600,15 +600,15 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let write = |name: &str, text| std::fs::write(folder.path().join(name), text).unwrap();
         write(
-            "axe.weapon.ron",
-            "(damage: 5.0, next: Some(Path(\"bow.weapon.ron\")))",
+            "axe.weapon",
+            "(damage: 5.0, next: Some(Path(\"bow.weapon\")))",
         );
-        write("bow.weapon.ron", "(damage: 2.0)");
-        write("orc.mood.ron", "Angry(9)");
+        write("bow.weapon", "(damage: 2.0)");
+        write("orc.mood", "Angry(9)");
         let mut app = app(folder.path());
         let server = app.world().resource::<AssetServer>().clone();
-        let axe: Handle<Weapon> = server.load("axe.weapon.ron");
-        let untyped = server.load_builder().load_untyped("orc.mood.ron");
+        let axe: Handle<Weapon> = server.load("axe.weapon");
+        let untyped = server.load_builder().load_untyped("orc.mood");
         let start = std::time::Instant::now();
         while !(server.is_loaded_with_dependencies(&axe)
             && server.is_loaded_with_dependencies(&untyped))
@@ -627,14 +627,14 @@ mod tests {
         let registry = app.world().resource::<AppTypeRegistry>().read();
         let find =
             |name: &str| AssetFile::find(&registry, Path::new(name)).map(|file| file.type_id);
-        assert_eq!(find("a/b.c.weapon.ron"), Some(TypeId::of::<Weapon>()));
-        assert_eq!(find("a/.weapon.ron"), None);
-        assert_eq!(find("a/myweapon.ron"), None);
+        assert_eq!(find("a/b.c.weapon"), Some(TypeId::of::<Weapon>()));
+        assert_eq!(find("a/.weapon"), None);
+        assert_eq!(find("a/myweapon"), None);
         let format = file::<Weapon>(&app);
-        for name in ["a/sword", "a/sword.ron", "a/sword.weapon.ron"] {
+        for name in ["a/sword", "a/sword.weapon"] {
             assert_eq!(
                 format.with_extension(Path::new(name)),
-                Path::new("a/sword.weapon.ron")
+                Path::new("a/sword.weapon")
             );
         }
     }
@@ -644,6 +644,6 @@ mod tests {
     fn two_types_cannot_share_an_extension() {
         #[derive(Asset, Reflect, Default)]
         struct Other;
-        app(Path::new("assets")).register_asset_file::<Other>("weapon.ron");
+        app(Path::new("assets")).register_asset_file::<Other>("weapon");
     }
 }

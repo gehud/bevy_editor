@@ -130,7 +130,7 @@ mod tests {
                 MeshMaterial3d::<StandardMaterial>::default(),
             ))
             .id();
-        let path = || AssetPath::from("project://gold.mat.ron");
+        let path = || AssetPath::from("project://gold.mat");
         assign(world, part, path()).unwrap();
         let materials = world.get::<ModelMaterials>(model).unwrap();
         assert_eq!(materials.0["Scales"].path(), Some(&path()));
@@ -200,7 +200,7 @@ mod tests {
         let root = folder.path().canonicalize().unwrap();
         let assets = root.join("assets");
         fs::create_dir_all(&assets).unwrap();
-        for name in ["old.mat.ron", "gold.mat.ron"] {
+        for name in ["old.mat", "gold.mat"] {
             fs::write(assets.join(name), "(metallic: 0.5)").unwrap();
         }
         let mut app = app(&root);
@@ -210,27 +210,25 @@ mod tests {
         ))
         .insert_resource(ProjectRoot(root.clone()));
         let world = app.world_mut();
-        let old = world
-            .resource::<AssetServer>()
-            .load("project://old.mat.ron");
+        let old = world.resource::<AssetServer>().load("project://old.mat");
         world.spawn((
             Name::new("Crate"),
             Transform::default(),
             MeshMaterial3d::<StandardMaterial>(old),
         ));
-        save_tab(world, &assets.join("crate.scn.ron")).unwrap();
+        save_tab(world, &assets.join("crate.bsn")).unwrap();
         close_all(world);
-        SceneAsset::Dynamic("project://crate.scn.ron".into())
+        SceneAsset::Dynamic("project://crate.bsn".into())
             .instantiate(world, None, Vec3::ZERO)
             .unwrap();
 
         let object = child(&mut app);
         assert_eq!(
             material(&mut app, object).as_deref(),
-            Some("project://old.mat.ron")
+            Some("project://old.mat")
         );
-        assign(app.world_mut(), object, "project://gold.mat.ron".into()).unwrap();
-        let gold = Some("project://gold.mat.ron");
+        assign(app.world_mut(), object, "project://gold.mat".into()).unwrap();
+        let gold = Some("project://gold.mat");
         assert_eq!(material(&mut app, object).as_deref(), gold);
         step_history(app.world_mut(), false);
         assert_ne!(material(&mut app, object).as_deref(), gold);
@@ -238,11 +236,11 @@ mod tests {
         assert_eq!(material(&mut app, object).as_deref(), gold);
 
         let world = app.world_mut();
-        let level = assets.join("level.scn.ron");
+        let level = assets.join("level.bsn");
         save_tab(world, &level).unwrap();
         let change = AssetChangeContext::capture(world)
             .unwrap()
-            .prepare(&[("gold.mat.ron".into(), Some("brass.mat.ron".into()))])
+            .prepare(&[("gold.mat".into(), Some("brass.mat".into()))])
             .unwrap();
         assert_eq!(change.documents, std::slice::from_ref(&level));
         change.commit(world).unwrap();
@@ -251,7 +249,7 @@ mod tests {
         let object = child(&mut app);
         assert_eq!(
             material(&mut app, object).as_deref(),
-            Some("project://brass.mat.ron")
+            Some("project://brass.mat")
         );
         let world = app.world_mut();
         let mut overrides = world.query::<&InstanceOverrides>();
@@ -263,9 +261,9 @@ mod tests {
             1
         );
 
-        fs::remove_file(assets.join("brass.mat.ron")).unwrap();
+        fs::remove_file(assets.join("brass.mat")).unwrap();
         let (_, found) = bevy_editor_runtime::check::check_scenes(world, &root).unwrap();
         let problems: Vec<_> = found.iter().flat_map(|scene| &scene.problems).collect();
-        assert_eq!(problems, ["Missing asset project://brass.mat.ron"]);
+        assert_eq!(problems, ["Missing asset project://brass.mat"]);
     }
 }

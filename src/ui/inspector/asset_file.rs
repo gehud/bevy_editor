@@ -183,7 +183,7 @@ pub(crate) fn new_asset(world: &mut World) {
                 world,
                 &format!(
                     "The project registers {name} without a file format. In its shared plugin, \
-                     call register_asset_file::<{name}>(\"{}.ron\") or use another \
+                     call register_asset_file::<{name}>(\"{}\") or use another \
                      extension.",
                     name.to_lowercase()
                 ),
@@ -324,7 +324,7 @@ mod tests {
             .register_asset_reflect::<StandardMaterial>()
             .init_asset::<Unsaved>()
             .register_asset_reflect::<Unsaved>()
-            .register_asset_file::<Weapon>("weapon.ron");
+            .register_asset_file::<Weapon>("weapon");
         bevy_editor_runtime::material::register(&mut app);
         let kinds = asset_kinds(&app.world().resource::<AppTypeRegistry>().read());
         let names: Vec<_> = kinds

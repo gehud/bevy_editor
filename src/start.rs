@@ -1,4 +1,4 @@
-//! The program without a project: the start screen, and the commands `new` and `add`.
+//! The program without a project: the start screen, and the commands `new`, `add` and `upgrade`.
 
 use std::{
     env, fs,
@@ -27,6 +27,7 @@ Bevy Editor
 bevy_editor                              open the start screen
 bevy_editor new <folder> [--template T]  create a project: 3d, 2d or empty
 bevy_editor add <folder>                 add the editor to an existing game
+bevy_editor upgrade <folder>             give the files of an older project their current names
 bevy_editor open <folder>                build a project and open it in the editor
 bevy_editor --demo                       open the editor without a project
 ";
@@ -47,6 +48,8 @@ pub fn run_standalone() -> AppExit {
         ["add", folder] => Source::current()
             .and_then(|source| create::add(Path::new(folder), &source))
             .map(|left| println!("Added the editor to Cargo.toml.\n\n{left}")),
+        ["upgrade", folder] => crate::upgrade::upgrade(Path::new(folder))
+            .map(|report| println!("{}", report.join("\n"))),
         ["open", folder] => match project_folder(Path::new(folder)) {
             Ok(folder) => return start_screen(Some(folder)),
             Err(error) => Err(error),

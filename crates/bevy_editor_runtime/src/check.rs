@@ -1,14 +1,13 @@
 //! Finds problems in all scenes of a project, in the editor or from the command line.
 
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
 use bevy::{
     app::PluginGroup,
     prelude::*,
-    reflect::TypeRegistry,
     render::{
         RenderPlugin,
         settings::{RenderCreation, WgpuSettings},
@@ -20,11 +19,10 @@ use bevy::{
 use crate::{
     asset_file::AssetFile,
     compat::{MissingComponents, PathCollector},
+    files::GameFiles,
+    loader::SCENE_EXTENSION,
     overrides::InstanceOverrides,
-    project::{
-        PROJECT_ASSET_SOURCE, ProjectResult, ProjectSettings, is_other_project,
-        register_asset_sources,
-    },
+    project::{PROJECT_ASSET_SOURCE, ProjectResult, ProjectSettings},
     scene::{attach_overrides, decode_with, register_scene_loader},
 };
 
@@ -39,26 +37,29 @@ pub struct SceneProblems {
 
 /// Reads every scene and asset file in the project. Returns the number of files and those with problems.
 pub fn check_scenes(world: &World, root: &Path) -> io::Result<(usize, Vec<SceneProblems>)> {
+    check_files(world, &GameFiles::folder(root))
+}
+
+pub fn check_files(world: &World, files: &GameFiles) -> io::Result<(usize, Vec<SceneProblems>)> {
     let settings = world
         .get_resource::<ProjectSettings>()
         .cloned()
         .unwrap_or_default();
-    let mut scenes = Vec::new();
     let registry = world.resource::<AppTypeRegistry>();
-    find_scenes(root, &registry.read(), &mut scenes)?;
-    scenes.sort();
+    let mut scenes = files.list()?;
+    scenes.retain(|path| is_scene(path) || AssetFile::find(&registry.read(), path).is_some());
     let mut found = Vec::new();
     for path in &scenes {
-        let bytes = fs::read(path)?;
+        let bytes = files.read(path)?;
         let file = AssetFile::find(&registry.read(), path);
         let problems = if let Some(file) = file {
-            check_asset(world, &file, root, &settings, &bytes)
+            check_asset(world, &file, files, &settings, &bytes)
         } else {
-            check(world, root, &settings, &bytes)
+            check(world, files, &settings, &bytes)
         };
         if !problems.is_empty() {
             found.push(SceneProblems {
-                path: path.strip_prefix(root).unwrap_or(path).to_owned(),
+                path: path.clone(),
                 problems,
             });
         }
@@ -66,7 +67,12 @@ pub fn check_scenes(world: &World, root: &Path) -> io::Result<(usize, Vec<SceneP
     Ok((scenes.len(), found))
 }
 
-fn check(world: &World, root: &Path, settings: &ProjectSettings, bytes: &[u8]) -> Vec<String> {
+fn check(
+    world: &World,
+    files: &GameFiles,
+    settings: &ProjectSettings,
+    bytes: &[u8],
+) -> Vec<String> {
     let registry = world.resource::<AppTypeRegistry>();
     let mut paths = PathCollector::default();
     let mut scene = match decode_with(registry, bytes, &mut paths) {
@@ -106,27 +112,27 @@ fn check(world: &World, root: &Path, settings: &ProjectSettings, bytes: &[u8]) -
             ));
         }
     }
-    problems.extend(missing_assets(root, settings, paths));
+    problems.extend(missing_assets(files, settings, paths));
     problems
 }
 
 fn check_asset(
     world: &World,
     file: &AssetFile,
-    root: &Path,
+    files: &GameFiles,
     settings: &ProjectSettings,
     bytes: &[u8],
 ) -> Vec<String> {
     let mut paths = PathCollector::default();
     let registry = world.resource::<AppTypeRegistry>().read();
     match file.decode(&registry, bytes, &mut paths) {
-        Ok(_) => missing_assets(root, settings, paths),
+        Ok(_) => missing_assets(files, settings, paths),
         Err(error) => vec![error],
     }
 }
 
 fn missing_assets(
-    root: &Path,
+    files: &GameFiles,
     settings: &ProjectSettings,
     mut paths: PathCollector,
 ) -> Vec<String> {
@@ -136,7 +142,7 @@ fn missing_assets(
     for path in paths.0 {
         let source = path.source().as_str().unwrap_or(PROJECT_ASSET_SOURCE);
         if let Some(folder) = settings.asset_roots.get(source)
-            && !root.join(folder).join(path.path()).is_file()
+            && !files.exists(&folder.join(path.path()))
         {
             problems.push(format!("Missing asset {path}"));
         }
@@ -144,38 +150,20 @@ fn missing_assets(
     problems
 }
 
-fn find_scenes(
-    folder: &Path,
-    registry: &TypeRegistry,
-    scenes: &mut Vec<PathBuf>,
-) -> io::Result<()> {
-    for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let kind = entry.file_type()?;
-        if kind.is_dir()
-            && !name.starts_with('.')
-            && name != "target"
-            && !is_other_project(&entry.path())
-        {
-            find_scenes(&entry.path(), registry, scenes)?;
-        } else if kind.is_file()
-            && (name.ends_with(".scn.ron")
-                || name.ends_with(".scn")
-                || AssetFile::find(registry, Path::new(&*name)).is_some())
-        {
-            scenes.push(entry.path());
-        }
-    }
-    Ok(())
+pub fn is_scene(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == SCENE_EXTENSION)
 }
 
 /// Knows the project's types and assets, but has no window and uses no GPU.
 pub fn headless_app(root: &Path, shared: impl Plugin) -> ProjectResult<App> {
-    let settings = ProjectSettings::load(root)?;
+    headless(root, &GameFiles::folder(root), shared)
+}
+
+fn headless(root: &Path, files: &GameFiles, shared: impl Plugin) -> ProjectResult<App> {
+    let settings = ProjectSettings::load_from(files)?;
     let mut app = App::new();
-    register_asset_sources(&mut app, root, &settings);
+    files.register_sources(&mut app, &settings);
     let assets = root.join(&settings.asset_roots[PROJECT_ASSET_SOURCE]);
     app.add_plugins(
         DefaultPlugins
@@ -215,9 +203,9 @@ pub fn check_from_command_line(root: &Path, shared: impl Plugin) -> Result<AppEx
         return Err(shared);
     }
     let result = (|| -> ProjectResult<bool> {
-        let root = crate::game::find_root(root)?;
-        let app = headless_app(&root, shared)?;
-        let (count, found) = check_scenes(app.world(), &root)?;
+        let (root, files) = crate::game::find_files(root)?;
+        let app = headless(&root, &files, shared)?;
+        let (count, found) = check_files(app.world(), &files)?;
         for scene in &found {
             println!("{}", scene.path.display());
             for problem in &scene.problems {

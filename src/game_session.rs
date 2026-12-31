@@ -546,7 +546,7 @@ mod copy_tests {
         .init_resource::<console::ConsoleLog>();
         let world = app.world_mut();
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("test.scn.ron");
+        let path = folder.path().join("test.bsn");
         let entity = world.spawn((Name::new("Box"), Transform::default())).id();
         save_tab(world, &path).unwrap();
         let id = scene_file::file_id(world.entity(entity)).unwrap();

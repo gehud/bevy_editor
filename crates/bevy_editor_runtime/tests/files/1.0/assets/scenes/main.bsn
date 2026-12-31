@@ -1,7 +1,7 @@
 // bevy_editor_scene_version 1
 // bevy_editor_scene_key_cursor_v1 9
 // bevy_editor_instance_overrides_v1 [(3,([(target:(source:1,component:"bevy_transform::components::transform::Transform",field:".translation",value_type:"glam::Vec3"),source_name:Some("Turret"),value:"(1.0, 2.0, 3.0)"),(target:(source:1,component:"old_files::Health",field:"",value_type:"",kind:RemovedComponent),source_name:Some("Turret"),value:"()")]))]
-// bevy_editor_instance_references_v1 [(reference:8,root:3,sources:[("project://scenes/turret.scn.ron",File(1))])]
+// bevy_editor_instance_references_v1 [(reference:8,root:3,sources:[("project://scenes/turret.bsn",File(1))])]
 (
   resources: {},
   entities: {
@@ -23,7 +23,7 @@
         "bevy_ecs::hierarchy::ChildOf": (1),
         "bevy_ecs::name::Name": "Child",
         "bevy_mesh::components::Mesh3d": (Uuid("6d1c0a52-3f0e-4a43-9c1f-2f6d1b7e0001")),
-        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Path("project://materials/brick.mat.ron")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Path("project://materials/brick.mat")),
         "bevy_transform::components::transform::Transform": (
           translation: (0.0, 2.0, 0.0),
           rotation: (0.0, 0.0, 0.0, 1.0),
@@ -32,7 +32,7 @@
         "old_files::Target": (
           entity: Some(1),
           aim: Some(8),
-          weapon: Some(Path("project://weapons/sword.weapon.ron")),
+          weapon: Some(Path("project://weapons/sword.weapon")),
           health: {
             "arm": (current: 2.5),
           },
@@ -47,7 +47,7 @@
           rotation: (0.0, 0.0, 0.0, 1.0),
           scale: (1.0, 1.0, 1.0),
         ),
-        "bevy_world_serialization::components::DynamicWorldRoot": (Path("project://scenes/turret.scn.ron")),
+        "bevy_world_serialization::components::DynamicWorldRoot": (Path("project://scenes/turret.bsn")),
       },
     ),
   },

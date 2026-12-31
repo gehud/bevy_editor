@@ -892,11 +892,7 @@ fn rewrite_asset_file(
     Ok(Some(text.into_bytes()))
 }
 
-pub(crate) fn is_scene(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.ends_with(".scn.ron") || name.ends_with(".scn"))
-}
+pub(crate) use bevy_editor_runtime::check::is_scene;
 
 fn is_shader(path: &Path) -> bool {
     path.extension()
@@ -1139,7 +1135,7 @@ mod tests {
         fs::create_dir_all(assets.join("new")).unwrap();
         let source = assets.join("models/model.gltf");
         let destination = assets.join("new/model.gltf");
-        let document = assets.join("test.scn.ron");
+        let document = assets.join("test.bsn");
         fs::write(
             &source,
             br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"mesh.bin","byteLength":4}]}"#,
@@ -1216,7 +1212,7 @@ mod tests {
         let assets = project.path().join("assets");
         fs::create_dir(&assets).unwrap();
         fs::write(assets.join("old.png"), b"image").unwrap();
-        let material = assets.join("wall.mat.ron");
+        let material = assets.join("wall.mat");
         let before = r#"(base_color_texture: Some(Path("project://old.png")), metallic: 0.5)"#;
         fs::write(&material, before).unwrap();
         let mut app = App::new();
@@ -1242,7 +1238,7 @@ mod tests {
         change.commit(world).unwrap();
         let text = fs::read_to_string(&material).unwrap();
         assert!(text.contains(r#"Path("project://new.png")"#) && text.contains("metallic: 0.5"));
-        assert!(prepare("wall.mat.ron", Some("wall.ron")).is_err());
+        assert!(prepare("wall.mat", Some("wall.ron")).is_err());
 
         fs::write(assets.join("spare.png"), b"image").unwrap();
         fs::write(assets.join("spare.png.meta"), b"settings").unwrap();
@@ -1251,7 +1247,7 @@ mod tests {
             br#"{"images":[{"uri":"new.png"},{"uri":"gone.png"}]}"#,
         )
         .unwrap();
-        fs::write(assets.join("broken.mat.ron"), b"(metallic: [)").unwrap();
+        fs::write(assets.join("broken.mat"), b"(metallic: [)").unwrap();
         let uses = AssetUses::scan(world).unwrap()().unwrap();
         let names = |paths: Vec<&Path>| -> Vec<_> {
             let names = paths.iter().filter_map(|path| path.file_name()?.to_str());
@@ -1259,11 +1255,11 @@ mod tests {
         };
         assert_eq!(
             names(uses.of(Path::new("new.png"))),
-            ["ship.gltf", "wall.mat.ron"]
+            ["ship.gltf", "wall.mat"]
         );
         assert_eq!(
             names(uses.unused()),
-            ["broken.mat.ron", "ship.gltf", "spare.png", "wall.mat.ron"]
+            ["broken.mat", "ship.gltf", "spare.png", "wall.mat"]
         );
         assert_eq!(
             names(uses.missing().map(|(path, _)| path).collect()),
@@ -1402,7 +1398,7 @@ mod tests {
         fs::create_dir_all(&assets).unwrap();
         fs::write(assets.join("free.png"), b"free").unwrap();
         fs::write(assets.join("used.png"), b"used").unwrap();
-        let broken = assets.join("broken.scn.ron");
+        let broken = assets.join("broken.bsn");
         fs::write(&broken, br#"(unknown: Path("project://used.png"))"#).unwrap();
 
         let mut app = App::new();
@@ -1475,17 +1471,17 @@ mod tests {
         write("old/ship.gltf", r#"{"images":[{"uri":"tex/hull.png"}]}"#);
         write("old/tex/hull.png", "hull");
         write("old/tex/hull.png.meta", "settings");
-        write("old/start.scn.ron", empty);
+        write("old/start.bsn", empty);
         write("spare.png", "spare");
         fs::create_dir(assets.join("old/empty")).unwrap();
         fs::create_dir(assets.join("parts")).unwrap();
         let wall = r#"(base_color_texture: Some(Path("project://old/tex/hull.png")))"#;
-        write("wall.mat.ron", wall);
+        write("wall.mat", wall);
         write("wreck.gltf", r#"{"images":[{"uri":"old/tex/hull.png"}]}"#);
         let settings = project.path().join(PROJECT_FILE);
         fs::write(
             &settings,
-            r#"(startup_scene: Some("assets/old/start.scn.ron"))"#,
+            r#"(startup_scene: Some("assets/old/start.bsn"))"#,
         )
         .unwrap();
 
@@ -1529,7 +1525,7 @@ mod tests {
             prepare(&[("old", Some("new")), ("spare.png", Some("parts/spare.png"))]).unwrap();
         write("parts/spare.png", "in the way");
         assert!(plan.commit(world).is_err());
-        assert_eq!(read("wall.mat.ron"), wall);
+        assert_eq!(read("wall.mat"), wall);
         assert_eq!(read("old/tex/hull.png"), "hull");
         assert!(!assets.join("new").exists());
         fs::remove_file(assets.join("parts/spare.png")).unwrap();
@@ -1551,10 +1547,10 @@ mod tests {
             read("new/ship.gltf"),
             r#"{"images":[{"uri":"tex/hull.png"}]}"#
         );
-        assert!(read("wall.mat.ron").contains("project://new/tex/hull.png"));
+        assert!(read("wall.mat").contains("project://new/tex/hull.png"));
         assert!(read("wreck.gltf").contains("new/tex/hull.png"));
         let startup = ProjectSettings::load(project.path()).unwrap().startup_scene;
-        assert_eq!(startup, Some("assets/new/start.scn.ron".into()));
+        assert_eq!(startup, Some("assets/new/start.bsn".into()));
 
         prepare(&[("parts", None)]).unwrap().commit(world).unwrap();
         assert!(!assets.join("parts").exists());

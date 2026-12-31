@@ -33,9 +33,9 @@ use crate::{
     field::{clone_value, field_value, same, set_value},
 };
 
-pub const CLIP_EXTENSION: &str = "clip.ron";
+pub const CLIP_EXTENSION: &str = "clip";
 
-/// An animation made in the editor, in a `.clip.ron` file. Play it with a [`ClipPlayer`].
+/// An animation made in the editor, in a `.clip` file. Play it with a [`ClipPlayer`].
 #[derive(Asset, Reflect, Clone, Debug, PartialEq)]
 #[reflect(Default, Clone, PartialEq)]
 pub struct Clip {

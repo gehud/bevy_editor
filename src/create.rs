@@ -13,7 +13,7 @@ use crate::project::{PROJECT_FILE, ProjectResult, ProjectSettings, save_settings
 /// The version of Bevy that the editor is made for.
 const BEVY: &str = "0.20.1";
 const REPOSITORY: &str = "https://github.com/gehud/bevy_editor";
-const SCENE: &str = "assets/scenes/main.scn.ron";
+const SCENE: &str = "assets/scenes/main.bsn";
 const EMPTY_SCENE: &str = "(\n  resources: {},\n  entities: {},\n)\n";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -84,17 +84,17 @@ impl Template {
         match self {
             Self::Game3d => files! {
                 "src/game.rs" => "3d/game.rs",
-                "assets/scenes/main.scn.ron" => "3d/main.scn.ron",
-                "assets/materials/ground.mat.ron" => "3d/ground.mat.ron",
-                "assets/materials/player.mat.ron" => "3d/player.mat.ron",
+                "assets/scenes/main.bsn" => "3d/main.bsn",
+                "assets/materials/ground.mat" => "3d/ground.mat",
+                "assets/materials/player.mat" => "3d/player.mat",
             },
             Self::Game2d => files! {
                 "src/game.rs" => "2d/game.rs",
-                "assets/scenes/main.scn.ron" => "2d/main.scn.ron",
+                "assets/scenes/main.bsn" => "2d/main.bsn",
             },
             Self::Empty => files! {
                 "src/game.rs" => "empty/game.rs",
-                "assets/scenes/main.scn.ron" => "empty/main.scn.ron",
+                "assets/scenes/main.bsn" => "empty/main.bsn",
             },
         }
     }

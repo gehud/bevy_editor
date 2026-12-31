@@ -4,5 +4,5 @@
         "project": "assets",
         "sample_project": "assets",
     },
-    startup_scene: Some("assets/scenes/main.scn.ron"),
+    startup_scene: Some("assets/scenes/main.bsn"),
 )

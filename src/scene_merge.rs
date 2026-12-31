@@ -748,7 +748,7 @@ mod tests {
             format!(
                 "{INSTANCE_OVERRIDES_HEADER}[(1,([{entry}]))]\n(resources: {{}}, entities: {{1: (\
                  components: {{\"bevy_world_serialization::components::DynamicWorldRoot\": \
-                 (Path(\"project://a.scn.ron\")), \
+                 (Path(\"project://a.bsn\")), \
                  \"bevy_transform::components::transform::Transform\": \
                  (translation: ({x}, 0.0, 0.0)),}}),}})"
             )
@@ -763,7 +763,7 @@ mod tests {
         )
         .unwrap();
         assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
-        assert!(merged.text.contains("Path(\"project://a.scn.ron\")"));
+        assert!(merged.text.contains("Path(\"project://a.bsn\")"));
         assert!(merged.text.contains("value:\"b\""));
         assert!(merged.text.contains("translation: (1.0"));
     }

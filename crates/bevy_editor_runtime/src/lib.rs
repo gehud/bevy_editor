@@ -24,6 +24,8 @@ pub mod environment;
 #[doc(hidden)]
 pub mod field;
 #[doc(hidden)]
+pub mod files;
+#[doc(hidden)]
 pub mod instance;
 #[doc(hidden)]
 pub mod live;

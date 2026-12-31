@@ -120,7 +120,7 @@ read:
 | `launch_arguments` | Optional list of arguments that the editor starts the game with. |
 | `game_instances` | How many games **Play** starts at once, 1 to 8. |
 | `build_command` | The program and arguments of **Build and Restart**, see [below](#change-rust-code). |
-| `export` | What an [exported game](#export-the-game) contains: `name`, `compress_textures`, `all_assets` and `include`. |
+| `export` | What an [exported game](#export-the-game) contains: `name`, `assets`, `placed`, `compress_textures`, `all_assets` and `include`. |
 | `mipmaps` | `true` makes smaller versions of 8-bit textures when they load, so that distant surfaces do not flicker. Off by default. Files that contain mipmaps, such as KTX2, keep their own. |
 
 Change them in **Project → Project Settings**. Asset roots, the startup scene and mipmaps take effect
@@ -174,12 +174,47 @@ cargo run -- --export --no-zip   # only the folder, without a zip file
 The export contains the startup scene and everything it refers to, directly or through other scenes,
 materials, models and asset files. It also contains the assets whose path, or whose folder, is in the
 Rust code. It lists the files that it leaves out. If your code puts paths together, such as
-`format!("levels/{number}.scn.ron")`, add the folder to the list under **Project Settings → Export**,
+`format!("levels/{number}.bsn")`, add the folder to the list under **Project Settings → Export**,
 or turn on **Export all assets**.
 
 Textures of materials and models are stored in the BC7 format, which loads faster and takes a quarter
-of the memory. Their paths stay the same. The game needs Bevy's `ktx2` feature, which is on by default.
+of the memory. Their paths stay the same, and the project keeps the original images. The results are
+kept in `target/bevy-editor`, so the next export converts only textures that changed. The game needs Bevy's `ktx2` feature, which is on by default.
 Textures stay as they are if anything else uses them, or if their size is not a multiple of 4.
+
+### How the game stores its assets
+
+Choose this under **Project Settings → Export**. The paths in scenes and code stay the same.
+
+| Store assets as | What players get | Good for |
+| --- | --- | --- |
+| Files | The program, `bevy-editor.ron` and the asset folders | Looking into the result, and games that players may change |
+| Pack | The program and `assets.pak` | Most games: two files, and quick to copy |
+| Embedded | Only the program | Small games and tools. Every change of an asset needs a new build. |
+
+Single files and folders can be stored in another way, for example an embedded loading screen in a game
+with a pack. The most specific path wins. In `bevy-editor.ron`:
+
+```ron
+export: (
+    assets: Packed,
+    placed: { "assets/loading": Embedded, "assets/music": Files },
+),
+```
+
+The game reads every file with the extension `.pak` next to the program (on macOS, in the app's
+`Resources` folder). If two packs have a file with the same path, the pack with the last name in the
+alphabet wins. So you can publish a patch or an extension as a second pack, such as `patch.pak`. Packs come
+before embedded assets, and those before files.
+
+- A pack is not encrypted and not compressed. The zip file of the export is compressed.
+- Up to 1 GB can be embedded.
+- Code that opens files with `std::fs` finds neither packed nor embedded assets. Use the `AssetServer`,
+  or store those files as **Files**.
+- Assets that your own code embeds with `embedded_asset!` work as in every Bevy app. They have paths that
+  start with `embedded://`, and the Assets panel shows them.
+
+### Build settings
 
 The build uses the `release` profile. For other settings, define a profile named `export`:
 
@@ -269,6 +304,15 @@ are Rust plugins in the project's editor plugin. [Extend the editor](extensions.
 
 ## Organize assets
 
+These are the ways an asset can get into a game:
+
+| Asset | Where it is | How to use it |
+| --- | --- | --- |
+| Imported | A file in the assets folder, with import settings in a `.meta` file next to it. The export converts textures for graphics cards. | **Import** in the Assets panel |
+| Made in the editor | A `.bsn`, `.mat`, `.clip` or `.animator` file, or a file of your own type | **New Asset…**, **File → Save** |
+| Bundled, packed or embedded | Next to the exported program, in a pack, or in the program | [Export settings](#how-the-game-stores-its-assets) |
+| Embedded by code | In every build of the program | `embedded_asset!` and `embedded://` paths |
+
 The Assets panel shows the files in the project's assets folder. Ctrl+click and Shift+click select
 several files and folders. Right-click them to create, rename, move or delete, or drag them onto
 another folder.
@@ -305,12 +349,12 @@ pub struct WeaponStats {
     pub upgrade: Option<Handle<WeaponStats>>,
 }
 
-app.register_asset_file::<WeaponStats>("weapon.ron");
+app.register_asset_file::<WeaponStats>("weapon");
 ```
 
-This replaces `init_asset`, `register_asset_reflect` and a loader. The editor and the game can then
-load `sword.weapon.ron` as `WeaponStats`, and components with a `Handle<WeaponStats>` can choose it in
-the Inspector. Moving assets, **Find Uses** and `--check-scenes` know these files too. A type that is
+This replaces `init_asset`, `register_asset_reflect` and a loader. The extension cannot end with `.ron`.
+The editor and the game can then load `sword.weapon` as `WeaponStats`, and components with a
+`Handle<WeaponStats>` can choose it in the Inspector. Moving assets, **Find Uses** and `--check-scenes` know these files too. A type that is
 only registered for reflection is listed without a file format, because reflection cannot load files.
 
 A file holds the fields that differ from the type's `Default`. So a field that is not in the file
@@ -323,7 +367,7 @@ settings.
 
 ## Materials
 
-Materials are asset files with the extension `.mat.ron`. Changes show in the viewports at once. To
+Materials are asset files with the extension `.mat`. Changes show in the viewports at once. To
 start from a material of a model, select that material and use **New Asset from This…**.
 
 Drag a material onto an object in a viewport or the Scene Tree to assign it. On a part of a model,
@@ -347,6 +391,37 @@ A file looks like this:
 
 Textures that hold numbers, such as normal maps, are loaded without sRGB conversion. If the same
 image was loaded for a color first, Bevy keeps that version until the program restarts.
+
+## Scene files
+
+Scenes are `.bsn` files. `bsn!` can include them, with changes on top:
+
+```rust
+commands.queue_spawn_scene(bsn! {
+    :"scenes/enemy.bsn"
+    Name("Boss")
+    Transform { scale: Vec3::splat(2.0) }
+});
+```
+
+The entity becomes an instance of the file, like a linked scene in the editor. Everything in the file spawns
+as its children, so changes in `bsn!` apply to the entity around them. Use `queue_spawn_scene`, which waits
+until the file is loaded.
+
+Bevy 0.20 has no text format for `.bsn` files yet. Until it has one, the editor writes the format of Bevy's
+`DynamicWorld`, which is RON, and not the syntax of `bsn!`. Other programs that write `.bsn` files use
+other formats, and the editor cannot open those.
+
+### Projects with older file names
+
+Earlier versions used names such as `main.scn.ron` and `gold.mat.ron`. Commit your project, then run:
+
+```sh
+bevy_editor upgrade path/to/the/project
+```
+
+This renames the files, and changes the paths in scenes, assets, `bevy-editor.ron` and Rust code. It lists
+the lines of code that you have to change yourself.
 
 ## Linked scenes
 
@@ -450,7 +525,7 @@ cameras.
 
 ### Clips
 
-A clip changes fields of components over time. It is a `.clip.ron` file in the project's assets.
+A clip changes fields of components over time. It is a `.clip` file in the project's assets.
 `ClipPlayer` plays it on an entity and on the entities inside it, which the clip finds by their names.
 
 1. Select an object and open **View → Timeline**.
@@ -487,7 +562,7 @@ fn play_footsteps(event: On<ClipEvent>) {
 
 ### Animators
 
-An animator chooses and blends the animations of a character. It is an `.animator.ron` file, which
+An animator chooses and blends the animations of a character. It is an `.animator` file, which
 `AnimatorPlayer` plays. Select the character and open **View → Animator**.
 
 - **States** show nothing, a clip, or a **blend** of several clips by a number, such as standing, walking and
@@ -515,7 +590,7 @@ fn animate(mut players: Query<(&mut AnimatorPlayer, &Velocity)>, keys: Res<Butto
 ```
 
 `AnimatorPlayback` on the same entity tells which state is active. The sample project's
-`scenes/animation.scn.ron` has a door with a clip, and a fox with an animator and footsteps.
+`scenes/animation.bsn` has a door with a clip, and a fox with an animator and footsteps.
 
 ## Asset previews
 

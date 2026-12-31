@@ -4,7 +4,7 @@
         "project": "assets",
         "shared": "assets",
     },
-    startup_scene: Some("assets/scenes/main.scn.ron"),
+    startup_scene: Some("assets/scenes/main.bsn"),
     build_command: ["cargo", "build", "--features", "editor"],
     launch_arguments: ["--level", "2"],
     game_instances: 2,

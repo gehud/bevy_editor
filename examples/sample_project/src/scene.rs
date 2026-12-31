@@ -18,7 +18,7 @@ impl Plugin for SampleShared {
             .register_type::<Unit>()
             .register_type::<Weapon>()
             .register_type::<Pace>()
-            .register_asset_file::<WeaponStats>("weapon.ron")
+            .register_asset_file::<WeaponStats>("weapon")
             .add_systems(Startup, register_procedural_assets);
     }
 
@@ -99,7 +99,7 @@ pub struct Unit {
     pub stats: Stats,
 }
 
-/// An asset of the game. The editor creates and edits its `.weapon.ron` files.
+/// An asset of the game. The editor creates and edits its `.weapon` files.
 #[derive(Asset, Reflect, Clone)]
 #[type_path = "sample_project::scene"]
 pub struct WeaponStats {

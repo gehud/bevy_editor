@@ -211,7 +211,7 @@ impl Recovery {
                     })
                     .collect();
                 let filename = recovery.snapshots.get(&id).map_or_else(
-                    || directory.join(format!("{name}-{}-{id}.recovery.ron", worker.session)),
+                    || directory.join(format!("{name}-{}-{id}.recovery", worker.session)),
                     |snapshot| snapshot.path.clone(),
                 );
                 if worker.send(Job::Write {
@@ -251,7 +251,7 @@ pub(super) fn recover_from_dialog(world: &mut World) -> Result<(), Box<dyn std::
     let picker = AsyncFileDialog::new()
         .set_title("Recover Scene")
         .set_directory(&directory)
-        .add_filter("Scene recovery", &["recovery.ron", "ron"]);
+        .add_filter("Scene recovery", &["recovery", "ron"]);
     crate::dialog::open_file(world, picker, move |world, path| {
         if let Err(error) = recover(world, &path) {
             return show_file_error(world, error.as_ref());
@@ -267,9 +267,12 @@ pub(super) fn recover_from_dialog(world: &mut World) -> Result<(), Box<dyn std::
     Ok(())
 }
 
-/// The `<time>-<process>` part of `<scene>-<time>-<process>-<tab>.recovery.ron`.
+/// The `<time>-<process>` part of `<scene>-<time>-<process>-<tab>.recovery`.
 fn session_of(path: &Path) -> Option<&str> {
-    let name = path.file_name()?.to_str()?.strip_suffix(".recovery.ron")?;
+    let name = path.file_name()?.to_str()?;
+    // Older versions added another extension.
+    let name = name.strip_suffix(".ron").unwrap_or(name);
+    let name = name.strip_suffix(".recovery")?;
     let (rest, _tab) = name.rsplit_once('-')?;
     let (start, _process) = rest.rmatch_indices('-').nth(1)?;
     Some(&rest[start + 1..])
@@ -733,7 +736,7 @@ mod tests {
     #[test]
     fn snapshots_recover_an_inactive_dirty_tab_without_overwriting_its_scene() {
         let files = tempfile::tempdir().unwrap();
-        let original = files.path().join("Original.scn.ron");
+        let original = files.path().join("Original.bsn");
         let directory = files.path().join("recovery");
         let mut editor = app();
         let world = editor.world_mut();
@@ -773,7 +776,7 @@ mod tests {
         let recovered = &documents.tabs[documents.active];
         assert!(recovered.path.is_none());
         assert!(recovered.history.is_dirty());
-        assert_eq!(recovered.title(), "Original.scn.ron (recovered)");
+        assert_eq!(recovered.title(), "Original.bsn (recovered)");
         let roots = &world.resource::<RootOrder>().entities;
         assert_eq!(roots.len(), 1);
         assert_eq!(world.get::<Name>(roots[0]).unwrap().as_str(), "Edited");
@@ -785,7 +788,7 @@ mod tests {
     fn restarting_restores_unsaved_edits_tabs_and_selection() {
         let files = tempfile::tempdir().unwrap();
         let directory = files.path().join("recovery");
-        let saved = files.path().join("saved.scn.ron");
+        let saved = files.path().join("saved.bsn");
         let mut old = app();
         let world = old.world_mut();
         let first = SceneEdit::spawn(world, None, (Name::new("A"), Transform::IDENTITY)).unwrap();
@@ -818,7 +821,7 @@ mod tests {
         assert_eq!(documents.tabs.len(), 2);
         let tab = &documents.tabs[1];
         assert_eq!((documents.active, tab.path.as_ref()), (1, Some(&saved)));
-        assert_eq!(tab.title(), "saved.scn.ron");
+        assert_eq!(tab.title(), "saved.bsn");
         assert!(tab.history.is_dirty());
         let names: Vec<_> = world
             .resource::<Selection>()
@@ -857,7 +860,7 @@ mod tests {
         let before = fs::read(&file).unwrap();
         assert!(SceneEdit::Rename(vec![entity], "Found".into()).commit(world));
         Recovery::capture(world, &directory);
-        save_tab(world, &files.path().join("saved.scn.ron")).unwrap();
+        save_tab(world, &files.path().join("saved.bsn")).unwrap();
         SceneEdit::Rename(vec![entity], "Again".into()).commit(world);
         Recovery::capture(world, &directory);
         assert!(!before.is_empty());

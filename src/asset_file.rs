@@ -325,17 +325,17 @@ mod tests {
     fn edits_are_shown_saved_and_undone_apart_from_the_scene() {
         let folder = tempfile::tempdir().unwrap();
         fs::create_dir(folder.path().join("assets")).unwrap();
-        let file = folder.path().join("assets/stone.mat.ron");
+        let file = folder.path().join("assets/stone.mat");
         let mut app = app(folder.path());
         let world = app.world_mut();
-        let kind = kind(world, "stone.mat.ron");
+        let kind = kind(world, "stone.mat");
         create(world, &kind, &file, &StandardMaterial::default()).unwrap();
         assert!(create(world, &kind, &file, &StandardMaterial::default()).is_err());
         let empty = fs::read_to_string(&file).unwrap();
         let handle = world
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial::default());
-        let asset = AssetPath::from("stone.mat.ron").with_source(PROJECT_ASSET_SOURCE);
+        let asset = AssetPath::from("stone.mat").with_source(PROJECT_ASSET_SOURCE);
         let draft = open(world, kind, asset, handle.clone().untyped(), file.clone()).unwrap();
         app.update();
 
@@ -424,16 +424,16 @@ mod tests {
     fn assets_of_the_game_are_edited_like_materials() {
         let folder = tempfile::tempdir().unwrap();
         fs::create_dir(folder.path().join("assets")).unwrap();
-        let file = folder.path().join("assets/axe.weapon.ron");
+        let file = folder.path().join("assets/axe.weapon");
         let mut app = app(folder.path());
-        app.register_asset_file::<Weapon>("weapon.ron");
+        app.register_asset_file::<Weapon>("weapon");
         let world = app.world_mut();
-        let kind = kind(world, "axe.weapon.ron");
+        let kind = kind(world, "axe.weapon");
         create(world, &kind, &file, (kind.default)().as_ref()).unwrap();
         let handle = world
             .resource_mut::<Assets<Weapon>>()
             .add(Weapon::default());
-        let asset = AssetPath::from("axe.weapon.ron").with_source(PROJECT_ASSET_SOURCE);
+        let asset = AssetPath::from("axe.weapon").with_source(PROJECT_ASSET_SOURCE);
         let draft_type = kind.draft_type;
         let draft = open(world, kind, asset, handle.clone().untyped(), file.clone()).unwrap();
         app.update();
@@ -451,7 +451,7 @@ mod tests {
             let effects = target.try_downcast_mut::<Vec<String>>().unwrap();
             effects.push("burn".into());
         });
-        let next = Some("project://bow.weapon.ron".into());
+        let next = Some("project://bow.weapon".into());
         field("next").assign_asset(world, Entity::PLACEHOLDER, &[], next);
         app.update();
         let weapon = app.world().resource::<Assets<Weapon>>().get(&handle);
@@ -459,7 +459,7 @@ mod tests {
         assert_eq!((weapon.damage, weapon.effects.len()), (4.0, 1));
         assert!(weapon.next.is_some());
         let text = fs::read_to_string(&file).unwrap();
-        assert!(text.contains("project://bow.weapon.ron") && text.contains("\"burn\""));
+        assert!(text.contains("project://bow.weapon") && text.contains("\"burn\""));
 
         for _ in 0..3 {
             step_history(app.world_mut(), false);
