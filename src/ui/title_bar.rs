@@ -6,9 +6,8 @@
 use std::time::{Duration, Instant};
 
 use bevy::{
-    feathers::{
-        controls::{FeathersMenu, FeathersMenuButton, FeathersMenuItem, FeathersMenuPopup},
-        display::caption,
+    feathers::controls::{
+        ButtonVariant, FeathersMenu, FeathersMenuButton, FeathersMenuItem, FeathersMenuPopup,
     },
     input::mouse::MouseScrollPixelsPerLine,
     input_focus::tab_navigation::TabIndex,
@@ -110,7 +109,7 @@ pub(super) struct MenuBar;
 
 fn menus() -> impl Scene {
     bsn! {
-        Node { column_gap: px(16), align_items: AlignItems::Center, flex_shrink: 0.0 }
+        Node { align_items: AlignItems::Center, flex_shrink: 0.0 }
         MenuBar
     }
 }
@@ -177,10 +176,10 @@ pub(super) fn command_item(title: String, chord: String, run: fn(&mut World)) ->
     Box::new(bsn! {
         @FeathersMenuItem {
             @caption: bsn! {
-                Node { flex_grow: 1.0, column_gap: px(24), justify_content: JustifyContent::SpaceBetween }
+                Node { flex_grow: 1.0, column_gap: px(24), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween }
                 Pickable::IGNORE
                 Children [
-                    @caption(title) Pickable::IGNORE
+                    @label(title, ink::E6) Pickable::IGNORE
                     --
                     @label(chord, ink::DIM) Pickable::IGNORE
                 ]
@@ -197,6 +196,7 @@ fn command_menu(title: &'static str, items: Vec<Box<dyn Scene>>) -> impl Scene {
         @FeathersMenu
         Children [
             @FeathersMenuButton { @caption: bsn! { @menu_title(title) Pickable::IGNORE }, @arrow: false }
+            ButtonVariant::Plain
             --
             @FeathersMenuPopup
             Children [ {items} ]

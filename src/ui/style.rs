@@ -4,12 +4,16 @@
 //! `bevy_feathers` palette are taken from there so the editor and the widgets stay in sync.
 
 use bevy::{
-    feathers::{constants::fonts, palette},
+    feathers::{
+        constants::fonts, controls::FeathersMenuItem, font_styles::InheritableFont, palette,
+    },
     picking::hover::Hovered,
     prelude::*,
     text::{FontSourceTemplate, FontWeight},
 };
 use bevy_ui_svg::SvgIcon;
+
+use super::icons;
 
 /// Builds an opaque color from a `0xRRGGBB` literal, so values can be copied from the design.
 pub const fn hex(rgb: u32) -> Color {
@@ -37,6 +41,13 @@ pub mod colors {
     pub const TOGGLE_ACTIVE_BG: Color = hex(0x505050);
     /// Selection outline, active tab marker.
     pub const ACCENT: Color = palette::ACCENT; // #206EC9
+
+    /// Names and icons of scene instances and their contents.
+    pub const INSTANCE: Color = hex(0x7FB4F2);
+    /// Something that is only in the instance, not in its file.
+    pub const ADDED: Color = hex(0x4CAF50);
+    /// Something of the file that the instance does not have.
+    pub const REMOVED: Color = hex(0xD9534F);
 
     /// Outer window border.
     pub const WINDOW_BORDER: Color = hex(0x404040);
@@ -157,12 +168,73 @@ pub fn icon_sq(path: &'static str, size: f32, color: Color) -> impl Scene {
     icon(path, size, size, color)
 }
 
+/// What an instance changed about the thing that an icon stands for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Badge {
+    Added,
+    Removed,
+}
+
+/// A square icon with a small plus or minus in its corner.
+pub fn badged_icon(
+    path: &'static str,
+    size: f32,
+    color: Color,
+    badge: Option<Badge>,
+) -> impl Scene {
+    let badge = badge.map(|badge| {
+        let (sign, background) = match badge {
+            Badge::Added => (icons::PLUS, colors::ADDED),
+            Badge::Removed => (icons::MINUS, colors::REMOVED),
+        };
+        let height = if badge == Badge::Added { 7.0 } else { 1.0 };
+        bsn! {
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(-2),
+                bottom: px(-2),
+                width: px(9),
+                height: px(9),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                border_radius: BorderRadius::MAX,
+            }
+            BackgroundColor(background)
+            Pickable::IGNORE
+            Children [ @icon(sign, 7.0, height, Color::WHITE) Pickable::IGNORE ]
+        }
+    });
+    bsn! {
+        Node { width: px(size), height: px(size), flex_shrink: 0.0 }
+        Pickable::IGNORE
+        Children [
+            @icon_sq(path, size, color) Pickable::IGNORE
+            --
+            @{badge}
+        ]
+    }
+}
+
 /// Changes an entity's background while the pointer is over it.
 #[derive(Component, Clone, Default)]
 #[require(Hovered)]
 pub struct HoverBackground {
     pub normal: Color,
     pub hover: Color,
+}
+
+/// Gives the items of all menus the text size of the editor.
+pub(super) fn size_menu_items(
+    items: Query<(Entity, &InheritableFont), Added<FeathersMenuItem>>,
+    mut commands: Commands,
+) {
+    for (item, font) in &items {
+        // Only inserting it again passes it on to the text.
+        commands.entity(item).try_insert(InheritableFont {
+            font_size: FontSize::Px(12.0),
+            ..font.clone()
+        });
+    }
 }
 
 pub(super) fn update_hover_backgrounds(

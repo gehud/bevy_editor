@@ -55,14 +55,17 @@ use crate::{
         clone_value, entry_defaults, entry_types, field_value, handle_type, list_item_default,
         replace_component, variant_available,
     },
-    scene_instance::{InstanceMember, InstanceOverrides, OverrideProblems, supports_override},
+    scene_instance::{
+        InstanceMember, InstanceOverrides, OverrideKind, OverrideProblems, OverrideTarget,
+        supports_override,
+    },
     ui::icons,
 };
 
 use super::{
     asset_browser::{Catalog, Inspections, compatible_assets},
     dock::DockRoot,
-    style::{Weight, colors, icon_sq, ink, text},
+    style::{Badge, Weight, badged_icon, colors, icon_sq, ink, text},
     widgets::{PopupMenu, filter_bar, scroll_to_focused_item, show_popup_menu, wide_button},
 };
 
@@ -88,7 +91,7 @@ pub(super) use import::{
     refresh_asset_preview, replace_shown_asset, select_asset, sync_import_settings,
 };
 pub(crate) use import::{import_files, import_folder, show_asset};
-pub(crate) use instances::{extract_scene, new_variant, unpack_link};
+pub(crate) use instances::{extract_scene, new_variant, open_link, unpack_link};
 
 pub(super) fn register_extensions(app: &mut App) {
     app.register_asset_preview::<WorldAsset, _>(|server, path| {
@@ -130,7 +133,7 @@ pub(super) fn register_extensions(app: &mut App) {
                         FieldBinding::new(ctx.entity, ctx.component, String::new(), kind)
                     })
                     .collect();
-                vector_field(Some(caption.to_owned()), axes, false)
+                vector_field(Some(caption.to_owned().into()), axes, false)
             })
             .collect::<Vec<_>>();
         bsn! { Node { flex_direction: FlexDirection::Column } Children [ {rows} ] }
@@ -423,7 +426,7 @@ pub(super) fn sync_inspector(
                     title,
                     is_collapsed(info),
                     &registry,
-                    selection.entities(),
+                    (selection.entities(), &shown.instance.own),
                     &extensions,
                 )
             })
@@ -628,6 +631,21 @@ fn open_card_actions(
             }
         }
     }
+    if targets.len() == 1
+        && let Ok(target) = entities.get(entity)
+        && let Some(registration) = registry.get(type_id)
+    {
+        let name = registration.type_info().type_path();
+        let mut own = InstanceView::read(target, &entities).own;
+        own.retain(|target| target.component == name);
+        if let Some(owner) = target
+            .get::<InstanceMember>()
+            .and_then(|member| member.owner)
+            && !own.is_empty()
+        {
+            items.extend(InstanceView::menu_items(owner, own));
+        }
+    }
     show_component_menu(
         node,
         transform,
@@ -680,10 +698,23 @@ fn card(
     title: String,
     collapsed: bool,
     registry: &TypeRegistry,
-    selection: &[Entity],
+    (selection, overrides): (&[Entity], &[OverrideTarget]),
     extensions: &Extensions,
 ) -> Box<dyn Scene> {
     let type_id = info.type_id();
+    let type_path = type_id
+        .and_then(|type_id| registry.get(type_id))
+        .map_or("", |registration| registration.type_info().type_path());
+    let own = || {
+        overrides
+            .iter()
+            .filter(|target| target.component == type_path)
+    };
+    let added = own().any(|target| target.kind == OverrideKind::AddedComponent);
+    let changed: Vec<_> = own()
+        .filter(|target| target.kind == OverrideKind::Value)
+        .map(|target| target.field.clone())
+        .collect();
     let reflected = type_id.and_then(|t| {
         let reflect = registry.get_type_data::<ReflectComponent>(t)?;
         Some((t, reflect.reflect(entity)?))
@@ -730,6 +761,7 @@ fn card(
                 component: t,
                 editable: info.mutable() && editable,
                 override_only: allow_overrides,
+                overrides: changed.clone(),
                 registry,
                 selection,
                 map_keys: Vec::new(),
@@ -783,6 +815,7 @@ fn card(
         Box::new(bsn! { @icon_sq(icons::ELLIPSIS, 15.0, ink::DIM) Pickable::IGNORE })
     };
 
+    let badge = added.then_some(Badge::Added);
     let mut children: Vec<Box<dyn Scene>> = vec![Box::new(bsn! {
         Button
         Node {
@@ -803,8 +836,7 @@ fn card(
             Node { column_gap: px(5), align_items: AlignItems::Center, min_width: px(0) }
             Pickable::IGNORE
             Children [
-                @icon_sq(kind_icon, 13.0, ink::C4C4)
-                Pickable::IGNORE
+                @badged_icon(kind_icon, 13.0, ink::C4C4, badge)
                 --
                 @text(title, 12.0, Weight::Medium, ink::DCDC)
                 TextShadow { offset: Vec2::new(0.0, 1.0), color: Color::srgba(0.0, 0.0, 0.0, 0.2) }
@@ -823,6 +855,15 @@ fn card(
                 padding: UiRect { left: px(7), right: px(7), top: px(5), bottom: px(7) },
             }
             Children [ {fields} ]
+        }));
+    }
+    if added || !changed.is_empty() {
+        // An added component is marked as a whole, others at the title and at each changed field.
+        let height = if added { percent(100) } else { px(26) };
+        children.push(Box::new(bsn! {
+            Node { position_type: PositionType::Absolute, left: px(0), top: px(0), width: px(2), height: height }
+            BackgroundColor(colors::INSTANCE)
+            Pickable::IGNORE
         }));
     }
 
@@ -870,6 +911,8 @@ struct FieldCx<'a> {
     component: TypeId,
     editable: bool,
     override_only: bool,
+    /// The paths of the fields that the instance overrides.
+    overrides: Vec<String>,
     registry: &'a TypeRegistry,
     selection: &'a [Entity],
     map_keys: Vec<MapKey>,
@@ -1169,7 +1212,7 @@ fn write_color(target: &mut dyn PartialReflect, new: Color) {
 }
 
 fn color_field(
-    caption: Option<String>,
+    caption: Option<Caption>,
     binding: FieldBinding,
     color: Color,
     editable: bool,
@@ -1282,9 +1325,63 @@ fn pick_entity(world: &mut World, binding: FieldBinding) {
     });
 }
 
-/// The widget for one value.
+/// The widget for one value, marked if the instance overrides it.
 fn field(
     caption: Option<String>,
+    value: &dyn PartialReflect,
+    path: String,
+    cx: &FieldCx<'_>,
+    depth: usize,
+) -> Box<dyn Scene> {
+    let overridden = cx.map_keys.is_empty() && cx.overrides.iter().any(|field| meets(field, &path));
+    let caption = caption.map(|text| Caption { text, overridden });
+    let content = field_widget(caption, value, path, cx, depth);
+    if !overridden {
+        return content;
+    }
+    Box::new(bsn! {
+        Node { flex_direction: FlexDirection::Column, width: percent(100) }
+        Children [
+            @{content}
+            --
+            // At the left edge of the card, or of the group.
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(-7), top: px(0), bottom: px(0), width: px(2),
+            }
+            BackgroundColor(colors::INSTANCE)
+            Pickable::IGNORE
+        ]
+    })
+}
+
+/// Whether one of the two paths is the other one or a part of it.
+fn meets(a: &str, b: &str) -> bool {
+    let inside = |part: &str, whole: &str| {
+        part.strip_prefix(whole)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+    };
+    inside(a, b) || inside(b, a)
+}
+
+/// The caption of a field.
+struct Caption {
+    text: String,
+    /// The instance has another value than the file.
+    overridden: bool,
+}
+
+impl From<String> for Caption {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            overridden: false,
+        }
+    }
+}
+
+fn field_widget(
+    caption: Option<Caption>,
     value: &dyn PartialReflect,
     path: String,
     cx: &FieldCx<'_>,
@@ -1487,6 +1584,7 @@ fn field(
                     if let Some(key) = editable_map_key(key, &path, cx.registry) {
                         let mut entry = FieldCx {
                             map_keys: cx.map_keys.clone(),
+                            overrides: Vec::new(),
                             ..*cx
                         };
                         entry.map_keys.push(key);
@@ -1528,7 +1626,7 @@ fn field(
             && s.field_len() == 1
             && let Some(inner) = s.field(0)
         {
-            return field(caption, inner, format!("{path}.0"), cx, depth + 1);
+            return field_widget(caption, inner, format!("{path}.0"), cx, depth + 1);
         }
         let members = struct_fields(value, &path, cx, depth + 1);
         return field_group(caption, members);
@@ -1616,7 +1714,7 @@ fn collection_item(
     )
 }
 
-fn field_group(caption: Option<String>, members: Vec<Box<dyn Scene>>) -> Box<dyn Scene> {
+fn field_group(caption: Option<Caption>, members: Vec<Box<dyn Scene>>) -> Box<dyn Scene> {
     captioned(
         caption,
         Box::new(bsn! {
@@ -1634,18 +1732,23 @@ fn field_group(caption: Option<String>, members: Vec<Box<dyn Scene>>) -> Box<dyn
 }
 
 /// Small caption above a field.
-fn field_caption(caption: String) -> impl Scene {
+fn field_caption(caption: Caption) -> impl Scene {
+    let (weight, color) = if caption.overridden {
+        (Weight::Bold, ink::F2F2)
+    } else {
+        (Weight::Regular, ink::D1D1.with_alpha(0.8))
+    };
     bsn! {
         Node { padding: UiRect::vertical(px(3)) }
         Children [
-            @text(caption, 10.0, Weight::Regular, ink::D1D1.with_alpha(0.8))
+            @text(caption.text, 10.0, weight, color)
             TextShadow { offset: Vec2::new(0.0, 1.0), color: ink::SHADOW }
         ]
     }
 }
 
 /// `content` under an optional caption.
-fn captioned(caption: Option<String>, content: Box<dyn Scene>) -> Box<dyn Scene> {
+fn captioned(caption: Option<Caption>, content: Box<dyn Scene>) -> Box<dyn Scene> {
     match caption {
         None => content,
         Some(caption) => Box::new(bsn! {
@@ -1735,7 +1838,7 @@ pub(super) fn refresh_mixed_values(
     }
 }
 
-fn number_field(caption: Option<String>, binding: FieldBinding, editable: bool) -> Box<dyn Scene> {
+fn number_field(caption: Option<Caption>, binding: FieldBinding, editable: bool) -> Box<dyn Scene> {
     let mixed = vec![binding.clone()];
     let input = bsn! {
         @FeathersNumberInput
@@ -1753,7 +1856,7 @@ fn number_field(caption: Option<String>, binding: FieldBinding, editable: bool) 
 
 /// A row of number inputs with colored X/Y/Z/W sigils.
 fn vector_field(
-    caption: Option<String>,
+    caption: Option<Caption>,
     axes: Vec<FieldBinding>,
     editable: bool,
 ) -> Box<dyn Scene> {
@@ -1801,9 +1904,14 @@ fn vector_field(
     )
 }
 
-fn bool_field(caption: Option<String>, binding: FieldBinding, editable: bool) -> Box<dyn Scene> {
+fn bool_field(caption: Option<Caption>, binding: FieldBinding, editable: bool) -> Box<dyn Scene> {
     let mixed = vec![binding.clone()];
-    let caption = caption.unwrap_or_default();
+    let caption = caption.unwrap_or_else(|| String::new().into());
+    let weight = if caption.overridden {
+        Weight::Bold
+    } else {
+        Weight::Regular
+    };
     let checkbox = disabled_unless(
         editable,
         bsn! {
@@ -1818,14 +1926,14 @@ fn bool_field(caption: Option<String>, binding: FieldBinding, editable: bool) ->
             Children [
                 @{checkbox}
                 --
-                @text(caption, 11.0, Weight::Regular, ink::D1D1)
+                @text(caption.text, 11.0, weight, ink::D1D1)
             ]
         }),
         mixed,
     )
 }
 
-fn text_field(caption: Option<String>, binding: FieldBinding, editable: bool) -> Box<dyn Scene> {
+fn text_field(caption: Option<Caption>, binding: FieldBinding, editable: bool) -> Box<dyn Scene> {
     let mixed = vec![binding.clone()];
     let input = disabled_unless(
         editable,
@@ -1860,7 +1968,11 @@ struct EnumChoice {
     index: usize,
 }
 
-fn choice_field(caption: Option<String>, binding: FieldBinding, current: String) -> Box<dyn Scene> {
+fn choice_field(
+    caption: Option<Caption>,
+    binding: FieldBinding,
+    current: String,
+) -> Box<dyn Scene> {
     let mixed = vec![binding.clone()];
     captioned(
         caption,
@@ -2344,7 +2456,7 @@ fn select_enum_choice(event: On<Activate>, choices: Query<&EnumChoice>, mut comm
     commands.queue(move |world: &mut World| field.select_variant(world, source, &peers, index));
 }
 
-fn read_only_field(caption: Option<String>, binding: FieldBinding) -> Box<dyn Scene> {
+fn read_only_field(caption: Option<Caption>, binding: FieldBinding) -> Box<dyn Scene> {
     captioned(
         caption,
         Box::new(bsn! {

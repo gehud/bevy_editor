@@ -194,14 +194,16 @@ live in the runtime plugin: shared systems added to `GameUpdate` are only execut
 
 ## Local workspace
 
-The editor stores each checkout's dock layout, viewport cameras, saved scene tabs, active tab
-and shortcuts under the OS user-state directory. On Linux the default is
+The editor stores each checkout's dock layout, viewport cameras, saved scene tabs, active tab,
+interface size and shortcuts under the OS user-state directory. On Linux the default is
 `$XDG_STATE_HOME/bevy-editor` or `~/.local/state/bevy-editor`. On Windows it uses
 `%LOCALAPPDATA%/bevy-editor`, and on macOS it uses `~/Library/Application Support/bevy-editor`.
 Set `BEVY_EDITOR_STATE_DIR` to use a different directory.
 
 **Help → Keyboard Shortcuts** shows the keys of every command and changes them. **View → Reset Dock
-Layout** restores the default panel arrangement.
+Layout** restores the default panel arrangement. **View → Larger Interface** and **Smaller Interface**
+(Ctrl+= and Ctrl+-, or Cmd on macOS) scale the whole interface from 50% to 200%, on top of the
+display's own scale. Ctrl+0 resets it.
 
 ## Editor extensions
 
@@ -319,9 +321,15 @@ image was loaded for a color first, Bevy keeps that version until the program re
 
 Drag a scene file into a viewport to place a link to it. A link shows the contents of the file, and
 follows its changes. Values that you edit inside a link belong to that link only. This works for glTF
-models and for links inside links too, where the outermost scene wins. Select the link to
-see these overrides, to apply one to the file, or to revert it. Lists, maps and enums are overridden as
-a whole. Fields that refer to entities cannot be overridden.
+models and for links inside links too, where the outermost scene wins. Lists, maps and enums are
+overridden as a whole. Fields that refer to entities cannot be overridden.
+
+The Scene Tree shows links and their contents in blue. A bar at the left edge marks everything that
+differs from the file, and a green plus marks objects that you added. The arrow of a link opens its
+scene. The Inspector marks changed components with the same bar, prints the names of changed fields in
+bold, and gives added components a green plus. Its **Overrides** menu lists all differences of the link,
+to apply them to the file or to revert them, one by one or all at once. Objects that you added stay in
+your scene when you apply all, and are deleted when you revert all. Undo brings them back.
 
 You can also add components to objects inside a link, remove components, and delete objects. The file
 keeps them. Objects that you add to the link itself belong to your scene. Bevy fills a link again when

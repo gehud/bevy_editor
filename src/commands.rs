@@ -122,6 +122,11 @@ impl std::fmt::Display for Chord {
             .strip_prefix("Key")
             .or_else(|| name.strip_prefix("Digit"))
             .unwrap_or(name);
+        let name = match name {
+            "Equal" => "=",
+            "Minus" => "-",
+            name => name,
+        };
         formatter.write_str(&self.join(COMMAND_KEY, name))
     }
 }
@@ -176,7 +181,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 71] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 74] = [
         (
             "File",
             "bevy.new-scene",
@@ -598,6 +603,27 @@ pub(crate) fn register(extensions: &mut Extensions) {
         ),
         (
             "View",
+            "bevy.larger-interface",
+            "Larger Interface",
+            Some(command(Equal)),
+            ui::larger_interface,
+        ),
+        (
+            "View",
+            "bevy.smaller-interface",
+            "Smaller Interface",
+            Some(command(Minus)),
+            ui::smaller_interface,
+        ),
+        (
+            "View",
+            "bevy.reset-interface",
+            "Reset Interface Size",
+            Some(command(Digit0)),
+            ui::reset_interface,
+        ),
+        (
+            "View",
             "bevy.toggle-wireframe",
             "Toggle Wireframe",
             Some(key(KeyZ)),
@@ -662,7 +688,13 @@ pub(crate) fn register(extensions: &mut Extensions) {
             default,
             while_typing: matches!(
                 id,
-                "bevy.save-scene" | "bevy.save-scene-as" | "bevy.command-palette" | "bevy.play"
+                "bevy.save-scene"
+                    | "bevy.save-scene-as"
+                    | "bevy.command-palette"
+                    | "bevy.play"
+                    | "bevy.larger-interface"
+                    | "bevy.smaller-interface"
+                    | "bevy.reset-interface"
             ),
             run,
         });

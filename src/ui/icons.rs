@@ -17,6 +17,10 @@ macro_rules! icons {
 
 icons! {
     BOX = "box.svg";
+    /// A scene instance.
+    BOX_FILLED = "box-filled.svg";
+    /// An instance of a model file.
+    BOX_MODEL = "box-model.svg";
     BOX_LARGE = "box-large.svg";
     CHEVRON_DOWN = "chevron-down.svg";
     CHEVRON_RIGHT = "chevron-right.svg";

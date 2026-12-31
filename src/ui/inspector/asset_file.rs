@@ -107,6 +107,7 @@ pub(in crate::ui) fn sync_asset_fields(
         registry: &registry,
         selection: &[draft],
         map_keys: Vec::new(),
+        overrides: Vec::new(),
     };
     let mut fields = struct_fields(value, ".0", &cx, 0);
     fields.push(Box::new(wrapped_label(

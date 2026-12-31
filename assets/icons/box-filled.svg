@@ -1,0 +1,6 @@
+<svg width="15" height="15" viewBox="0 0 15 15" fill="none" xmlns="http://www.w3.org/2000/svg">
+<!-- The outline of lucide/box with filled sides, for scene instances. -->
+<path d="M7.5 1.1L13.1 4.3L7.5 7.5L1.9 4.3Z" fill="#E6E6E6"/>
+<path d="M1.5 5.1L7.1 8.3V14.1L2.3 11.4C1.8 11.1 1.5 10.6 1.5 10Z" fill="#E6E6E6" fill-opacity="0.75"/>
+<path d="M13.5 5.1L7.9 8.3V14.1L12.7 11.4C13.2 11.1 13.5 10.6 13.5 10Z" fill="#E6E6E6" fill-opacity="0.5"/>
+</svg>

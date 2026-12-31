@@ -11,7 +11,9 @@
 //!   case), with their ancestors (dimmed) and everything expanded. `has:light` shows the entities
 //!   with a component whose name contains "light".
 //! - Click the chevron to collapse or expand its children.
-//! - Scene instance roots have a stacked-square icon and an "Instance" badge.
+//! - Scene instances and their contents are blue, and their roots have a filled icon and an arrow
+//!   that opens the scene. A bar at the left edge marks what differs from the file, and a green plus
+//!   what was added.
 //! - Click the eye to hide or show the entity ([`Visibility`]).
 //! - Delete removes the selected entities (with their descendants).
 //! - F2 or a double-click renames in place: Enter (or clicking elsewhere) applies the name to
@@ -42,12 +44,13 @@ use bevy::{
 
 use super::{
     icons,
-    style::{HoverBackground, Weight, colors, icon_sq, ink, text},
+    style::{Badge, HoverBackground, Weight, badged_icon, colors, icon_sq, ink, text},
     widgets::{filter_bar, wide_button},
 };
 use crate::{
     editing::{SceneFilter, Selection},
     scene_edit::{HierarchyDrop, RootOrder, SceneEdit},
+    scene_instance::{InstanceMember, InstanceOverrides, is_project_link, source_path},
 };
 
 /// Indentation per hierarchy level, in pixels.
@@ -200,7 +203,8 @@ type RowData = (
     Option<&'static Name>,
     Option<&'static Visibility>,
     Option<&'static InheritedVisibility>,
-    (Has<WorldAssetRoot>, Has<DynamicWorldRoot>),
+    (Has<WorldAssetRoot>, Option<&'static DynamicWorldRoot>),
+    (Option<&'static InstanceMember>, Option<&'static ChildOf>),
     Has<Camera>,
     Has<DirectionalLight>,
     Has<PointLight>,
@@ -212,6 +216,7 @@ type RowData = (
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RowKind {
     SceneInstance,
+    ModelInstance,
     Camera,
     Light,
     Mesh,
@@ -236,6 +241,14 @@ struct Row {
     depth: usize,
     name: String,
     kind: RowKind,
+    /// Comes from a scene or model file, or is a link to one.
+    instance: bool,
+    /// A linked scene that can be opened.
+    opens: bool,
+    /// Differs from the file it comes from.
+    modified: bool,
+    /// Was put into an instance, whose file does not have it.
+    added: bool,
     has_children: bool,
     expanded: bool,
     /// The entity's own visibility setting is not `Hidden`.
@@ -287,7 +300,12 @@ pub(super) struct SceneTree<'w, 's> {
     selection: Res<'w, Selection>,
     archetypes: Query<'w, 's, &'static Archetype, SceneFilter>,
     components: &'w Components,
+    members: Query<'w, 's, &'static InstanceMember>,
+    overrides: Query<'w, 's, &'static InstanceOverrides>,
+    links: Query<'w, 's, (), IsLink>,
 }
+
+type IsLink = Or<(With<DynamicWorldRoot>, With<WorldAssetRoot>)>;
 
 impl SceneTree<'_, '_> {
     /// All rows that are not inside a collapsed parent or filtered out, top to bottom.
@@ -358,13 +376,37 @@ impl SceneTree<'_, '_> {
         })
     }
 
+    /// Whether the instance changes this entity. For a link, that includes everything in it.
+    fn modified(&self, entity: Entity, member: Option<&InstanceMember>) -> bool {
+        let Some(member) = member else {
+            let added = |child| self.scene.contains(child) && !self.members.contains(child);
+            return self.links.contains(entity)
+                && (self
+                    .overrides
+                    .get(entity)
+                    .is_ok_and(|data| !data.0.is_empty())
+                    || (self.branches.get(entity).ok().flatten())
+                        .is_some_and(|children| children.iter().any(added)));
+        };
+        let Some(data) = member
+            .owner
+            .and_then(|owner| self.overrides.get(owner).ok())
+        else {
+            return false;
+        };
+        !data.0.is_empty()
+            && source_path(|entity| self.members.get(entity).ok().copied(), entity)
+                .is_some_and(|path| data.0.iter().any(|entry| entry.target.path() == path))
+    }
+
     fn row(&self, item: &TreeItem, state: &SceneTreeState) -> Option<Row> {
         let (
             entity,
             name,
             visibility,
             inherited,
-            (world_asset, dynamic_world),
+            (model, scene),
+            (member, parent),
             camera,
             dir_light,
             point,
@@ -376,8 +418,10 @@ impl SceneTree<'_, '_> {
             entity,
             depth: item.depth,
             name: display_name(entity, name),
-            kind: if world_asset || dynamic_world {
+            kind: if scene.is_some() {
                 RowKind::SceneInstance
+            } else if model {
+                RowKind::ModelInstance
             } else if camera {
                 RowKind::Camera
             } else if dir_light || point || spot {
@@ -387,6 +431,13 @@ impl SceneTree<'_, '_> {
             } else {
                 RowKind::Empty
             },
+            instance: member.is_some() || model || scene.is_some(),
+            opens: scene.is_some_and(is_project_link),
+            modified: self.modified(entity, member),
+            added: member.is_none()
+                && parent.is_some_and(|parent| {
+                    self.links.contains(parent.parent()) || self.members.contains(parent.parent())
+                }),
             has_children: item.has_children,
             expanded: item.expanded,
             visible,
@@ -573,7 +624,8 @@ fn row_scene(row: &Row) -> impl Scene + use<> {
         (true, true) => (icons::CHEVRON_DOWN, ink::E6),
     };
     let (kind_icon, kind_color) = match row.kind {
-        RowKind::SceneInstance => (icons::SQUARES_OVERLAPPING, ink::E6),
+        RowKind::SceneInstance => (icons::BOX_FILLED, colors::INSTANCE),
+        RowKind::ModelInstance => (icons::BOX_MODEL, colors::INSTANCE),
         RowKind::Camera => (icons::VIDEO, ink::DDD),
         RowKind::Light => (icons::LIGHTBULB, ink::E6),
         RowKind::Mesh | RowKind::Empty => (icons::BOX, ink::E6),
@@ -599,7 +651,11 @@ fn row_scene(row: &Row) -> impl Scene + use<> {
     } else {
         Weight::Regular
     };
-    let name_color = if row.unmatched { ink::DIM } else { ink::DDD };
+    let name_color = match (row.unmatched, row.instance) {
+        (true, _) => ink::DIM,
+        (false, true) => colors::INSTANCE,
+        (false, false) => ink::DDD,
+    };
     let indent = row.depth as f32 * INDENT;
     let name = row.name.clone();
     let label: Box<dyn Scene> = if row.renaming {
@@ -610,20 +666,27 @@ fn row_scene(row: &Row) -> impl Scene + use<> {
             Pickable::IGNORE
         })
     };
-    let instance_badge = (row.kind == RowKind::SceneInstance && !row.renaming).then(|| {
+    let badge = row.added.then_some(Badge::Added);
+    let open_button = row.opens.then(|| {
+        bsn! {
+            Button
+            Node { flex_shrink: 0.0 }
+            target
+            on(open_scene)
+            Children [ @icon_sq(icons::CHEVRON_RIGHT, 15.0, ink::B9B9.with_alpha(alpha)) Pickable::IGNORE ]
+        }
+    });
+    let modified_bar = row.modified.then(|| {
         bsn! {
             Node {
-                align_items: AlignItems::Center,
-                padding: UiRect::horizontal(px(4)),
-                flex_shrink: 0.0,
-                border_radius: BorderRadius::all(px(3)),
+                position_type: PositionType::Absolute,
+                left: px(-indent - border_width),
+                top: px(-border_width),
+                width: px(2),
+                height: px(ROW_HEIGHT),
             }
-            BackgroundColor({colors::ITEM_BG_ACTIVE.with_alpha(alpha)})
+            BackgroundColor(colors::INSTANCE)
             Pickable::IGNORE
-            Children [
-                @text("Instance", 10.0, Weight::Medium, ink::DDD.with_alpha(alpha))
-                Pickable::IGNORE
-            ]
         }
     });
 
@@ -669,13 +732,12 @@ fn row_scene(row: &Row) -> impl Scene + use<> {
                 on(toggle_expanded)
                 Children [ @icon_sq(expander_icon, 15.0, expander_color.with_alpha(alpha)) Pickable::IGNORE ]
                 --
-                @icon_sq(kind_icon, 15.0, kind_color.with_alpha(alpha))
-                Pickable::IGNORE
+                @badged_icon(kind_icon, 15.0, kind_color.with_alpha(alpha), badge)
                 --
                 @{label}
             ]
             --
-            @{instance_badge}
+            @{open_button}
             --
             Button
             Node { flex_shrink: 0.0 }
@@ -683,6 +745,8 @@ fn row_scene(row: &Row) -> impl Scene + use<> {
             VisibilityToggle
             on(toggle_visibility)
             Children [ @icon_sq(visibility_icon, 15.0, visibility_color.with_alpha(alpha)) Pickable::IGNORE ]
+            --
+            @{modified_bar}
         ]
     }
 }
@@ -769,6 +833,16 @@ fn toggle_expanded(
     click.propagate(false);
     if click.button == PointerButton::Primary && !state.collapsed.remove(entity) {
         state.collapsed.insert(*entity);
+    }
+}
+
+/// Opens the scene that a link shows.
+fn open_scene(mut click: On<PointerClick>, rows: Query<&RowEntity>, mut commands: Commands) {
+    click.propagate(false);
+    if click.button == PointerButton::Primary
+        && let Ok(&RowEntity(entity)) = rows.get(click.entity)
+    {
+        commands.queue(move |world: &mut World| super::inspector::open_link(world, entity));
     }
 }
 
@@ -1264,6 +1338,71 @@ mod tests {
         assert_eq!(rows(&mut world), ["~Tank", "-*Turret"]);
         world.resource_mut::<SceneTreeState>().filter = "nothing".into();
         assert!(rows(&mut world).is_empty());
+    }
+
+    #[test]
+    fn rows_show_instances_and_what_they_change() {
+        use crate::scene_instance::InstanceMember;
+        use bevy_editor_runtime::instance::SourceEntity;
+
+        let mut world = World::new();
+        world.init_resource::<SceneTreeState>();
+        world.init_resource::<Selection>();
+        let link = world
+            .spawn((Name::new("Link"), DynamicWorldRoot::default()))
+            .id();
+        let part = |world: &mut World, name: &str, id, parent| {
+            let member = InstanceMember {
+                root: link,
+                source: Some(SourceEntity::File(id)),
+                owner: Some(link),
+            };
+            let name = Name::new(name.to_owned());
+            world.spawn((name, member, ChildOf(parent))).id()
+        };
+        let body = part(&mut world, "Body", 4, link);
+        part(&mut world, "Hat", 5, body);
+        world.init_resource::<RootOrder>();
+        world.resource_mut::<RootOrder>().entities = vec![link];
+        let marks = |world: &mut World| {
+            world
+                .run_system_once(|tree: SceneTree, state: Res<SceneTreeState>| {
+                    (tree.items(&state).iter())
+                        .filter_map(|item| tree.row(item, &state))
+                        .map(|row| (row.name, row.instance, row.modified, row.added))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap()
+        };
+        let row =
+            |name: &str, instance, modified, added| (name.to_owned(), instance, modified, added);
+        assert_eq!(
+            marks(&mut world),
+            [
+                row("Link", true, false, false),
+                row("Body", true, false, false),
+                row("Hat", true, false, false),
+            ]
+        );
+
+        let data: InstanceOverrides = ron::from_str(
+            r#"([(target: (source: 5, component: "A", field: ".x", value_type: "f32"), value: "1.0")])"#,
+        )
+        .unwrap();
+        world.entity_mut(link).insert(data);
+        world.spawn((Name::new("Extra"), Transform::IDENTITY, ChildOf(link)));
+        assert_eq!(
+            marks(&mut world),
+            [
+                row("Link", true, true, false),
+                row("Body", true, false, false),
+                row("Hat", true, true, false),
+                row("Extra", false, false, true),
+            ]
+        );
+        // An added object is enough to mark the link.
+        world.entity_mut(link).remove::<InstanceOverrides>();
+        assert!(marks(&mut world)[0].2);
     }
 
     #[test]

@@ -65,6 +65,8 @@ struct WorkspaceFile {
     active: Option<PathBuf>,
     /// Shortcuts the user changed, by command ID. An empty text means none.
     bindings: BTreeMap<String, String>,
+    /// The size of the interface; 1 is the size of the display settings.
+    ui_scale: f32,
     #[serde(skip_serializing)]
     shortcuts: OldShortcuts,
 }
@@ -78,6 +80,7 @@ impl Default for WorkspaceFile {
             tabs: Vec::new(),
             active: None,
             bindings: BTreeMap::new(),
+            ui_scale: 1.0,
             shortcuts: OldShortcuts::default(),
         }
     }
@@ -88,6 +91,7 @@ pub(crate) struct Workspace {
     path: PathBuf,
     saved: Option<WorkspaceFile>,
     pub bindings: BTreeMap<String, String>,
+    pub ui_scale: f32,
     writable: bool,
     failed_tabs: Vec<PathBuf>,
     camera_restore: BTreeMap<u8, SavedCamera>,
@@ -150,6 +154,7 @@ impl Workspace {
             path,
             failed_tabs: Vec::new(),
             bindings,
+            ui_scale: (saved.as_ref()).map_or(1.0, |file| crate::ui::valid_scale(file.ui_scale)),
             camera_restore: saved
                 .as_ref()
                 .map(|file| file.cameras.clone())
@@ -230,6 +235,7 @@ pub(crate) fn save_now(world: &mut World) -> ProjectResult<()> {
             .collect(),
         active: docs.current_path().map(Path::to_owned),
         bindings: workspace.bindings.clone(),
+        ui_scale: workspace.ui_scale,
         ..default()
     };
     for path in &workspace.failed_tabs {
@@ -322,6 +328,7 @@ fn reopening_workspace_restores_saved_health_edit_tabs_and_dock() {
         .resource_mut::<Workspace>()
         .bindings
         .insert("bevy.frame".into(), "KeyJ".into());
+    world.resource_mut::<Workspace>().ui_scale = 1.25;
     save_now(world).unwrap();
 
     let mut reopened = setup(&path);
@@ -336,6 +343,7 @@ fn reopening_workspace_restores_saved_health_edit_tabs_and_dock() {
     assert_eq!(world.query::<&Health>().single(world).unwrap().current, 74);
     assert!(world.resource::<DockLayout>().leaf_of(console).is_none());
     assert_eq!(world.resource::<Workspace>().bindings["bevy.frame"], "KeyJ");
+    assert_eq!(world.resource::<Workspace>().ui_scale, 1.25);
 
     // Keys from before commands had IDs.
     fs::write(
