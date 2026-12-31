@@ -80,6 +80,19 @@ impl DockLayout {
         node
     }
 
+    /// The tab stacks, from left to right and from top to bottom.
+    pub fn leaves(&self) -> Vec<NodeId> {
+        let mut leaves = Vec::new();
+        let mut waiting = vec![self.root];
+        while let Some(id) = waiting.pop() {
+            match self.node(id) {
+                DockNode::Leaf { .. } => leaves.push(id),
+                DockNode::Split { children, .. } => waiting.extend(children.iter().rev()),
+            }
+        }
+        leaves
+    }
+
     pub fn node(&self, id: NodeId) -> &DockNode {
         &self.nodes[&id]
     }
@@ -333,20 +346,6 @@ impl DockLayout {
             }
         }
         self.nodes.retain(|id, _| reachable.contains(id));
-    }
-
-    /// Every leaf reachable from the root, in depth-first order.
-    #[cfg(test)]
-    fn leaves(&self) -> Vec<NodeId> {
-        let mut out = Vec::new();
-        let mut stack = vec![self.root];
-        while let Some(id) = stack.pop() {
-            match &self.nodes[&id] {
-                DockNode::Leaf { .. } => out.push(id),
-                DockNode::Split { children, .. } => stack.extend(children.iter().rev().copied()),
-            }
-        }
-        out
     }
 }
 

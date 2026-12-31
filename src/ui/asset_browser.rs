@@ -710,7 +710,9 @@ fn label_target(path: AssetPath<'static>, kind: &str) -> Box<dyn Scene> {
     if kind == "WorldAsset" {
         let asset = SceneAsset::World(path.clone());
         let target = AssetTarget(path);
-        Box::new(bsn! { asset target on(select_asset) on(asset_menu) })
+        Box::new(
+            bsn! { asset target @crate::ui::accessibility::clickable() on(select_asset) on(asset_menu) },
+        )
     } else if kind == "StandardMaterial" {
         let target = AssetTarget(path);
         Box::new(bsn! { Button TabIndex(0) target MaterialEntry on(activate_asset) on(asset_menu) })
@@ -892,7 +894,7 @@ fn entry_action(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
             let asset = SceneAsset::Dynamic(path.clone());
             let path = AssetTarget(path.clone());
             Some(Box::new(
-                bsn! { asset path on(open_scene_asset) on(select_asset) on(asset_menu) },
+                bsn! { asset path @crate::ui::accessibility::clickable() on(open_scene_asset) on(select_asset) on(asset_menu) },
             ))
         }
         EntryKind::File(path) if is_material(path.path()) => {

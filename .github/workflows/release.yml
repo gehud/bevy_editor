@@ -27,6 +27,11 @@ jobs:
           - { os: windows-latest, name: windows-x86_64 }
           - { os: macos-latest, name: macos-aarch64 }
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      # Signs the files, see docs/releases.md.
+      id-token: write
+      attestations: write
     defaults:
       run:
         shell: bash
@@ -34,9 +39,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: true
-      - name: Compare the tag with the version
+      - name: Compare the tag with the version and the changelog
         if: github.ref_type == 'tag'
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+        run: |
+          grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+          grep -qF "## [${GITHUB_REF_NAME#v}]" CHANGELOG.md
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --no-install-recommends libasound2-dev libfontconfig1-dev libudev-dev libwayland-dev libxkbcommon-dev
       - run: rustup toolchain install stable --profile minimal --component llvm-tools && rustup default stable
@@ -45,7 +52,7 @@ jobs:
         run: |
           folder="bevy-editor-${{ matrix.name }}"
           mkdir "$folder"
-          cp README.md CREDITS.md LICENSE-APACHE LICENSE-MIT "$folder"
+          cp README.md CHANGELOG.md CREDITS.md LICENSE-APACHE LICENSE-MIT "$folder"
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/release/bevy_editor.exe "$folder"
             7z a "$folder.zip" "$folder"
@@ -53,6 +60,11 @@ jobs:
             cp target/release/bevy_editor "$folder"
             tar -czf "$folder.tar.gz" "$folder"
           fi
+      - name: Sign
+        if: github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: bevy-editor-${{ matrix.name }}.*
       - uses: actions/upload-artifact@v7
         with:
           name: bevy-editor-${{ matrix.name }}
@@ -66,9 +78,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          path: files
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" bevy-editor-* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+      - name: Publish with the text of the changelog
+        run: |
+          awk -v version="## [${GITHUB_REF_NAME#v}]" 'index($0, "## [") == 1 { found = index($0, version) == 1; next } found' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}

@@ -161,6 +161,8 @@ pub(super) fn zip(folder: &Path, archive: &Path, program: &Path) -> ProjectResul
         let options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
             .large_file(file.metadata()?.len() > u64::from(u32::MAX))
+            // Otherwise, a zip file made on Windows does not store the permissions.
+            .system(zip::System::Unix)
             .unix_permissions(mode);
         writer.start_file(name.replace('\\', "/"), options)?;
         io::copy(&mut fs::File::open(&file)?, &mut writer)?;

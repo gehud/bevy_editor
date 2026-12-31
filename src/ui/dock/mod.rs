@@ -15,6 +15,7 @@ use bevy::{prelude::*, ui::UiSystems};
 pub(crate) use layout::SavedDock;
 pub use layout::{Axis, DockLayout, DockNode, DropZone, PanelId};
 pub use view::DockRoot;
+pub(super) use view::{DockLeafArea, DockTab, DragsPanel};
 
 pub struct DockPlugin;
 

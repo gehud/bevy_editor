@@ -1,0 +1,10 @@
+// bevy_editor_asset_version 1
+(
+  base: Some(Path("project://models/fox.glb#Animation2")),
+  events: [
+    (seconds: 0.1, name: "footstep", value: "front"),
+    (seconds: 0.35, name: "footstep", value: "back"),
+    (seconds: 0.65, name: "footstep", value: "front"),
+    (seconds: 0.9, name: "footstep", value: "back"),
+  ],
+)

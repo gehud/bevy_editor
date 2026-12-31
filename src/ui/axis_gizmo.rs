@@ -96,6 +96,12 @@ fn circle(axis: usize, positive: bool) -> impl Scene {
     } else {
         Vec::new()
     };
+    let mut node = accesskit::Node::new(accesskit::Role::Button);
+    if !positive {
+        // The others have a text.
+        node.set_label(format!("-{}", LABELS[axis]));
+    }
+    let node = bevy::a11y::AccessibilityNode(node);
     bsn! {
         Button
         Node {
@@ -108,6 +114,8 @@ fn circle(axis: usize, positive: bool) -> impl Scene {
         }
         BackgroundColor(color)
         marker
+        node
+        super::accessibility::KeyClicks
         on(click_axis)
         Children [ {label} ]
     }

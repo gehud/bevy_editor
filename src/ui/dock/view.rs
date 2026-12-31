@@ -292,6 +292,7 @@ fn tab(look: Box<dyn Scene>, leaf: NodeId, index: usize, panel: PanelId) -> impl
         Button
         DockTab { leaf: leaf, index: index }
         handle
+        crate::ui::accessibility::KeyClicks
         on(interact::click_tab)
         on(tab_menu::open)
         on(interact::start_panel_drag)

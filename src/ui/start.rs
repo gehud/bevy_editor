@@ -33,42 +33,44 @@ pub(crate) struct StartUiPlugin;
 
 impl Plugin for StartUiPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((FeathersPlugins, bevy_ui_svg::SvgPlugin))
-            .insert_resource(UiTheme(super::editor_theme()))
-            // Output of a build is picked up at this rate.
-            .insert_resource(WinitSettings {
-                focused_mode: UpdateMode::reactive(std::time::Duration::from_millis(100)),
-                unfocused_mode: UpdateMode::reactive_low_power(std::time::Duration::from_millis(
-                    250,
-                )),
-            })
-            .init_resource::<window_frame::WindowMaximized>()
-            .init_resource::<Chosen>()
-            .init_resource::<ListVersion>()
-            .add_systems(Startup, (camera, root.spawn()))
-            .add_systems(
-                Update,
+        app.add_plugins((
+            FeathersPlugins,
+            bevy_ui_svg::SvgPlugin,
+            super::accessibility::AccessibilityPlugin,
+        ))
+        .insert_resource(UiTheme(super::editor_theme()))
+        // Output of a build is picked up at this rate.
+        .insert_resource(WinitSettings {
+            focused_mode: UpdateMode::reactive(std::time::Duration::from_millis(100)),
+            unfocused_mode: UpdateMode::reactive_low_power(std::time::Duration::from_millis(250)),
+        })
+        .init_resource::<window_frame::WindowMaximized>()
+        .init_resource::<Chosen>()
+        .init_resource::<ListVersion>()
+        .add_systems(Startup, (camera, root.spawn()))
+        .add_systems(
+            Update,
+            (
+                style::update_hover_backgrounds,
+                text_fields::fit,
+                project_menu::init_settings_fields,
+                crate::dialog::update,
+                crate::dialog::init_prompt,
+                poll,
+                list_projects,
+                show_choice,
+                show_progress,
                 (
-                    style::update_hover_backgrounds,
-                    text_fields::fit,
-                    project_menu::init_settings_fields,
-                    crate::dialog::update,
-                    crate::dialog::init_prompt,
-                    poll,
-                    list_projects,
-                    show_choice,
-                    show_progress,
+                    window_frame::sync_window_maximized,
                     (
-                        window_frame::sync_window_maximized,
-                        (
-                            title_bar::update_maximize_icon,
-                            window_frame::toggle_resize_handles,
-                            window_frame::toggle_window_outline,
-                        ),
-                    )
-                        .chain(),
-                ),
-            );
+                        title_bar::update_maximize_icon,
+                        window_frame::toggle_resize_handles,
+                        window_frame::toggle_window_outline,
+                    ),
+                )
+                    .chain(),
+            ),
+        );
     }
 }
 

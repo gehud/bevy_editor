@@ -226,6 +226,7 @@ pub(super) fn tool_button(tool: Tool, icon: impl Scene) -> impl Scene {
         }
         BackgroundColor(Color::NONE)
         tool
+        super::accessibility::KeyClicks
         on(pick_tool)
         Children [ @{icon} ]
     }
@@ -278,6 +279,7 @@ pub(super) fn snap_button() -> impl Scene {
         }
         BackgroundColor(colors::ITEM_BG)
         SnapButton
+        super::accessibility::KeyClicks
         on(toggle_snap)
         Children [ @icon_sq(icons::MAGNET, 14.0, ink::E6) ]
     }
@@ -342,6 +344,7 @@ pub(super) fn gizmo_option(option: GizmoOption, initial: &'static str) -> impl S
         }
         BackgroundColor(colors::ITEM_BG)
         option
+        super::accessibility::KeyClicks
         on(toggle_gizmo_option)
         Children [ @label(initial, ink::B9B9) Pickable::IGNORE ]
     }

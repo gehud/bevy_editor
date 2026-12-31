@@ -1,0 +1,43 @@
+// bevy_editor_asset_version 1
+(
+  duration: 4.0,
+  tracks: [
+    (
+      target: "Hinge",
+      component: "bevy_transform::components::transform::Transform",
+      field: ".rotation",
+      keys: [
+        (seconds: 0.0, value: Rotation((0.0, 0.0, 0.0, 1.0)), easing: EaseInOut),
+        (seconds: 1.0, value: Rotation((-0.0, -0.819152, -0.0, 0.573576)), easing: Linear),
+        (seconds: 2.5, value: Rotation((-0.0, -0.819152, -0.0, 0.573576)), easing: Bounce),
+        (seconds: 3.5, value: Rotation((0.0, 0.0, 0.0, 1.0)), easing: Linear),
+      ],
+    ),
+    (
+      target: "Lamp",
+      component: "bevy_light::point_light::PointLight",
+      field: ".intensity",
+      keys: [
+        (seconds: 0.0, value: Number(2000.0), easing: EaseOut),
+        (seconds: 0.5, value: Number(90000.0), easing: Linear),
+        (seconds: 2.8, value: Number(90000.0), easing: EaseIn),
+        (seconds: 3.5, value: Number(2000.0), easing: Linear),
+      ],
+    ),
+    (
+      target: "Lamp",
+      component: "bevy_light::point_light::PointLight",
+      field: ".color",
+      keys: [
+        (seconds: 0.0, value: Color(Srgba((red: 1.0, green: 0.25, blue: 0.2, alpha: 1.0))), easing: Linear),
+        (seconds: 1.0, value: Color(Srgba((red: 0.3, green: 1.0, blue: 0.45, alpha: 1.0))), easing: Linear),
+        (seconds: 2.5, value: Color(Srgba((red: 0.3, green: 1.0, blue: 0.45, alpha: 1.0))), easing: Linear),
+        (seconds: 3.5, value: Color(Srgba((red: 1.0, green: 0.25, blue: 0.2, alpha: 1.0))), easing: Linear),
+      ],
+    ),
+  ],
+  events: [
+    (seconds: 0.0, name: "creak", value: ""),
+    (seconds: 3.0, name: "slam", value: ""),
+  ],
+)

@@ -2,6 +2,7 @@
 
 use bevy::{
     input::mouse::MouseScrollPixelsPerLine,
+    input_focus::InputFocus,
     picking::events::{PointerClick, PointerDrag, PointerDragEnd, PointerDragStart, PointerScroll},
     prelude::*,
     ui::UiGlobalTransform,
@@ -14,7 +15,7 @@ use super::{
         Splitter,
     },
 };
-use crate::ui::style::colors;
+use crate::ui::{accessibility::PanelToFocus, style::colors};
 
 /// Smallest size a split child can be resized to, in logical pixels.
 const MIN_CHILD_SIZE: f32 = 60.0;
@@ -55,6 +56,8 @@ pub(super) fn click_tab(
     mut click: On<PointerClick>,
     tabs: Query<&DockTab>,
     mut layout: ResMut<DockLayout>,
+    focus: Res<InputFocus>,
+    mut to_focus: ResMut<PanelToFocus>,
 ) {
     let Ok(tab) = tabs.get(click.entity) else {
         return;
@@ -62,6 +65,10 @@ pub(super) fn click_tab(
     click.propagate(false);
     if click.button == PointerButton::Primary && layout.active_index(tab.leaf) != Some(tab.index) {
         layout.activate(tab.leaf, tab.index);
+        // The tabs are made again.
+        if focus.get() == Some(click.entity) {
+            to_focus.0 = layout.active_panel(tab.leaf);
+        }
     }
 }
 

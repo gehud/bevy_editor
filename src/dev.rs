@@ -1,6 +1,7 @@
 //! Development helpers.
 
 use bevy::{
+    input::ButtonState,
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
 };
@@ -13,7 +14,7 @@ pub const SCREENSHOT_ENV: &str = "BEVY_EDITOR_SCREENSHOT";
 /// an asset, `mark:<path>` marks an entry of the Assets panel, `open:<file>` opens a scene,
 /// `panel:<id>` shows a panel, `select:<name>` selects an object, and `assign:<path>` gives the selected object a material. `press:<x>:<y>`, `move:<x>:<y>` and
 /// `release:<x>:<y>` use the left mouse button at a place in the window, and `right:<x>:<y>` clicks
-/// the right one.
+/// the right one. `key:<keys>` presses keys, such as `key:Command+Shift+KeyS`.
 const COMMANDS_ENV: &str = "BEVY_EDITOR_SCREENSHOT_COMMANDS";
 /// The first command runs after this many frames, and the others follow.
 const COMMAND_FRAME: u32 = 60;
@@ -38,6 +39,10 @@ impl Plugin for DevPlugin {
 #[derive(Resource)]
 struct ScreenshotRequest(String);
 
+/// Keys to release in the next frame.
+#[derive(Resource)]
+struct HeldKeys(crate::commands::Chord);
+
 fn capture_screenshot(
     mut commands: Commands,
     request: Res<ScreenshotRequest>,
@@ -45,6 +50,11 @@ fn capture_screenshot(
     mut exit: MessageWriter<AppExit>,
 ) {
     *frame += 1;
+    commands.queue(|world: &mut World| {
+        if let Some(HeldKeys(chord)) = world.remove_resource() {
+            send_keys(world, chord, ButtonState::Released);
+        }
+    });
     if let Some(index) = frame.checked_sub(COMMAND_FRAME)
         && index.is_multiple_of(5)
         && let Ok(ids) = std::env::var(COMMANDS_ENV)
@@ -56,6 +66,14 @@ fn capture_screenshot(
                 crate::ui::mark(world, path);
             } else if let Some((action, place)) = pointer_action(&id) {
                 use_pointer(world, action, place);
+            } else if let Some(chord) = id.strip_prefix("key:") {
+                match crate::commands::Chord::parse(chord) {
+                    Some(chord) => {
+                        send_keys(world, chord, ButtonState::Pressed);
+                        world.insert_resource(HeldKeys(chord));
+                    }
+                    None => warn!("Unknown key {chord}"),
+                }
             } else if let Some(path) = id.strip_prefix("asset:") {
                 crate::ui::show_asset(world, path.to_owned().into());
             } else if let Some(path) = id.strip_prefix("open:") {
@@ -93,6 +111,45 @@ fn capture_screenshot(
             .observe(save_to_disk(request.0.clone()));
     } else if *frame == capture + EXIT_DELAY {
         exit.write(AppExit::Success);
+    }
+}
+
+/// Does what the window does when keys are pressed, or released.
+fn send_keys(world: &mut World, chord: crate::commands::Chord, state: bevy::input::ButtonState) {
+    use bevy::{
+        input::keyboard::{Key, KeyboardInput, NativeKey},
+        window::{PrimaryWindow, WindowEvent},
+    };
+
+    let mut windows = world.query_filtered::<Entity, With<PrimaryWindow>>();
+    let Ok(window) = windows.single(world) else {
+        return;
+    };
+    let modifiers = [
+        (chord.command, KeyCode::ControlLeft),
+        (chord.shift, KeyCode::ShiftLeft),
+        (chord.alt, KeyCode::AltLeft),
+    ];
+    let keys = modifiers
+        .iter()
+        .filter_map(|(used, key)| used.then_some(*key))
+        .chain([chord.key]);
+    for key_code in keys {
+        let input = KeyboardInput {
+            key_code,
+            logical_key: match key_code {
+                KeyCode::Enter => Key::Enter,
+                KeyCode::Escape => Key::Escape,
+                KeyCode::Tab => Key::Tab,
+                _ => Key::Unidentified(NativeKey::Unidentified),
+            },
+            state,
+            text: None,
+            repeat: false,
+            window,
+        };
+        world.write_message(WindowEvent::from(input.clone()));
+        world.write_message(input);
     }
 }
 

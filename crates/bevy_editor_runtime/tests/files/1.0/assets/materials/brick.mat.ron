@@ -1,0 +1,6 @@
+// bevy_editor_material_version 1
+(
+    base_color: Srgba((red: 0.5, green: 0.25, blue: 1.0, alpha: 1.0)),
+    base_color_texture: Some(Path("project://textures/brick.png")),
+    perceptual_roughness: 0.75,
+)

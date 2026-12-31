@@ -53,8 +53,10 @@ fn mode(wait: Duration) -> WinitSettings {
     }
 }
 
-fn set_mode(mut settings: ResMut<WinitSettings>) {
-    *settings = mode(IDLE_WAIT);
+fn set_mode(settings: Option<ResMut<WinitSettings>>) {
+    if let Some(mut settings) = settings {
+        *settings = mode(IDLE_WAIT);
+    }
 }
 
 type OnScreen = Or<(

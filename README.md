@@ -47,9 +47,9 @@ and of an exported game compile Bevy, which takes several minutes each.
 4. Click **Project → Export Game…**. The zip file for your platform goes into the project's `export`
    folder.
 
+[Your first game](docs/first-game.md) is a tutorial, and [Use the editor](docs/manual.md) is the manual.
 To use the editor with a game that you already have, read
-[Integrate a game project](docs/project-integration.md). Press **Help → Keyboard Shortcuts** in the
-editor for the controls.
+[Integrate a game project](docs/project-integration.md).
 
 To look at a larger project, open the sample:
 
@@ -71,7 +71,7 @@ The editor can be extended with Bevy plugins, see [Extend the editor](docs/exten
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets
-cargo fmt -p bevy_editor -p bevy_editor_runtime -p bevy_ui_svg -p sample_project -p physics_project
+cargo fmt -p bevy_editor -p bevy_editor_runtime -p bevy_ui_svg -p sample_project
 ```
 
 A further test compares the editor window with the picture above. It needs a display:

@@ -45,9 +45,9 @@ pub mod colors {
     /// Names and icons of scene instances and their contents.
     pub const INSTANCE: Color = hex(0x7FB4F2);
     /// Something that is only in the instance, not in its file.
-    pub const ADDED: Color = hex(0x4CAF50);
+    pub const ADDED: Color = hex(0x57BD5B);
     /// Something of the file that the instance does not have.
-    pub const REMOVED: Color = hex(0xD9534F);
+    pub const REMOVED: Color = hex(0xF08D89);
 
     /// Outer window border.
     pub const WINDOW_BORDER: Color = hex(0x404040);
@@ -88,7 +88,8 @@ pub mod ink {
     pub const AFAF: Color = hex(0xAFAFAF);
     pub const A8A8: Color = hex(0xA8A8A8);
     pub const A4A4: Color = hex(0xA4A4A6);
-    pub const DIM: Color = palette::LIGHT_GRAY_2; // #838385
+    /// Lighter than the #838385 of the design, which is hard to read on inputs and cards.
+    pub const DIM: Color = hex(0xA2A2A5);
     pub const F2F2: Color = hex(0xF2F2F2);
     pub const EBEB: Color = hex(0xEBEBEB);
     pub const TAB_CORNER: Color = hex(0x2A2A2A);
@@ -246,5 +247,39 @@ pub(super) fn update_hover_backgrounds(
         } else {
             colors.normal
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The contrast of WCAG 2: from 1 for equal colors to 21 for black and white.
+    fn contrast(a: Color, b: Color) -> f32 {
+        let [a, b] = [a, b].map(|color| color.to_linear().luminance() + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn texts_are_readable_on_all_surfaces() {
+        let surfaces = [colors::WINDOW_BG, colors::PANE_BG, colors::ITEM_BG];
+        let texts = [
+            ink::E6,
+            ink::DDD,
+            ink::B9B9,
+            ink::AFAF,
+            ink::A8A8,
+            ink::A4A4,
+            ink::DIM,
+            colors::INSTANCE,
+            colors::ADDED,
+            colors::REMOVED,
+        ];
+        for text in texts {
+            for surface in surfaces {
+                let contrast = contrast(text, surface);
+                assert!(contrast >= 4.5, "{text:?} on {surface:?}: {contrast}");
+            }
+        }
     }
 }

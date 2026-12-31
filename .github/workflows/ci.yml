@@ -26,7 +26,8 @@ jobs:
         with:
           submodules: true
       - run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
-      - run: cargo fmt -p bevy_editor -p bevy_editor_runtime -p bevy_ui_svg -p sample_project -p physics_project -- --check
+      - run: cargo fmt -p bevy_editor -p bevy_editor_runtime -p bevy_ui_svg -p sample_project -- --check
+      - run: cargo fmt --manifest-path examples/physics_project/Cargo.toml -p physics_project -- --check
 
   clippy:
     runs-on: ubuntu-latest
@@ -37,7 +38,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install --no-install-recommends libasound2-dev libfontconfig1-dev libudev-dev libwayland-dev libxkbcommon-dev
       - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
       # Without default features, Bevy is linked statically, as in a release.
-      - run: cargo clippy --workspace --all-targets --no-default-features --features sample_project/editor,physics_project/editor --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --no-default-features --features sample_project/editor --locked -- -D warnings
       - name: Check the game without the editor
         run: cargo clippy -p sample_project --no-default-features --locked -- -D warnings
       - name: Make sure the game does not depend on the editor
@@ -58,11 +59,35 @@ jobs:
       # llvm-tools provides the linker chosen in .cargo/config.toml for Windows.
       - run: rustup toolchain install stable --profile minimal --component llvm-tools
       - run: rustup default stable
-      - run: cargo test --workspace --no-default-features --features sample_project/editor,physics_project/editor --locked
+      - run: cargo test --workspace --no-default-features --features sample_project/editor --locked
       - name: Check the sample project's scenes
         run: cargo run -p sample_project --no-default-features --features editor --locked -- --check-scenes
-      - name: Check the scenes of the example with plugins from crates.io
-        run: cargo run -p physics_project --no-default-features --features editor --locked -- --check-scenes
+      # Limits for the editor's own work in a scene with 10,000 entities, without a GPU.
+      - name: Check frame times and memory
+        if: runner.os == 'Linux'
+        run: cargo run --example large_scene --no-default-features --locked
+        env:
+          BEVY_EDITOR_BENCHMARK: headless
+          BEVY_EDITOR_BENCHMARK_MAX_MS: 50
+          BEVY_EDITOR_BENCHMARK_MAX_MB: 1000
+          LARGE_SCENE_ROOTS: 320
+
+  # An extension that uses plugins from crates.io, in a project of its own.
+  physics-example:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/physics_project
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - run: sudo apt-get update && sudo apt-get install --no-install-recommends libasound2-dev libfontconfig1-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - run: cargo test --no-default-features --features editor --locked
+      - run: cargo run --no-default-features --features editor --locked -- --check-scenes
+      - name: Check the game without the editor
+        run: cargo clippy --no-default-features --locked -- -D warnings
 
   # What the README tells new users to do: create a project, then export it.
   new-project:
@@ -92,6 +117,7 @@ jobs:
       - name: Look into the zip file
         working-directory: ${{ runner.temp }}/my-game/export
         run: |
-          unzip -l my-game-*.zip | tee files.txt
+          # Windows has no unzip.
+          python -m zipfile -l my-game-*.zip | tee files.txt
           grep -q "assets/scenes/main.scn.ron" files.txt
           grep -q "bevy-editor.ron" files.txt

@@ -39,7 +39,16 @@ mod workspace;
 
 use std::path::{Path, PathBuf};
 
-use bevy::{prelude::*, window::WindowResolution};
+use bevy::{
+    app::{PluginGroup, ScheduleRunnerPlugin},
+    prelude::*,
+    render::{
+        RenderPlugin,
+        settings::{RenderCreation, WgpuSettings},
+    },
+    window::WindowResolution,
+    winit::WinitPlugin,
+};
 
 pub use start::run_standalone;
 
@@ -99,28 +108,41 @@ impl Plugin for EditorPlugin {
         );
         app.insert_resource(workspace::Workspace::load(root.as_ref()));
         ui::register_asset_inspection_source(app);
-        app.add_plugins(
-            DefaultPlugins
-                .set(AssetPlugin {
-                    file_path: asset_folder,
-                    ..default()
-                })
-                .set(bevy::log::LogPlugin {
-                    custom_layer: console::log_layer,
-                    ..default()
-                })
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "Bevy Editor".into(),
-                        // Sized like the design's window; the editor draws its own title bar.
-                        resolution: WindowResolution::new(1660, 880),
-                        decorations: false,
-                        ..default()
-                    }),
-                    close_when_requested: false,
+        let headless = benchmark::is_headless();
+        let mut plugins = DefaultPlugins
+            .build()
+            .set(AssetPlugin {
+                file_path: asset_folder,
+                ..default()
+            })
+            .set(bevy::log::LogPlugin {
+                custom_layer: console::log_layer,
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Bevy Editor".into(),
+                    // Sized like the design's window; the editor draws its own title bar.
+                    resolution: WindowResolution::new(1660, 880),
+                    decorations: false,
                     ..default()
                 }),
-        );
+                close_when_requested: false,
+                ..default()
+            });
+        if headless {
+            plugins = plugins
+                .set(RenderPlugin {
+                    render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+                        backends: None,
+                        ..default()
+                    })),
+                    ..default()
+                })
+                .disable::<WinitPlugin>();
+            app.add_plugins(ScheduleRunnerPlugin::default());
+        }
+        app.add_plugins(plugins);
         if app
             .world()
             .get_resource::<project::ProjectSettings>()

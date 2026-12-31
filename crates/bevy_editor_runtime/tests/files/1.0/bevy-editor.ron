@@ -1,0 +1,21 @@
+(
+    version: 1,
+    asset_roots: {
+        "project": "assets",
+        "shared": "assets",
+    },
+    startup_scene: Some("assets/scenes/main.scn.ron"),
+    build_command: ["cargo", "build", "--features", "editor"],
+    launch_arguments: ["--level", "2"],
+    game_instances: 2,
+    mipmaps: true,
+    export: (
+        name: Some("My Game"),
+        include: ["assets/voices"],
+        all_assets: true,
+        compress_textures: false,
+    ),
+    extensions: {
+        "physics": (gravity: 9.5),
+    },
+)

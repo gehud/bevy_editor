@@ -2,7 +2,7 @@
 
 This file tracks what Bevy Editor can do today and what is left before it is a full editor.
 
-Last reviewed on 2026-12-31 at commit `7927a76`, with Bevy 0.20.1 from the fork in `bevy/`.
+Last reviewed on 2026-12-31 at commit `532f599`, with Bevy 0.20.1 from the fork in `bevy/`.
 
 ## What "full editor" means here
 
@@ -58,7 +58,7 @@ listed as tasks in the pending milestones.
 | [M19 Reusable scenes](#m19-reusable-scenes) (in progress) | L | M15, D1 | 0.5 |
 | [M22 Projects, builds and export](#m22-projects-builds-and-export) (in progress) | L | M13 | 0.8 |
 | [M23 Extension ecosystem](#m23-extension-ecosystem) (in progress) | M | M13, M16 | 0.9 |
-| [M24 1.0 readiness](#m24-10-readiness) | L | All | 1.0 |
+| [M24 1.0 readiness](#m24-10-readiness) (in progress) | L | All | 1.0 |
 | [Bevy alignment](#ongoing-bevy-alignment) | L | | Every version |
 
 D1 is a [decision](#decisions). Sizes compare scope, not calendar time:
@@ -82,7 +82,7 @@ Measured on 2026-12-29 on Linux (Wayland, RTX 3050 laptop GPU, 144 Hz display).
 | Check | Result |
 | --- | --- |
 | Code size | 53,563 lines of Rust in `src`, `crates` and `examples` |
-| `cargo test --workspace` | 177 passed, 0 failed on 2026-12-30 |
+| `cargo test --workspace` | 224 passed, 0 failed on 2026-12-31 |
 | `cargo clippy --workspace --all-targets` | No warnings |
 | `cargo fmt --check` on the workspace crates | Clean |
 | Editor on the sample project | Starts and renders |
@@ -104,6 +104,9 @@ the Scene Tree stopped creating every row:
 | Dragging an entity | 180 ms | 5 ms | 13 ms |
 
 An idle editor uses about 0.1 CPU cores, down from 1.4.
+
+CI runs the same benchmark without a GPU (`BEVY_EDITOR_BENCHMARK=headless`), and fails if a median exceeds
+50 ms or the memory 1,000 MB. Here, the medians were 4 to 8 ms and the memory 320 MB on 2026-12-31.
 
 ## Completed milestones
 
@@ -526,11 +529,16 @@ public API, and still builds after a minor release.
 
 **Goal:** the editor can be relied on for real projects.
 
-- [ ] Files from any 1.x version open in later 1.x versions, checked by tests.
-- [ ] User manual with a first-game tutorial.
-- [ ] Keyboard-only use, screen-reader labels, contrast and interface scale.
-- [ ] Performance and memory limits checked in CI.
-- [ ] Release process with changelog, signed packages and stated support for Bevy versions.
+- [x] Files from any 1.x version open in later 1.x versions. A test reads
+  [files of each version](crates/bevy_editor_runtime/tests/files), which never change.
+- [x] [User manual](docs/manual.md) with a [first-game tutorial](docs/first-game.md).
+- [x] Keyboard-only use, names for screen readers, and interface scale. A test checks the contrast of
+  texts.
+- [ ] Try the editor with screen readers on Windows and macOS.
+- [x] Limits for frame times and memory in CI.
+- [x] [Release process](docs/releases.md) with a changelog and signed builds, and stated support for Bevy
+  versions.
+- [ ] Certificates of Microsoft and Apple, so that the systems do not warn about downloads.
 - [ ] One complete game made with the editor by someone outside the project.
 
 **Done when** all six goals at the top of this file hold on Linux, Windows and macOS.

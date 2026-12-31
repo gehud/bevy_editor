@@ -1,0 +1,12 @@
+(
+  resources: {},
+  entities: {
+    1: (
+      components: {
+        "bevy_ecs::name::Name": "Turret",
+        "bevy_transform::components::transform::Transform": (translation: (0.0, 0.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
+        "old_files::Health": (current: 10.0),
+      },
+    ),
+  },
+)

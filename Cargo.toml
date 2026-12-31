@@ -11,7 +11,8 @@ default = ["dev"]
 dev = ["bevy/dynamic_linking"]
 
 [dependencies]
-bevy = { workspace = true, features = ["bevy_feathers", "system_clipboard", "system_font_discovery", "debug"] }
+bevy = { workspace = true, features = ["bevy_feathers", "system_clipboard", "system_font_discovery", "debug", "accesskit_unix"] }
+accesskit = "0.24"
 bevy_editor_runtime = { path = "crates/bevy_editor_runtime" }
 bevy_ui_svg = { path = "crates/bevy_ui_svg" }
 percent-encoding = "2"
@@ -31,7 +32,8 @@ sample_project = { path = "examples/sample_project", default-features = false }
 [workspace]
 # The Bevy fork is a git submodule with its own workspace; keep it out of ours.
 members = ["crates/*", "examples/*_project"]
-exclude = ["bevy"]
+# The physics example needs other features of Bevy, which would compile it twice in every build.
+exclude = ["bevy", "examples/physics_project"]
 
 [workspace.dependencies]
 bevy = { path = "bevy", version = "0.20.1" }
@@ -44,11 +46,6 @@ bevy = { path = "bevy", version = "0.20.1" }
 # Check with `cargo tree -d`: no `bevy_*` crate should appear twice.
 [patch.crates-io]
 bevy = { path = "bevy" }
-# Plugins of examples/physics_project depend on these directly.
-bevy_curve = { path = "bevy/crates/bevy_curve" }
-bevy_math = { path = "bevy/crates/bevy_math" }
-bevy_reflect = { path = "bevy/crates/bevy_reflect" }
-bevy_shape = { path = "bevy/crates/bevy_shape" }
 
 # Our own code: light optimization, fast incremental rebuilds.
 [profile.dev]

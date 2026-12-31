@@ -1,0 +1,37 @@
+// bevy_editor_asset_version 1
+(
+  parameters: [
+    (name: "speed", value: Number(0.0)),
+    (name: "look", value: Trigger),
+  ],
+  layers: [
+    (
+      name: "Body",
+      states: [
+        (
+          name: "Move",
+          motion: Blend(
+            parameter: "speed",
+            clips: [
+              (at: 0.0, clip: Imported(Path("project://models/fox.glb#Animation0"))),
+              (at: 1.0, clip: Clip(Path("project://animations/fox-walk.clip.ron"))),
+              (at: 3.0, clip: Clip(Path("project://animations/fox-run.clip.ron"))),
+            ],
+          ),
+          position: (40.0, 60.0),
+        ),
+        (
+          name: "Look Around",
+          motion: Clip(Imported(Path("project://models/fox.glb#Animation0"))),
+          speed: 1.5,
+          repeat: false,
+          position: (320.0, 60.0),
+        ),
+      ],
+      transitions: [
+        (to: "Look Around", conditions: [(parameter: "look", test: On)], seconds: 0.3),
+        (from: "Look Around", to: "Move", at_end: true, seconds: 0.4),
+      ],
+    ),
+  ],
+)

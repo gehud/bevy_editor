@@ -1,0 +1,5 @@
+// bevy_editor_asset_version 1
+(
+    damage: 40.0,
+    icon: Some(Path("project://textures/brick.png")),
+)

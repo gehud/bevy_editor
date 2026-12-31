@@ -13,6 +13,7 @@
 //! └ status bar ─────────────────────────────────────────────────────────────┘
 //! ```
 
+mod accessibility;
 mod animator;
 mod asset_browser;
 mod asset_files;
@@ -69,6 +70,7 @@ use crate::{scene_edit::RootOrder, scene_file::handle_window_close, scene_instan
 use hierarchy::SceneTreeState;
 use style::colors;
 
+pub(crate) use accessibility::{focus_menu_bar, focus_next_panel};
 pub(crate) use animator::delete as delete_animator_part;
 pub(crate) use asset_browser::{register_asset_inspection_source, show_project_assets};
 pub(crate) use asset_files::{delete_assets, mark, move_assets, new_folder, rename_asset};
@@ -293,7 +295,12 @@ impl Plugin for EditorUiPlugin {
         bevy_editor_runtime::sprites::add_systems(app);
         bevy_editor_runtime::tilemap::add_systems(app);
         app.add_plugins((FeathersPlugins, bevy_ui_svg::SvgPlugin, dock::DockPlugin))
-            .add_plugins(asset_browser::AssetBrowserPlugin)
+            .add_plugins((
+                asset_browser::AssetBrowserPlugin,
+                accessibility::AccessibilityPlugin,
+            ))
+            .init_resource::<accessibility::PanelToFocus>()
+            .add_systems(Update, accessibility::focus_panel)
             .insert_resource(UiTheme(editor_theme()))
             .add_systems(PreStartup, panels::restore_layout)
             .init_resource::<window_frame::WindowMaximized>()

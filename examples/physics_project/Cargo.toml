@@ -13,7 +13,7 @@ editor = ["dep:bevy_editor"]
 
 [dependencies]
 avian3d = "0.8"
-bevy = { workspace = true }
+bevy = { path = "../../bevy", version = "0.20.1" }
 bevy_editor = { path = "../..", default-features = false, optional = true }
 bevy_editor_runtime = { path = "../../crates/bevy_editor_runtime" }
 bevy_enhanced_input = "0.27"
@@ -21,3 +21,20 @@ serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+# The plugins from crates.io have to use the editor's Bevy, and so do the parts of Bevy that they
+# depend on directly.
+[patch.crates-io]
+bevy = { path = "../../bevy" }
+bevy_curve = { path = "../../bevy/crates/bevy_curve" }
+bevy_math = { path = "../../bevy/crates/bevy_math" }
+bevy_reflect = { path = "../../bevy/crates/bevy_reflect" }
+bevy_shape = { path = "../../bevy/crates/bevy_shape" }
+
+[workspace]
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

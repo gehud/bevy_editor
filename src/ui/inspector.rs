@@ -836,6 +836,7 @@ fn card(
         }
         BackgroundColor(colors::ITEM_BG)
         toggle
+        crate::ui::accessibility::KeyClicks
         on(toggle_card)
         Children [
             @icon_sq(chevron, 15.0, ink::C4C4)

@@ -16,6 +16,8 @@
 //!   what was added.
 //! - Click the eye to hide or show the entity ([`Visibility`]).
 //! - Delete removes the selected entities (with their descendants).
+//! - The arrow keys select the rows above and below, and collapse and expand. Shift extends the
+//!   selection.
 //! - F2 or a double-click renames in place: Enter (or clicking elsewhere) applies the name to
 //!   every selected entity, Escape cancels.
 //! - Drag rows to reorder or reparent them: the top or bottom quarter of a row drops before or
@@ -23,16 +25,24 @@
 //!   moves to the end of the root list. Dragging a selected row moves the whole selection;
 //!   reparented entities keep their world transform.
 
+use accesskit::Role;
 use bevy::{
+    a11y::AccessibilityNode,
     camera::Camera,
     ecs::{archetype::Archetype, component::Components, system::SystemParam},
     feathers::{
         controls::{FeathersTextInput, FeathersTextInputContainer},
+        focus::FocusIndicator,
         theme::ThemeBackgroundColor,
         tokens,
     },
-    input::keyboard::{Key, KeyboardInput},
-    input_focus::{AutoFocus, FocusLost, FocusedInput, InputFocus},
+    input::{
+        ButtonState,
+        keyboard::{Key, KeyboardInput},
+    },
+    input_focus::{
+        AutoFocus, FocusCause, FocusLost, FocusedInput, InputFocus, tab_navigation::TabIndex,
+    },
     light::{DirectionalLight, PointLight, SpotLight},
     picking::events::{PointerClick, PointerDrag, PointerDragEnd, PointerDragStart},
     platform::collections::{HashMap, HashSet},
@@ -72,6 +82,10 @@ const DOUBLE_CLICK_SECS: f64 = 0.4;
 
 /// Scene Tree panel contents: filter, "Add Entity" and the entity hierarchy.
 pub fn scene_tree_content() -> impl Scene {
+    let mut tree_node = accesskit::Node::new(Role::Tree);
+    tree_node.set_label("Scene");
+    tree_node.set_multiselectable();
+    let tree_node = AccessibilityNode(tree_node);
     bsn! {
         Node {
             flex_grow: 1.0,
@@ -88,6 +102,7 @@ pub fn scene_tree_content() -> impl Scene {
                 SceneTreeFilter
                 --
                 @wide_button(icons::PACKAGE_PLUS, "Add Entity")
+                crate::ui::accessibility::KeyClicks
                 on(add_entity)
             ]
             --
@@ -101,6 +116,10 @@ pub fn scene_tree_content() -> impl Scene {
             }
             ScrollArea
             SceneTreeRows
+            TabIndex(0)
+            FocusIndicator
+            tree_node
+            on(press_tree_key)
             on(super::drop_scene_asset)
             on(super::context_menu::tree_menu)
             Children [
@@ -667,6 +686,17 @@ fn row_scene(row: &Row) -> impl Scene + use<> {
         })
     };
     let badge = row.added.then_some(Badge::Added);
+    let mut row_node = accesskit::Node::new(Role::TreeItem);
+    row_node.set_label(row.name.clone());
+    row_node.set_level(row.depth + 1);
+    row_node.set_selected(row.selected);
+    if row.has_children {
+        row_node.set_expanded(row.expanded);
+    }
+    if !row.visible {
+        row_node.set_description("Hidden");
+    }
+    let row_node = AccessibilityNode(row_node);
     let open_button = row.opens.then(|| {
         bsn! {
             Button
@@ -708,6 +738,7 @@ fn row_scene(row: &Row) -> impl Scene + use<> {
         BorderColor { top: border, bottom: border, left: border, right: border }
         target
         TreeRow
+        row_node
         on(super::drop_scene_asset)
         on(super::drop_material)
         on(super::context_menu::tree_menu)
@@ -751,6 +782,7 @@ fn row_scene(row: &Row) -> impl Scene + use<> {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 fn select_row(
     mut click: On<PointerClick>,
     rows: Query<&RowEntity, With<TreeRow>>,
@@ -758,11 +790,15 @@ fn select_row(
     time: Res<Time<Real>>,
     mut state: ResMut<SceneTreeState>,
     mut selection: ResMut<Selection>,
+    tree: Single<Entity, With<SceneTreeRows>>,
+    mut focus: ResMut<InputFocus>,
 ) {
     let Ok(RowEntity(entity)) = rows.get(click.entity) else {
         return;
     };
     click.propagate(false);
+    // The arrow keys go on from here.
+    focus.set(*tree, FocusCause::Pressed);
     // The release that ends a drag is not a click.
     let dragging = state.drag.as_ref().is_some_and(|d| !d.entities.is_empty());
     if click.button != PointerButton::Primary || dragging {
@@ -866,6 +902,90 @@ fn toggle_visibility(
 fn add_entity(click: On<PointerClick>, mut commands: Commands) {
     if click.button == PointerButton::Primary {
         commands.queue(super::new_entity::pick_new_entity);
+    }
+}
+
+/// Moves the selection with the arrow keys, and opens and closes rows, as in other trees.
+fn press_tree_key(
+    mut event: On<FocusedInput<KeyboardInput>>,
+    tree: Single<Entity, With<SceneTreeRows>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut state: ResMut<SceneTreeState>,
+    mut selection: ResMut<Selection>,
+) {
+    // Not while a name is typed in a row.
+    if event.focused_entity != *tree
+        || event.input.state != ButtonState::Pressed
+        || keys.any_pressed([
+            KeyCode::ControlLeft,
+            KeyCode::ControlRight,
+            KeyCode::AltLeft,
+            KeyCode::AltRight,
+            KeyCode::SuperLeft,
+            KeyCode::SuperRight,
+        ])
+    {
+        return;
+    }
+    let extend = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if state.press(event.input.key_code, extend, &mut selection) {
+        event.propagate(false);
+    }
+}
+
+impl SceneTreeState {
+    /// Returns whether the key means something here.
+    fn press(&mut self, key: KeyCode, extend: bool, selection: &mut Selection) -> bool {
+        let current = selection
+            .primary()
+            .and_then(|entity| self.items.iter().position(|item| item.entity == entity));
+        let last = self.items.len().checked_sub(1);
+        let item = current.map(|index| self.items[index]);
+        let target = match key {
+            KeyCode::ArrowDown => current.map_or(Some(0), |index| Some(index + 1)),
+            KeyCode::ArrowUp => current.map_or(last, |index| index.checked_sub(1)),
+            KeyCode::Home => Some(0),
+            KeyCode::End => last,
+            KeyCode::ArrowRight => match item {
+                Some(item) if item.has_children && !item.expanded => {
+                    self.collapsed.remove(&item.entity);
+                    None
+                }
+                Some(item) if item.has_children => current.map(|index| index + 1),
+                _ => None,
+            },
+            KeyCode::ArrowLeft => match (item, current) {
+                (Some(item), _) if item.has_children && item.expanded => {
+                    self.collapsed.insert(item.entity);
+                    None
+                }
+                (Some(item), Some(index)) => self.items[..index]
+                    .iter()
+                    .rposition(|other| other.depth < item.depth),
+                _ => None,
+            },
+            _ => return false,
+        };
+        if let Some(target) = target.and_then(|index| self.items.get(index)) {
+            let target = target.entity;
+            if extend {
+                let anchor = *self
+                    .anchor
+                    .get_or_insert(selection.primary().unwrap_or(target));
+                if let Some(range) = row_range(&self.items, anchor, target) {
+                    selection.clear();
+                    for entity in range.into_iter().filter(|entity| *entity != target) {
+                        selection.add(entity);
+                    }
+                }
+                selection.add(target);
+            } else {
+                selection.select(target);
+                self.anchor = Some(target);
+            }
+            self.reveal = Some(target);
+        }
+        true
     }
 }
 
@@ -1298,6 +1418,49 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .unwrap()
+    }
+
+    #[test]
+    fn arrow_keys_select_and_open_rows() {
+        let mut world = World::new();
+        let [a, b, c, d] = std::array::from_fn(|_| world.spawn_empty().id());
+        let item = |entity, depth, has_children| TreeItem {
+            entity,
+            depth,
+            has_children,
+            expanded: true,
+            unmatched: false,
+        };
+        // b and c are in a.
+        let items = vec![
+            item(a, 0, true),
+            item(b, 1, false),
+            item(c, 1, false),
+            item(d, 0, false),
+        ];
+        let mut state = SceneTreeState { items, ..default() };
+        let mut selection = Selection::default();
+        for (key, extend, selected) in [
+            (KeyCode::ArrowDown, false, vec![a]),
+            (KeyCode::ArrowUp, false, vec![a]),
+            (KeyCode::ArrowRight, false, vec![b]),
+            (KeyCode::ArrowDown, true, vec![b, c]),
+            (KeyCode::ArrowDown, true, vec![b, c, d]),
+            (KeyCode::ArrowUp, true, vec![b, c]),
+            (KeyCode::ArrowLeft, false, vec![a]),
+            (KeyCode::End, false, vec![d]),
+            (KeyCode::ArrowDown, false, vec![d]),
+            (KeyCode::Home, false, vec![a]),
+        ] {
+            assert!(state.press(key, extend, &mut selection));
+            assert_eq!(selection.entities(), selected, "{key:?}");
+        }
+        assert!(state.press(KeyCode::ArrowLeft, false, &mut selection));
+        assert!(state.collapsed.contains(&a));
+        state.items[0].expanded = false;
+        assert!(state.press(KeyCode::ArrowRight, false, &mut selection));
+        assert!(state.collapsed.is_empty());
+        assert!(!state.press(KeyCode::KeyA, false, &mut selection));
     }
 
     #[test]

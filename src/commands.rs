@@ -125,6 +125,8 @@ impl std::fmt::Display for Chord {
         let name = match name {
             "Equal" => "=",
             "Minus" => "-",
+            "BracketLeft" => "[",
+            "BracketRight" => "]",
             name => name,
         };
         formatter.write_str(&self.join(COMMAND_KEY, name))
@@ -181,7 +183,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 77] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 80] = [
         (
             "File",
             "bevy.new-scene",
@@ -645,6 +647,27 @@ pub(crate) fn register(extensions: &mut Extensions) {
         ),
         (
             "View",
+            "bevy.focus-next-panel",
+            "Go to Next Panel",
+            Some(command(F6)),
+            |world| ui::focus_next_panel(world, 1),
+        ),
+        (
+            "View",
+            "bevy.focus-previous-panel",
+            "Go to Previous Panel",
+            Some(command(F6).shift()),
+            |world| ui::focus_next_panel(world, -1),
+        ),
+        (
+            "View",
+            "bevy.focus-menu-bar",
+            "Go to Menu Bar",
+            Some(command(F10)),
+            ui::focus_menu_bar,
+        ),
+        (
+            "View",
             "bevy.show-changes",
             "Show Changed Files",
             None,
@@ -713,6 +736,9 @@ pub(crate) fn register(extensions: &mut Extensions) {
                     | "bevy.save-scene-as"
                     | "bevy.command-palette"
                     | "bevy.play"
+                    | "bevy.focus-next-panel"
+                    | "bevy.focus-previous-panel"
+                    | "bevy.focus-menu-bar"
                     | "bevy.larger-interface"
                     | "bevy.smaller-interface"
                     | "bevy.reset-interface"

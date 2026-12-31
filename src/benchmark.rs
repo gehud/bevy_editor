@@ -1,5 +1,10 @@
 //! Measures frame times while driving the editor. Set `BEVY_EDITOR_BENCHMARK=1` to run it: the
 //! editor prints one line for each kind of use and exits.
+//!
+//! With `BEVY_EDITOR_BENCHMARK=headless`, it runs without a window and without a GPU, so build servers
+//! can run it too. The times then are those of the editor's own work. The variables
+//! `BEVY_EDITOR_BENCHMARK_MAX_MS` and `BEVY_EDITOR_BENCHMARK_MAX_MB` set limits for the median frame
+//! times and for the memory. The editor exits with an error if it exceeds one.
 
 use std::time::Instant;
 
@@ -16,6 +21,29 @@ use crate::{
 };
 
 pub(crate) const BENCHMARK_ENV: &str = "BEVY_EDITOR_BENCHMARK";
+
+const MAX_MS_ENV: &str = "BEVY_EDITOR_BENCHMARK_MAX_MS";
+const MAX_MB_ENV: &str = "BEVY_EDITOR_BENCHMARK_MAX_MB";
+
+/// Whether to measure without a window and a GPU.
+pub(crate) fn is_headless() -> bool {
+    std::env::var_os(BENCHMARK_ENV).is_some_and(|mode| mode == "headless")
+}
+
+fn limit(variable: &str) -> Option<f32> {
+    let text = std::env::var(variable).ok()?;
+    Some(text.parse().expect("the limit is a number"))
+}
+
+/// The most memory that this program had at once, in megabytes. Only known on Linux.
+fn peak_memory() -> Option<f32> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))?;
+    let kilobytes: f32 = line.trim().strip_suffix(" kB")?.parse().ok()?;
+    Some(kilobytes / 1024.0)
+}
 
 const WARM_UP_SECS: f32 = 4.0;
 const PHASE_SECS: f32 = 2.5;
@@ -60,6 +88,7 @@ struct Progress {
     last: Option<Instant>,
     frames: Vec<f32>,
     count: usize,
+    failed: bool,
 }
 
 fn run(world: &mut World, mut progress: Local<Progress>) {
@@ -81,6 +110,10 @@ fn run(world: &mut World, mut progress: Local<Progress>) {
         let mut frames = std::mem::take(&mut progress.frames);
         frames.sort_by(f32::total_cmp);
         let at = |share: f32| frames[((frames.len() - 1) as f32 * share) as usize];
+        if limit(MAX_MS_ENV).is_some_and(|limit| at(0.5) > limit) {
+            println!("benchmark {phase:?} is slower than allowed");
+            progress.failed = true;
+        }
         println!(
             "benchmark {phase:?}: median {:.1} ms, 95% {:.1} ms, worst {:.1} ms, {} frames",
             at(0.5),
@@ -98,7 +131,18 @@ fn run(world: &mut World, mut progress: Local<Progress>) {
                 .iter(world)
                 .count();
             println!("benchmark entities: {entities}");
-            world.write_message(AppExit::Success);
+            if let Some(memory) = peak_memory() {
+                println!("benchmark memory: {memory:.0} MB");
+                if limit(MAX_MB_ENV).is_some_and(|limit| memory > limit) {
+                    println!("benchmark uses more memory than allowed");
+                    progress.failed = true;
+                }
+            }
+            world.write_message(if progress.failed {
+                AppExit::error()
+            } else {
+                AppExit::Success
+            });
         }
         return;
     }

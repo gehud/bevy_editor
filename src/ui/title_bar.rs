@@ -515,6 +515,7 @@ fn caption_button(
         BackgroundColor(Color::NONE)
         HoverBackground { normal: Color::NONE, hover: hover }
         kind
+        crate::ui::accessibility::KeyClicks
         on(caption_button_click)
         Children [
             @icon(path, 10.0, height, ink::E6)
