@@ -21,9 +21,7 @@ use bevy_editor_runtime::asset_file::AssetFile;
 use crate::{
     ProjectRoot,
     extensions::Importer,
-    project::{
-        PROJECT_ASSET_SOURCE, PROJECT_FILE, ProjectSettings, is_other_project, settings_text,
-    },
+    project::{PROJECT_ASSET_SOURCE, PROJECT_FILE, ProjectSettings, is_left_out, settings_text},
     scene_file::{SceneDocuments, rewrite_asset_paths},
 };
 
@@ -919,11 +917,7 @@ pub(crate) fn collect_files(
         let entry = entry?;
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            let name = entry.file_name();
-            if !name.to_string_lossy().starts_with('.')
-                && name != "target"
-                && !is_other_project(&entry.path())
-            {
+            if !is_left_out(&entry.path()) {
                 collect_files(&entry.path(), paths, matches)?;
             }
         } else if kind.is_file() && matches(&entry.path()) {

@@ -6,7 +6,7 @@ use std::{
 };
 
 use bevy::{
-    app::PluginGroup,
+    app::{PluginGroup, PluginGroupBuilder},
     prelude::*,
     render::{
         RenderPlugin,
@@ -157,43 +157,81 @@ pub fn is_scene(path: &Path) -> bool {
 
 /// Knows the project's types and assets, but has no window and uses no GPU.
 pub fn headless_app(root: &Path, shared: impl Plugin) -> ProjectResult<App> {
-    headless(root, &GameFiles::folder(root), shared)
+    headless(&GameFiles::folder(root), shared)
 }
 
-fn headless(root: &Path, files: &GameFiles, shared: impl Plugin) -> ProjectResult<App> {
+fn headless(files: &GameFiles, shared: impl Plugin) -> ProjectResult<App> {
     let settings = ProjectSettings::load_from(files)?;
     let mut app = App::new();
     files.register_sources(&mut app, &settings);
-    let assets = root.join(&settings.asset_roots[PROJECT_ASSET_SOURCE].path);
-    app.add_plugins(
-        DefaultPlugins
-            .set(AssetPlugin {
-                file_path: assets.to_string_lossy().into_owned(),
+    // Only the result is of interest.
+    app.add_plugins(without_window().disable::<bevy::log::LogPlugin>());
+    add_project(&mut app, settings, shared);
+    Ok(app)
+}
+
+fn without_window() -> PluginGroupBuilder {
+    DefaultPlugins
+        .set(WindowPlugin {
+            primary_window: None,
+            exit_condition: ExitCondition::DontExit,
+            ..default()
+        })
+        .set(RenderPlugin {
+            render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+                backends: None,
                 ..default()
-            })
-            .set(WindowPlugin {
-                primary_window: None,
-                exit_condition: ExitCondition::DontExit,
-                ..default()
-            })
-            .set(RenderPlugin {
-                render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
-                    backends: None,
-                    ..default()
-                })),
-                ..default()
-            })
-            .disable::<WinitPlugin>()
-            // Only the result is of interest.
-            .disable::<bevy::log::LogPlugin>(),
-    );
-    register_scene_loader(&mut app);
+            })),
+            ..default()
+        })
+        .disable::<WinitPlugin>()
+}
+
+fn add_project(app: &mut App, settings: ProjectSettings, shared: impl Plugin) {
+    register_scene_loader(app);
     app.register_type::<crate::TransformClip>()
         .insert_resource(settings)
         .add_plugins(shared);
     app.finish();
     app.cleanup();
-    Ok(app)
+}
+
+/// Like [`headless_app`], and can process the assets for an exported game, unless the project turns
+/// that off.
+#[cfg(feature = "processing")]
+pub fn export_app(
+    root: &Path,
+    shared: impl Plugin,
+) -> ProjectResult<(App, Option<crate::processing::Processing>)> {
+    use bevy::app::{TaskPoolOptions, TaskPoolPlugin, TaskPoolThreadAssignmentPolicy};
+
+    use crate::processing::{Processing, export_folder};
+
+    let settings = ProjectSettings::load(root)?;
+    if !settings.process_assets {
+        return Ok((headless_app(root, shared)?, None));
+    }
+    let mut app = App::new();
+    let processing = Processing::new(&mut app, root, &settings, &export_folder(root))?
+        .ok_or("Another export of this project is running.")?;
+    let mut task_pool_options = TaskPoolOptions::default();
+    // Files are processed in these threads, and nothing else runs.
+    task_pool_options.io = TaskPoolThreadAssignmentPolicy {
+        max_threads: usize::MAX,
+        percent: 1.0,
+        ..task_pool_options.io
+    };
+    let plugins = without_window()
+        .set(Processing::asset_plugin())
+        .set(TaskPoolPlugin { task_pool_options })
+        .set(bevy::log::LogPlugin {
+            filter: "off,bevy_asset=error,bevy_editor_runtime=warn".into(),
+            ..default()
+        });
+    app.add_plugins(plugins);
+    processing.clone().connect(&mut app);
+    add_project(&mut app, settings, shared);
+    Ok((app, Some(processing)))
 }
 
 /// Checks the scenes and prints the result if the program was started with `--check-scenes`.
@@ -203,8 +241,8 @@ pub fn check_from_command_line(root: &Path, shared: impl Plugin) -> Result<AppEx
         return Err(shared);
     }
     let result = (|| -> ProjectResult<bool> {
-        let (root, files) = crate::game::find_files(root)?;
-        let app = headless(&root, &files, shared)?;
+        let (_, files) = crate::game::find_files(root)?;
+        let app = headless(&files, shared)?;
         let (count, found) = check_files(app.world(), &files)?;
         for scene in &found {
             println!("{}", scene.path.display());

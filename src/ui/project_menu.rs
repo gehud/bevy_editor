@@ -1,6 +1,7 @@
 //! Project actions, and showing panels.
 
 use bevy::{prelude::*, text::EditableText, ui_widgets::Button};
+use bevy_editor_runtime::processing::Processing;
 
 use crate::ProjectRoot;
 
@@ -53,6 +54,19 @@ pub(crate) fn check_scenes(world: &mut World) {
         Err(error) => error.to_string(),
     };
     crate::dialog::message(world, "Check All Scenes", text);
+}
+
+/// Useful after the code of an asset processor changed, which Bevy does not notice.
+pub(crate) fn process_assets(world: &mut World) {
+    let Some(processing) = world.get_resource::<Processing>() else {
+        let text = "This project does not process assets, or another program does. \
+                    Project Settings turns it on.";
+        return crate::dialog::message(world, "Process Assets Again", text);
+    };
+    match processing.restart() {
+        Ok(()) => crate::console::append_log(world, "Processing all assets again…"),
+        Err(error) => crate::dialog::message(world, "Process Assets Again", error.to_string()),
+    }
 }
 
 /// The text that a field starts with.

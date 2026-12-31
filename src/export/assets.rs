@@ -6,8 +6,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bevy::{asset::AssetPath, image::ImageLoader, prelude::*, reflect::TypeRegistry};
-use bevy_editor_runtime::asset_file::AssetFile;
+use bevy::{
+    asset::{
+        AssetPath,
+        meta::{AssetActionMinimal, AssetMetaMinimal},
+    },
+    image::ImageLoader,
+    prelude::*,
+    reflect::TypeRegistry,
+};
+use bevy_editor_runtime::{asset_file::AssetFile, texture::TextureSettings};
 
 use crate::{
     project::{ProjectResult, ProjectSettings},
@@ -20,8 +28,8 @@ use crate::{
 pub(super) struct Assets {
     pub files: BTreeSet<PathBuf>,
     pub left_out: Vec<PathBuf>,
-    /// Textures that can be compressed, and whether they hold colors.
-    pub textures: BTreeMap<PathBuf, bool>,
+    /// Textures that can be compressed.
+    pub textures: BTreeMap<PathBuf, TextureSettings>,
     pub problems: Vec<String>,
 }
 
@@ -134,7 +142,25 @@ pub(super) fn collect(
         result.left_out.push(relative(file)?);
     }
     for (file, color) in textures(project, settings, &found, &used) {
-        result.textures.insert(relative(&file)?, color);
+        let own = fs::read(sidecar(&file)).ok();
+        if own.as_deref().is_some_and(has_processor) {
+            continue;
+        }
+        let mut loader = match read_import_settings::<ImageLoader>(own.as_deref()) {
+            Ok(loader) => loader,
+            Err(problem) => {
+                let file = relative(&file)?;
+                (result.problems).push(format!("Import settings of {}: {problem}", file.display()));
+                continue;
+            }
+        };
+        loader.is_srgb = color;
+        let compressed = TextureSettings {
+            loader,
+            compress: true,
+            mipmaps: settings.mipmaps,
+        };
+        result.textures.insert(relative(&file)?, compressed);
     }
     for file in found {
         let settings = sidecar(&file);
@@ -144,6 +170,12 @@ pub(super) fn collect(
         result.files.insert(relative(&file)?);
     }
     Ok(result)
+}
+
+/// Whether import settings name an asset processor.
+fn has_processor(meta: &[u8]) -> bool {
+    ron::de::from_bytes::<AssetMetaMinimal>(meta)
+        .is_ok_and(|meta| matches!(meta.asset, AssetActionMinimal::Process { .. }))
 }
 
 /// The text of the project's Rust files.
@@ -360,7 +392,21 @@ mod tests {
         ] {
             write(&format!("assets/{file}"), "data");
         }
-        write("assets/models/bark.png.meta", "settings");
+        write(
+            "assets/models/bark.png.meta",
+            r#"(
+                meta_format_version: "1.0",
+                asset: Load(
+                    loader: "bevy_image::image_loader::ImageLoader",
+                    settings: (
+                        format: FromExtension,
+                        is_srgb: false,
+                        sampler: Default,
+                        asset_usage: ("MAIN_WORLD | RENDER_WORLD"),
+                    ),
+                ),
+            )"#,
+        );
         write("assets/levels.ron", "[\"voices/hello.ogg\"]");
         write("assets/voices/hello.ogg", "data");
         write("assets/extra/a.txt", "data");
@@ -410,7 +456,22 @@ mod tests {
             ("assets/models/bark.png".into(), true),
             ("assets/models/bump.png".into(), false),
         ];
-        assert_eq!(assets.textures, textures.into());
+        let colors = |assets: &Assets| -> BTreeMap<PathBuf, bool> {
+            let textures = assets.textures.iter();
+            textures
+                .map(|(path, settings)| (path.clone(), settings.loader.is_srgb))
+                .collect()
+        };
+        assert_eq!(colors(&assets), textures.into());
+
+        // Settings for a processor come first.
+        let meta = folder.path().join("assets/models/bark.png.meta");
+        fs::write(&meta, TextureSettings::default().meta()).unwrap();
+        let assets = collect_all(folder.path(), &settings).unwrap();
+        assert_eq!(colors(&assets).len(), 1);
+        fs::write(&meta, "broken").unwrap();
+        let assets = collect_all(folder.path(), &settings).unwrap();
+        assert_eq!((colors(&assets).len(), assets.problems.len()), (1, 1));
 
         settings.export.all_assets = true;
         let assets = collect_all(folder.path(), &settings).unwrap();

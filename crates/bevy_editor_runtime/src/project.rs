@@ -8,7 +8,7 @@ use std::{
 
 use crate::files::GameFiles;
 use bevy::{
-    asset::io::{AssetSourceBuilder, file::FileAssetReader},
+    asset::io::{AssetSourceBuilder, AssetSourceId, file::FileAssetReader},
     prelude::*,
 };
 use ron::value::RawValue;
@@ -42,6 +42,9 @@ pub struct ProjectSettings {
     /// Make mipmaps for the project's textures when they load.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mipmaps: bool,
+    /// Convert assets with Bevy's asset processor, as their `.meta` files say.
+    #[serde(skip_serializing_if = "Clone::clone")]
+    pub process_assets: bool,
     /// How the editor makes a version of the game for players.
     #[serde(skip_serializing_if = "is_default")]
     pub export: ExportSettings,
@@ -126,7 +129,7 @@ impl<'de> Deserialize<'de> for AssetRoot {
 }
 
 /// What an exported game contains.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExportSettings {
     /// The name of the exported files. The name of the package if absent.
@@ -136,19 +139,6 @@ pub struct ExportSettings {
     pub include: Vec<PathBuf>,
     /// Export all assets, also those that nothing refers to.
     pub all_assets: bool,
-    /// Store the textures of materials and models in a format that graphics cards read directly.
-    pub compress_textures: bool,
-}
-
-impl Default for ExportSettings {
-    fn default() -> Self {
-        Self {
-            name: None,
-            include: Vec::new(),
-            all_assets: false,
-            compress_textures: true,
-        }
-    }
 }
 
 fn is_default(settings: &ExportSettings) -> bool {
@@ -171,6 +161,7 @@ impl Default for ProjectSettings {
             launch_arguments: Vec::new(),
             game_instances: 1,
             mipmaps: false,
+            process_assets: true,
             export: ExportSettings::default(),
             extensions: BTreeMap::new(),
         }
@@ -271,9 +262,19 @@ fn file_name(name: &str) -> bool {
         && !name.contains(|ch: char| ch.is_control() || r#"/\:*?"<>|"#.contains(ch))
 }
 
-/// Whether a folder inside of a project is a project itself, such as an exported game.
+/// Whether a folder is a project itself, such as an exported game.
 pub fn is_other_project(folder: &Path) -> bool {
     folder.join(PROJECT_FILE).is_file()
+}
+
+/// Whether a folder inside of a project has no files of the project itself: hidden folders, build
+/// output, processed assets, and other projects such as exported games.
+pub fn is_left_out(folder: &Path) -> bool {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    name.starts_with('.')
+        || name == "target"
+        || name == crate::imported::IMPORTED_FOLDER
+        || is_other_project(folder)
 }
 
 fn relative_path(path: &Path) -> bool {
@@ -283,14 +284,29 @@ fn relative_path(path: &Path) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
-/// Keep project loaders separate from the editor's own default asset source.
+/// Lets the asset server read the asset folders of a project. The project's assets folder is also the
+/// default source. Call this before `AssetPlugin` is added.
+///
+/// Processed assets are read where the editor puts them. This does not process assets itself.
 pub fn register_asset_sources(app: &mut App, root: &Path, settings: &ProjectSettings) {
+    let results = settings
+        .process_assets
+        .then(|| crate::imported::development_folder(root));
+    let source = |name: &str, folder: &AssetRoot| {
+        let assets = root.join(&folder.path);
+        match &results {
+            Some(results) => {
+                let results = crate::imported::results_of(results, name);
+                crate::imported::source(assets, results)
+            }
+            None => AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&assets))),
+        }
+    };
     for (name, folder) in &settings.asset_roots {
-        let path = root.join(&folder.path);
-        app.register_asset_source(
-            name.clone(),
-            AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&path))),
-        );
+        if name == PROJECT_ASSET_SOURCE {
+            app.register_asset_source(AssetSourceId::Default, source(name, folder));
+        }
+        app.register_asset_source(name.clone(), source(name, folder));
     }
 }
 

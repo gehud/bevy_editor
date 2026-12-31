@@ -53,6 +53,7 @@ use bevy::{
 
 pub use start::run_standalone;
 
+use bevy_editor_runtime::processing::Processing;
 pub use bevy_editor_runtime::{
     self as game_runtime, GameUpdate, ProjectRoot, SceneCompatibilityExt, TransformClip,
     TransformKeyframe,
@@ -87,10 +88,11 @@ impl Plugin for EditorPlugin {
             .init_resource::<game_session::GameSession>();
         ui::panels::register_builtin_panels(app);
         let root = app.world().get_resource::<ProjectRoot>().cloned();
+        let mut processing = None;
         if let Some(ProjectRoot(root)) = &root {
             match project::ProjectSettings::load(root) {
                 Ok(settings) => {
-                    project::register_asset_sources(app, root, &settings);
+                    processing = assets::register(app, root, &settings);
                     if upgrade::has_old_files(root, &settings) {
                         console::report(
                             app.world_mut(),
@@ -110,22 +112,14 @@ impl Plugin for EditorPlugin {
                 ),
             }
         }
-        // The same default source as in the game, so asset paths in shared code work in both.
-        let asset_folder = root.as_ref().map_or_else(
-            || AssetPlugin::default().file_path,
-            |root| {
-                let settings = app.world().get_resource::<project::ProjectSettings>();
-                root.assets(settings).to_string_lossy().into_owned()
-            },
-        );
         app.insert_resource(workspace::Workspace::load(root.as_ref()));
         ui::register_asset_inspection_source(app);
         let headless = benchmark::is_headless();
         let mut plugins = DefaultPlugins
             .build()
-            .set(AssetPlugin {
-                file_path: asset_folder,
-                ..default()
+            .set(match processing {
+                Some(_) => Processing::asset_plugin(),
+                None => AssetPlugin::default(),
             })
             .set(bevy::log::LogPlugin {
                 custom_layer: console::log_layer,
@@ -155,6 +149,9 @@ impl Plugin for EditorPlugin {
             app.add_plugins(ScheduleRunnerPlugin::default());
         }
         app.add_plugins(plugins);
+        if let Some(processing) = processing {
+            processing.connect(app);
+        }
         if app
             .world()
             .get_resource::<project::ProjectSettings>()

@@ -86,10 +86,12 @@ pub use inspector::ValueEditorContext;
 pub(crate) use inspector::selected_project_asset;
 pub(crate) use inspector::{
     extract_scene, import_files, import_folder, new_asset, new_variant, pick_component,
-    read_import_settings, show_asset, unpack_link, write_import_settings,
+    read_import_settings, show_asset, unpack_link,
 };
 pub(crate) use new_entity::{PRESETS, pick_new_entity};
-pub(crate) use project_menu::{EditorRoot, check_scenes, reset_dock, show_console, show_panel};
+pub(crate) use project_menu::{
+    EditorRoot, check_scenes, process_assets, reset_dock, show_console, show_panel,
+};
 pub(crate) use project_settings::{
     open as open_project_settings, settings_draft, store_extension_settings,
 };

@@ -5,11 +5,17 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Runs games made with Bevy Editor. Contains no editor code."
 
+[features]
+# Runs Bevy's asset processor. The editor turns this on, and exported games do not have it.
+processing = ["dep:ctt", "dep:image"]
+
 [dependencies]
 bevy = { workspace = true }
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ctt = { version = "0.7", default-features = false, features = ["encoder-bc7f"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"

@@ -500,6 +500,7 @@ Code: [clip.rs](crates/bevy_editor_runtime/src/clip.rs),
 - [x] Include only the assets the game uses, with the textures of materials and models compressed
   (BC7).
 - [x] A store for each asset folder: files, a pack or the program of the exported game.
+- [x] Asset processors of the project run in the editor, in the game and in the export.
 - [x] Export from the command line for CI.
 - [ ] Installable editor releases. The workflow `release.yml` builds them, but has not run yet.
 - [x] Show changed files from Git, and merge scenes field by field.

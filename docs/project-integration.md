@@ -120,11 +120,12 @@ read:
 | `launch_arguments` | Optional list of arguments that the editor starts the game with. |
 | `game_instances` | How many games **Play** starts at once, 1 to 8. |
 | `build_command` | The program and arguments of **Build and Restart**, see [below](#change-rust-code). |
-| `export` | What an [exported game](#export-the-game) contains: `name`, `compress_textures`, `all_assets` and `include`. |
+| `export` | What an [exported game](#export-the-game) contains: `name`, `all_assets` and `include`. |
 | `mipmaps` | `true` makes smaller versions of 8-bit textures when they load, so that distant surfaces do not flicker. Off by default. Files that contain mipmaps, such as KTX2, keep their own. |
+| `process_assets` | `false` turns off [asset processing](#process-assets). On by default. |
 
-Change them in **Project → Project Settings**. Asset roots, the startup scene and mipmaps take effect
-when the project reopens. The other settings apply to the next Play.
+Change them in **Project → Project Settings**. Asset roots, the startup scene, mipmaps and
+asset processing take effect when the project reopens. The other settings apply to the next Play.
 
 The `project` folder is also Bevy's default asset source, in the editor and in the game. Code can
 load `"textures/a.png"` or `"project://textures/a.png"`. The editor saves the second form.
@@ -177,11 +178,12 @@ Rust code. It lists the files that it leaves out. If your code puts paths togeth
 `format!("levels/{number}.bsn")`, add the folder to the list under **Project Settings → Export**,
 or turn on **Export all assets**.
 
-Textures of materials and models are stored in the BC7 format, which loads faster and takes a quarter
-of the memory. Their paths stay the same, and the project keeps the original images. The results are
-kept in `target/bevy-editor`, so the next export converts only textures that changed. The game needs Bevy's
-`ktx2` feature, which is on by default. Textures stay as they are if anything else uses them, or if their
-size is not a multiple of 4.
+The export contains the results of [processed assets](#process-assets) in place of the original files, and
+stops if one cannot be processed. It also stores the textures of materials and models in the BC7 format,
+which loads faster and takes a quarter of the memory. Their paths stay the same, and the project keeps the
+original images. The game needs Bevy's `ktx2` feature, which is on by default. Textures stay as they are if
+anything else uses them, or if their size is not a multiple of 4. **Compress for graphics cards** in the
+import settings of a texture chooses **Always** or **Never** instead.
 
 ### How the game stores its assets
 
@@ -314,7 +316,8 @@ These are the ways an asset can get into a game:
 
 | Asset | Where it is | How to use it |
 | --- | --- | --- |
-| Imported | A file in the assets folder, with import settings in a `.meta` file next to it. The export converts textures for graphics cards. | **Import** in the Assets panel |
+| Imported | A file in the assets folder, with import settings in a `.meta` file next to it. | **Import** in the Assets panel |
+| Processed | A file in the assets folder. The game loads what an [asset processor](#process-assets) makes from it. | A processor in the `.meta` file or for the file extension |
 | Made in the editor | A `.bsn`, `.mat`, `.clip` or `.animator` file, or a file of your own type | **New Asset…**, **File → Save** |
 | Bundled, packed or embedded | Next to the exported program, in a pack, or in the program | The [store](#how-the-game-stores-its-assets) of the asset folder |
 | Embedded by code | In every build of the program | `embedded_asset!` and `embedded://` paths |
@@ -335,6 +338,48 @@ files nothing refers to, and the references to files that do not exist.
 
 Changed files are loaded again when you save them, also from other programs. Shader errors appear in
 the Console, with the editor's other warnings and errors.
+
+## Process assets
+
+Bevy's asset processors convert files before the game loads them, for example into a format that loads
+faster. Register them in the shared plugin, with Bevy's own functions:
+
+```rust
+app.register_asset_processor(LoadTransformAndSave::<TextLoader, Shorten, TextSaver>::new(Shorten, TextSaver))
+    .set_default_asset_processor::<LoadTransformAndSave<TextLoader, Shorten, TextSaver>>("story");
+```
+
+A default processor handles all files with an extension. For single files, name the processor in the
+`.meta` file next to them:
+
+```ron
+(
+    meta_format_version: "1.0",
+    asset: Process(
+        processor: "MyProcessor",
+        settings: (),
+    ),
+)
+```
+
+The editor processes files when they change, and shows the results. **Play** waits until all are ready. A
+game that you start without the editor processes them itself. Asset paths stay the same. If a file cannot be
+processed, the Console shows why.
+
+The results are in the folder `imported_assets` of the project. It ignores itself in Git, and you can delete
+it while the editor is closed. All other files are read from the assets folder, without a copy.
+
+- After changing the code of a processor, use **Project → Process Assets Again**. Bevy only notices changed
+  files.
+- The editor has its own processor for textures. **Compress for graphics cards → Always** in the import
+  settings uses it, so you also see the compressed texture in the editor.
+- The Inspector does not show the settings of other processors. Edit them in the `.meta` file.
+- Only one program can process the assets of a project. If the game already runs when you open the editor,
+  the editor says so in the Console, and shows the results that exist.
+- A file whose result contains files that are not processed themselves is processed again at every start.
+- The startup scene is always read directly. Do not process it.
+
+`process_assets: false` in the settings turns all this off, also the compression in exports.
 
 ## Asset files
 

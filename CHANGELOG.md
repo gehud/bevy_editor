@@ -18,6 +18,7 @@ The first release. It needs Bevy 0.20 from the editor's fork.
 - Changed files from Git, and merging of scenes.
 - Scenes are `.bsn` files that `bsn!` can include.
 - A store for each asset folder: exported games have its assets as files, in a pack or in the program.
+- Bevy's asset processors run in the editor, in the game and in exports. This is on by default.
+  Textures can be compressed for graphics cards.
 - An API for extensions, with an example for Avian and bevy_enhanced_input.
-- `bevy_editor upgrade` for projects with file names from before the first release, such as `.scn.ron`.
 - Use without a mouse, and names for screen readers.

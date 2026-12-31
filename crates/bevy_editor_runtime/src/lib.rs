@@ -26,6 +26,8 @@ pub mod field;
 #[doc(hidden)]
 pub mod files;
 #[doc(hidden)]
+pub mod imported;
+#[doc(hidden)]
 pub mod instance;
 #[doc(hidden)]
 pub mod live;
@@ -39,6 +41,9 @@ pub mod model_materials;
 pub mod overrides;
 #[doc(hidden)]
 pub mod primitives;
+#[cfg(feature = "processing")]
+#[doc(hidden)]
+pub mod processing;
 #[doc(hidden)]
 pub mod project;
 #[doc(hidden)]
@@ -49,6 +54,9 @@ pub mod session;
 pub mod sprites;
 #[doc(hidden)]
 pub mod state_colors;
+#[cfg(feature = "processing")]
+#[doc(hidden)]
+pub mod texture;
 #[doc(hidden)]
 pub mod tilemap;
 

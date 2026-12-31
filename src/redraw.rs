@@ -101,7 +101,7 @@ fn request_frames(
         redraw.write(RequestRedraw);
     }
     let next = mode(
-        if session.is_running() || build.is_some() || export.is_some() {
+        if session.is_running() || session.is_waiting() || build.is_some() || export.is_some() {
             PLAYING_WAIT
         } else {
             IDLE_WAIT

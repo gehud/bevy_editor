@@ -49,7 +49,7 @@ enum Field {
 #[derive(Component, Clone, Copy, PartialEq, Debug)]
 enum Switch {
     Mipmaps,
-    CompressTextures,
+    ProcessAssets,
     AllAssets,
 }
 
@@ -238,17 +238,20 @@ fn form(settings: &ProjectSettings) -> Vec<Box<dyn Scene>> {
             "Make mipmaps for textures",
             settings.mipmaps,
         ),
+        switch(
+            Switch::ProcessAssets,
+            "Process assets",
+            settings.process_assets,
+        ),
+        note(
+            "Converts assets as their import settings say. The export also compresses the textures of materials and models.",
+        ),
         heading("Export"),
         text_row(
             Field::ExportName,
             "Name of the game",
             export.name.clone().unwrap_or_default(),
             None,
-        ),
-        switch(
-            Switch::CompressTextures,
-            "Compress the textures of materials and models",
-            export.compress_textures,
         ),
         switch(
             Switch::AllAssets,
@@ -573,7 +576,7 @@ fn read_form(world: &mut World, mut settings: ProjectSettings) -> ProjectResult<
     for (switch, on) in world.query::<(&Switch, Has<Checked>)>().iter(world) {
         match switch {
             Switch::Mipmaps => settings.mipmaps = on,
-            Switch::CompressTextures => settings.export.compress_textures = on,
+            Switch::ProcessAssets => settings.process_assets = on,
             Switch::AllAssets => settings.export.all_assets = on,
         }
     }
@@ -718,7 +721,7 @@ mod tests {
         world.spawn((Field::Arguments, input("--fast \"a b\"")));
         world.spawn((Field::ExportName, input("")));
         world.spawn((Switch::Mipmaps, Checked));
-        world.spawn(Switch::CompressTextures);
+        world.spawn(Switch::ProcessAssets);
         let roots = world.spawn(List::AssetRoots).id();
         let row = |world: &mut World, list, name: &str, path: &str| {
             let row = world.spawn(ChildOf(list)).id();
@@ -743,7 +746,7 @@ mod tests {
         assert_eq!(settings.asset_roots["shared"].path, Path::new("art"));
         assert_eq!(settings.export.include, [PathBuf::from("assets/voices")]);
         assert_eq!(settings.export.name, None);
-        assert!(settings.mipmaps && !settings.export.compress_textures);
+        assert!(settings.mipmaps && !settings.process_assets);
 
         let twice = row(&mut world, roots, "shared", "other");
         assert!(read_form(&mut world, original.clone()).is_err());

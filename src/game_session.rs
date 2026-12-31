@@ -16,6 +16,7 @@ use bevy::{prelude::*, reflect::TypeRegistry};
 use bevy_editor_runtime::{
     field::set_value,
     live::{LiveComponent, LiveEntity, parse_value},
+    processing::Processing,
     session::{Report, Request, SCENE_ENV, State},
 };
 
@@ -42,6 +43,8 @@ pub(crate) struct GameSession {
     pub paused: bool,
     pub speed: f32,
     stopping: Option<Instant>,
+    /// The scene to play when all assets are processed.
+    waiting: Option<PathBuf>,
     /// The scene file that the games loaded.
     scene: PathBuf,
     watched: Option<Request>,
@@ -79,8 +82,13 @@ impl GameSession {
         !self.games.is_empty()
     }
 
+    pub fn is_waiting(&self) -> bool {
+        self.waiting.is_some()
+    }
+
     pub fn label(&self) -> &'static str {
         match (self.is_running(), self.stopping.is_some(), self.paused) {
+            (false, ..) if self.is_waiting() => "Processing assets…",
             (false, ..) => "Editor",
             (_, true, _) => "Stopping…",
             (_, _, true) => "Paused",
@@ -233,26 +241,39 @@ fn begin(world: &mut World, scene: ProjectResult<PathBuf>) {
         Err(error) => return report_play_error(world, error.as_ref()),
     };
     scene_file::confirm_play(world, &scene.clone(), move |world| {
-        console::append_log(world, &format!("Playing {}…", scene.display()));
-        match launch(world, &scene) {
-            Ok(games) => {
-                let mut session = world.resource_mut::<GameSession>();
-                let version = session.live.version + 1;
-                *session = GameSession {
-                    games,
-                    live: Live {
-                        version,
-                        ..default()
-                    },
-                    speed: 1.0,
-                    scene: scene.canonicalize().unwrap_or(scene),
-                    ..default()
-                };
-                console::append_log(world, "Game launched.");
+        // The game reads what the editor makes from the assets.
+        if let Some(processing) = world.get_resource::<Processing>().cloned() {
+            processing.find_changes();
+            if processing.is_busy() {
+                console::append_log(world, "Processing assets before playing…");
+                world.resource_mut::<GameSession>().waiting = Some(scene);
+                return;
             }
-            Err(error) => report_play_error(world, error.as_ref()),
         }
+        start_games(world, scene);
     });
+}
+
+fn start_games(world: &mut World, scene: PathBuf) {
+    console::append_log(world, &format!("Playing {}…", scene.display()));
+    match launch(world, &scene) {
+        Ok(games) => {
+            let mut session = world.resource_mut::<GameSession>();
+            let version = session.live.version + 1;
+            *session = GameSession {
+                games,
+                live: Live {
+                    version,
+                    ..default()
+                },
+                speed: 1.0,
+                scene: scene.canonicalize().unwrap_or(scene),
+                ..default()
+            };
+            console::append_log(world, "Game launched.");
+        }
+        Err(error) => report_play_error(world, error.as_ref()),
+    }
 }
 
 fn report_play_error(world: &mut World, error: &dyn std::error::Error) {
@@ -263,6 +284,7 @@ fn report_play_error(world: &mut World, error: &dyn std::error::Error) {
 /// Asks the games to exit. A second call ends them at once.
 pub(crate) fn stop(world: &mut World) {
     let mut session = world.resource_mut::<GameSession>();
+    session.waiting = None;
     if !session.is_running() {
         return;
     }
@@ -384,6 +406,12 @@ fn read_output(stream: impl Read + Send + 'static, output: SyncSender<Output>, p
 }
 
 pub(crate) fn poll(world: &mut World) {
+    if world.resource::<GameSession>().is_waiting()
+        && !(world.get_resource::<Processing>()).is_some_and(Processing::is_busy)
+        && let Some(scene) = world.resource_mut::<GameSession>().waiting.take()
+    {
+        start_games(world, scene);
+    }
     if !world.resource::<GameSession>().is_running() {
         return;
     }

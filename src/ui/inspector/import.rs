@@ -10,7 +10,7 @@ use std::{
 use bevy::{
     asset::{
         AssetEvent, AssetLoader, AssetPath, LoadState,
-        meta::{AssetAction, AssetMeta, META_FORMAT_VERSION},
+        meta::{AssetAction, AssetActionMinimal, AssetMeta, AssetMetaMinimal, META_FORMAT_VERSION},
     },
     ecs::change_detection::Tick,
     feathers::{
@@ -30,6 +30,8 @@ use bevy::{
     ui_widgets::{Activate, Button, ScrollArea, ValueChange},
     window::FileDragAndDrop,
 };
+
+use bevy_editor_runtime::{processing::Processing, texture::TextureSettings};
 
 use super::EntityInspector;
 use crate::{
@@ -342,8 +344,62 @@ pub(super) fn content() -> impl Scene {
 }
 
 enum LoaderSettings {
-    Image(ImageLoaderSettings),
+    Image(ImageImport),
     Gltf(GltfLoaderSettings),
+}
+
+struct ImageImport {
+    loader: ImageLoaderSettings,
+    compression: Compression,
+    /// Whether to store a compressed texture with smaller versions of itself.
+    mipmaps: bool,
+}
+
+/// When a texture is stored in a format for graphics cards.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Compression {
+    /// In exported games, if only materials and models use the texture.
+    Automatic,
+    Always,
+    Never,
+}
+
+const COMPRESSIONS: [(&str, Compression); 3] = [
+    ("Automatic", Compression::Automatic),
+    ("Always", Compression::Always),
+    ("Never", Compression::Never),
+];
+
+impl ImageImport {
+    fn read(bytes: Option<&[u8]>, mipmaps: bool) -> Result<Self, String> {
+        if let Some(settings) = bytes.and_then(TextureSettings::read) {
+            return Ok(Self {
+                loader: settings.loader,
+                compression: match settings.compress {
+                    true => Compression::Always,
+                    false => Compression::Never,
+                },
+                mipmaps: settings.mipmaps,
+            });
+        }
+        Ok(Self {
+            loader: read_settings::<ImageLoader>(bytes)?,
+            compression: Compression::Automatic,
+            mipmaps,
+        })
+    }
+
+    fn serialize(&self) -> Result<Vec<u8>, String> {
+        if self.compression == Compression::Automatic {
+            return serialize::<ImageLoader>(&self.loader);
+        }
+        let settings = TextureSettings {
+            loader: self.loader.clone(),
+            compress: self.compression == Compression::Always,
+            mipmaps: self.mipmaps,
+        };
+        Ok(settings.meta())
+    }
 }
 
 struct Draft {
@@ -386,7 +442,8 @@ impl Draft {
         let file = source.with_extension(format!("{}.meta", extension));
         let original = read_sidecar(&file).map_err(|err| err.to_string())?;
         let settings = if image {
-            LoaderSettings::Image(read_settings::<ImageLoader>(original.as_deref())?)
+            let mipmaps = settings.is_some_and(|settings| settings.mipmaps);
+            LoaderSettings::Image(ImageImport::read(original.as_deref(), mipmaps)?)
         } else {
             LoaderSettings::Gltf(read_settings::<GltfLoader>(original.as_deref())?)
         };
@@ -399,7 +456,7 @@ impl Draft {
 
     fn save(&mut self) -> Result<(), String> {
         let bytes = match &self.settings {
-            LoaderSettings::Image(settings) => serialize::<ImageLoader>(settings),
+            LoaderSettings::Image(image) => image.serialize(),
             LoaderSettings::Gltf(settings) => serialize::<GltfLoader>(settings),
         }?;
         let directory = self.file.parent().ok_or("Missing metadata directory.")?;
@@ -433,6 +490,13 @@ pub(crate) fn read_settings<L: AssetLoader>(bytes: Option<&[u8]>) -> Result<L::S
     let Some(bytes) = bytes else {
         return Ok(L::Settings::default());
     };
+    if let Ok(meta) = ron::de::from_bytes::<AssetMetaMinimal>(bytes)
+        && let AssetActionMinimal::Process { processor } = meta.asset
+    {
+        return Err(format!(
+            "This file is processed by {processor}. Its settings are in the .meta file."
+        ));
+    }
     let meta = AssetMeta::<L, ()>::deserialize(bytes).map_err(|err| err.to_string())?;
     if meta.meta_format_version == META_FORMAT_VERSION
         && meta.processed_info.is_none()
@@ -541,12 +605,12 @@ pub(in crate::ui) fn sync_import_settings(
             Ok(draft) => {
                 scenes.push(Box::new(label("Import Settings", ink::E6)));
                 let options = match &draft.settings {
-                    LoaderSettings::Image(settings) => vec![
-                        (OptionField::Srgb, "sRGB", settings.is_srgb),
+                    LoaderSettings::Image(image) => vec![
+                        (OptionField::Srgb, "sRGB", image.loader.is_srgb),
                         (
                             OptionField::ExpandGrayscale,
                             "Expand grayscale to RGBA",
-                            settings.expand_grayscale,
+                            image.loader.expand_grayscale,
                         ),
                     ],
                     LoaderSettings::Gltf(settings) => vec![
@@ -566,10 +630,9 @@ pub(in crate::ui) fn sync_import_settings(
                 scenes.extend(options.into_iter().map(|(field, caption, checked)| {
                     Box::new(option_row(field, caption, checked)) as Box<dyn Scene>
                 }));
-                if let LoaderSettings::Image(settings) = &draft.settings {
-                    scenes.extend(SamplerField::ALL.map(|field| {
-                        Box::new(sampler_row(field, field.name(&settings.sampler)))
-                            as Box<dyn Scene>
+                if let LoaderSettings::Image(image) = &draft.settings {
+                    scenes.extend(ImageField::ALL.map(|field| {
+                        Box::new(image_row(field, field.name(image))) as Box<dyn Scene>
                     }));
                 }
                 scenes.push(Box::new(bsn! {
@@ -626,12 +689,13 @@ fn option_row(field: OptionField, caption: &'static str, checked: bool) -> impl 
     }
 }
 
-/// How a material reads a texture.
+/// How a texture is stored, and how a material reads it.
 #[derive(Component, Clone, Copy, PartialEq, Debug)]
-enum SamplerField {
+enum ImageField {
     Filter,
     Wrap,
     Anisotropy,
+    Compression,
 }
 
 const FILTERS: [(&str, ImageFilterMode); 2] = [
@@ -653,28 +717,35 @@ fn sampler_settings(sampler: &ImageSampler) -> ImageSamplerDescriptor {
     }
 }
 
-impl SamplerField {
-    const ALL: [Self; 3] = [Self::Filter, Self::Wrap, Self::Anisotropy];
+impl ImageField {
+    const ALL: [Self; 4] = [
+        Self::Filter,
+        Self::Wrap,
+        Self::Anisotropy,
+        Self::Compression,
+    ];
 
     fn choices(self) -> Vec<&'static str> {
         match self {
             Self::Filter => FILTERS.map(|(name, _)| name).to_vec(),
             Self::Wrap => WRAPS.map(|(name, _)| name).to_vec(),
             Self::Anisotropy => ANISOTROPY.map(|(name, _)| name).to_vec(),
+            Self::Compression => COMPRESSIONS.map(|(name, _)| name).to_vec(),
         }
     }
 
-    fn name(self, sampler: &ImageSampler) -> &'static str {
-        let settings = sampler_settings(sampler);
+    fn name(self, image: &ImageImport) -> &'static str {
+        let settings = sampler_settings(&image.loader.sampler);
         match self {
             Self::Filter => find_name(&FILTERS, settings.mag_filter),
             Self::Wrap => find_name(&WRAPS, settings.address_mode_u),
             Self::Anisotropy => find_name(&ANISOTROPY, settings.anisotropy_clamp),
+            Self::Compression => find_name(&COMPRESSIONS, image.compression),
         }
     }
 
-    fn choose(self, sampler: &mut ImageSampler, index: usize) {
-        let mut settings = sampler_settings(sampler);
+    fn choose(self, image: &mut ImageImport, index: usize) {
+        let mut settings = sampler_settings(&image.loader.sampler);
         match self {
             Self::Filter => {
                 let filter = FILTERS[index].1;
@@ -690,8 +761,12 @@ impl SamplerField {
             Self::Anisotropy => {
                 settings.set_anisotropic_filter(ANISOTROPY[index].1);
             }
+            Self::Compression => {
+                image.compression = COMPRESSIONS[index].1;
+                return;
+            }
         }
-        *sampler = ImageSampler::Descriptor(settings);
+        image.loader.sampler = ImageSampler::Descriptor(settings);
     }
 }
 
@@ -702,11 +777,12 @@ fn find_name<T: PartialEq>(choices: &[(&'static str, T)], value: T) -> &'static 
         .map_or("Custom", |(name, _)| name)
 }
 
-fn sampler_row(field: SamplerField, current: &'static str) -> impl Scene {
+fn image_row(field: ImageField, current: &'static str) -> impl Scene {
     let caption = match field {
-        SamplerField::Filter => "Filter",
-        SamplerField::Wrap => "Outside the image",
-        SamplerField::Anisotropy => "Sharpness at flat angles",
+        ImageField::Filter => "Filter",
+        ImageField::Wrap => "Outside the image",
+        ImageField::Anisotropy => "Sharpness at flat angles",
+        ImageField::Compression => "Compress for graphics cards",
     };
     bsn! {
         Node { flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 }
@@ -724,7 +800,7 @@ fn sampler_row(field: SamplerField, current: &'static str) -> impl Scene {
                 border_radius: BorderRadius::all(px(3)),
             }
             BackgroundColor(colors::ITEM_BG)
-            on(open_sampler_choices)
+            on(open_image_choices)
             Children [
                 @label(current, ink::E6) Pickable::IGNORE
                 --
@@ -735,11 +811,11 @@ fn sampler_row(field: SamplerField, current: &'static str) -> impl Scene {
 }
 
 #[derive(Component, Clone, Copy)]
-struct SamplerChoice(SamplerField, usize);
+struct ImageChoice(ImageField, usize);
 
-fn open_sampler_choices(
+fn open_image_choices(
     event: On<Activate>,
-    buttons: Query<(&SamplerField, &ComputedNode, &UiGlobalTransform)>,
+    buttons: Query<(&ImageField, &ComputedNode, &UiGlobalTransform)>,
     root: super::PopupRoot,
     menus: Query<Entity, With<PopupMenu>>,
     mut commands: Commands,
@@ -752,39 +828,39 @@ fn open_sampler_choices(
         .into_iter()
         .enumerate()
         .map(|(index, title)| {
-            let choice = SamplerChoice(field, index);
+            let choice = ImageChoice(field, index);
             Box::new(bsn! {
                 @FeathersMenuItem { @caption: bsn! { @menu_caption(title) Pickable::IGNORE } }
                 choice
-                on(choose_sampler)
+                on(choose_image_option)
             }) as Box<dyn Scene>
         })
         .collect();
     super::show_component_menu(node, transform, *root, &menus, items, "", &mut commands);
 }
 
-fn choose_sampler(
+fn choose_image_option(
     event: On<Activate>,
-    choices: Query<&SamplerChoice>,
+    choices: Query<&ImageChoice>,
     mut drafts: Query<&mut ImportDraft>,
-    fields: Query<(&SamplerField, &Children)>,
+    fields: Query<(&ImageField, &Children)>,
     mut texts: Query<&mut Text>,
 ) {
-    let (Ok(&SamplerChoice(field, index)), Ok(mut draft)) =
+    let (Ok(&ImageChoice(field, index)), Ok(mut draft)) =
         (choices.get(event.entity), drafts.single_mut())
     else {
         return;
     };
-    let LoaderSettings::Image(settings) = &mut draft.data.settings else {
+    let LoaderSettings::Image(image) = &mut draft.data.settings else {
         return;
     };
-    field.choose(&mut settings.sampler, index);
+    field.choose(image, index);
     for (field, children) in &fields {
         if let Some(mut text) = children
             .first()
             .and_then(|&child| texts.get_mut(child).ok())
         {
-            text.0 = field.name(&settings.sampler).into();
+            text.0 = field.name(image).into();
         }
     }
 }
@@ -800,9 +876,9 @@ fn change_option(
     };
     let value = event.value;
     match (field, &mut draft.data.settings) {
-        (OptionField::Srgb, LoaderSettings::Image(settings)) => settings.is_srgb = value,
-        (OptionField::ExpandGrayscale, LoaderSettings::Image(settings)) => {
-            settings.expand_grayscale = value
+        (OptionField::Srgb, LoaderSettings::Image(image)) => image.loader.is_srgb = value,
+        (OptionField::ExpandGrayscale, LoaderSettings::Image(image)) => {
+            image.loader.expand_grayscale = value
         }
         (OptionField::Cameras, LoaderSettings::Gltf(settings)) => settings.load_cameras = value,
         (OptionField::Lights, LoaderSettings::Gltf(settings)) => settings.load_lights = value,
@@ -825,6 +901,7 @@ fn apply_settings(
     mut drafts: Query<&mut ImportDraft>,
     mut status: Query<&mut Text, With<SettingsStatus>>,
     server: Res<AssetServer>,
+    processing: Option<Res<Processing>>,
 ) {
     let (Some((path, tick)), Ok(mut draft), Ok(mut status)) =
         (&assets.0, drafts.single_mut(), status.single_mut())
@@ -836,8 +913,11 @@ fn apply_settings(
     }
     status.0 = match draft.data.save() {
         Ok(()) => {
-            server.reload(path.without_label());
-            reload_asset_inspection(&server, path);
+            // An asset that is processed first is loaded again when that is done.
+            if !processing.is_some_and(|processing| processing.file_changed(path)) {
+                server.reload(path.without_label());
+                reload_asset_inspection(&server, path);
+            }
             "Import settings saved.".into()
         }
         Err(err) => format!("Could not save import settings: {err}"),
@@ -962,24 +1042,34 @@ mod tests {
     fn import_settings_round_trip_and_detect_external_changes() {
         let (_dir, root, path) = project_asset("test.png");
         let mut draft = Draft::read(Some(&root), None, &path).unwrap();
-        let LoaderSettings::Image(settings) = &mut draft.settings else {
+        let LoaderSettings::Image(image) = &mut draft.settings else {
             panic!("expected image settings");
         };
-        settings.is_srgb = false;
-        SamplerField::Anisotropy.choose(&mut settings.sampler, 4);
-        SamplerField::Wrap.choose(&mut settings.sampler, 1);
-        assert_eq!(SamplerField::Anisotropy.name(&settings.sampler), "16×");
-        SamplerField::Filter.choose(&mut settings.sampler, 1);
+        image.loader.is_srgb = false;
+        ImageField::Anisotropy.choose(image, 4);
+        ImageField::Wrap.choose(image, 1);
+        assert_eq!(ImageField::Anisotropy.name(image), "16×");
+        ImageField::Filter.choose(image, 1);
         draft.save().unwrap();
 
         let mut reopened = Draft::read(Some(&root), None, &path).unwrap();
-        let LoaderSettings::Image(settings) = &mut reopened.settings else {
+        let LoaderSettings::Image(image) = &mut reopened.settings else {
             panic!("expected image settings");
         };
-        assert!(!settings.is_srgb);
-        let names = SamplerField::ALL.map(|field| field.name(&settings.sampler));
-        assert_eq!(names, ["Pixelated", "Repeat", "Off"]);
-        settings.expand_grayscale = false;
+        assert!(!image.loader.is_srgb);
+        let names = ImageField::ALL.map(|field| field.name(image));
+        assert_eq!(names, ["Pixelated", "Repeat", "Off", "Automatic"]);
+        assert!(TextureSettings::read(&fs::read(&reopened.file).unwrap()).is_none());
+        ImageField::Compression.choose(image, 2);
+        reopened.save().unwrap();
+        let meta = TextureSettings::read(&fs::read(&reopened.file).unwrap()).unwrap();
+        assert!(!meta.compress && !meta.loader.is_srgb);
+        let mut reopened = Draft::read(Some(&root), None, &path).unwrap();
+        let LoaderSettings::Image(image) = &mut reopened.settings else {
+            panic!("expected image settings");
+        };
+        assert_eq!(ImageField::Compression.name(image), "Never");
+        image.loader.expand_grayscale = false;
         fs::write(&reopened.file, b"external edit").unwrap();
         assert!(reopened.save().is_err());
         assert_eq!(fs::read(&reopened.file).unwrap(), b"external edit");

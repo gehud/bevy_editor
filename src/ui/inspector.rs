@@ -95,8 +95,7 @@ pub(super) use import::{
     refresh_asset_preview, replace_shown_asset, select_asset, sync_import_settings,
 };
 pub(crate) use import::{
-    import_files, import_folder, read_settings as read_import_settings,
-    serialize as write_import_settings, show_asset,
+    import_files, import_folder, read_settings as read_import_settings, show_asset,
 };
 pub(crate) use instances::{extract_scene, new_variant, open_link, unpack_link};
 

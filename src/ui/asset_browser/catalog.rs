@@ -16,6 +16,8 @@ use bevy::{
     tasks::{IoTaskPool, Task, futures::check_ready, futures_lite::StreamExt},
 };
 
+use bevy_editor_runtime::processing::Processing;
+
 use crate::{ProjectRoot, project::PROJECT_ASSET_SOURCE};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -175,6 +177,7 @@ struct Snapshot {
     folders: BTreeMap<PathBuf, (SystemTime, Vec<PathBuf>)>,
 }
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 pub(super) fn refresh_catalog(
     project: Option<Res<ProjectRoot>>,
     settings: Option<Res<crate::project::ProjectSettings>>,
@@ -182,8 +185,15 @@ pub(super) fn refresh_catalog(
     mut scan: Local<Scan>,
     mut catalog: ResMut<Catalog>,
     mut thumbnails: ResMut<super::Thumbnails>,
+    processing: Option<Res<Processing>>,
     mut commands: Commands,
 ) {
+    for path in processing
+        .iter()
+        .flat_map(|processing| processing.take_changed())
+    {
+        reload(&server, &mut thumbnails, &path);
+    }
     let project_assets = match (project.as_deref(), settings.as_deref()) {
         (Some(root), Some(settings)) => settings
             .asset_roots
@@ -222,8 +232,13 @@ pub(super) fn refresh_catalog(
                 for file in changed {
                     let path = crate::project_assets::asset_path(file.clone())
                         .with_source(source.asset_name().to_owned());
+                    // An asset that is processed first is loaded again when that is done.
+                    if (processing.as_ref())
+                        .is_some_and(|processing| processing.file_changed(&path))
+                    {
+                        continue;
+                    }
                     if snapshot.files.contains_key(&file) {
-                        server.reload(path.clone());
                         // Errors of the renderer do not name the shader.
                         if file
                             .extension()
@@ -234,13 +249,11 @@ pub(super) fn refresh_catalog(
                                 crate::console::append_log(world, &line);
                             });
                         }
-                        // Code of the game loads the same files without naming a source.
-                        if *source == Source::Project {
-                            server.reload(crate::project_assets::asset_path(file));
-                        }
+                        reload(&server, &mut thumbnails, &path);
+                    } else {
+                        super::reload_asset_inspection(&server, &path);
+                        thumbnails.file_changed(&path);
                     }
-                    super::reload_asset_inspection(&server, &path);
-                    thumbnails.file_changed(&path);
                 }
             }
         }
@@ -261,6 +274,16 @@ pub(super) fn refresh_catalog(
         }
         scan.next = Some(now + Duration::from_secs(1));
     }
+}
+
+fn reload(server: &AssetServer, thumbnails: &mut super::Thumbnails, path: &AssetPath<'static>) {
+    server.reload(path.clone());
+    // Code of the game loads the same files without naming a source.
+    if path.source().as_str() == Some(PROJECT_ASSET_SOURCE) {
+        server.reload(crate::project_assets::asset_path(path.path()));
+    }
+    super::reload_asset_inspection(server, path);
+    thumbnails.file_changed(path);
 }
 
 fn source_path(file: &Path) -> PathBuf {

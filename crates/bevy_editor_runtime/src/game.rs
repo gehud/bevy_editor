@@ -111,6 +111,31 @@ pub(crate) fn find_files(project: &Path) -> std::io::Result<(PathBuf, GameFiles)
     Ok((folder, files))
 }
 
+/// Also registers the asset folders. A game that runs without the editor processes its assets itself.
+#[cfg_attr(
+    not(feature = "processing"),
+    expect(unused_variables, reason = "only needed to process assets")
+)]
+fn add_default_plugins(
+    app: &mut App,
+    root: &Path,
+    files: &GameFiles,
+    settings: &ProjectSettings,
+) -> ProjectResult<()> {
+    #[cfg(feature = "processing")]
+    if settings.process_assets
+        && let Some(processing) =
+            crate::processing::Processing::for_development(app, root, settings)?
+    {
+        app.add_plugins(DefaultPlugins.set(crate::processing::Processing::asset_plugin()));
+        processing.connect(app);
+        return Ok(());
+    }
+    files.register_sources(app, settings);
+    app.add_plugins(DefaultPlugins);
+    Ok(())
+}
+
 /// Installs Bevy's default plugins, the project's asset mappings and the startup scene.
 /// Register the game's reflected types, loaders, camera and gameplay on the app after calling
 /// this function. The startup scene loads after Startup, so procedural handles can be populated
@@ -123,17 +148,7 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
         .or_else(|| settings.startup_scene.clone())
         .ok_or("Set a startup scene in bevy-editor.ron")?;
 
-    files.register_sources(app, &settings);
-    let asset_root = root.join(&settings.asset_roots[crate::project::PROJECT_ASSET_SOURCE].path);
-    app.add_plugins(
-        DefaultPlugins.set(AssetPlugin {
-            file_path: asset_root
-                .to_str()
-                .ok_or("Asset root must be UTF-8")?
-                .into(),
-            ..default()
-        }),
-    );
+    add_default_plugins(app, &root, &files, &settings)?;
     scene::register_scene_loader(app);
     if settings.mipmaps {
         crate::mipmaps::add_systems(app);

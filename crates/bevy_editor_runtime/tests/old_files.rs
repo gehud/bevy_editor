@@ -134,7 +134,8 @@ fn project_settings_of_1_0() {
     assert!(settings.mipmaps);
     assert_eq!(settings.export.name.as_deref(), Some("My Game"));
     assert_eq!(settings.export.include, [Path::new("assets/voices")]);
-    assert!(settings.export.all_assets && !settings.export.compress_textures);
+    // The file also has the setting `compress_textures`, which does not exist any more.
+    assert!(settings.export.all_assets && settings.process_assets);
     let physics: Physics = settings.extension("physics").unwrap().unwrap();
     assert_eq!(physics.gravity, 9.5);
 }

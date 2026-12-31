@@ -7,7 +7,6 @@
 
 mod assets;
 mod package;
-mod textures;
 
 use std::{
     collections::BTreeSet,
@@ -19,12 +18,15 @@ use std::{
 
 use bevy::prelude::*;
 use bevy_editor_runtime::{
-    check::{check_files, headless_app},
+    check::{check_files, export_app},
     files::{GameFiles, PACK_FILE, write_pack},
     project::{AssetStore, PROJECT_ASSET_SOURCE},
 };
 
-use crate::project::{PROJECT_FILE, ProjectResult, ProjectSettings, save_settings};
+use crate::{
+    project::{PROJECT_FILE, ProjectResult, ProjectSettings, save_settings},
+    project_assets::sidecar,
+};
 use package::Platform;
 
 pub(crate) const EXPORT_ARGUMENT: &str = "--export";
@@ -97,7 +99,7 @@ pub(crate) fn from_command_line(root: &Path, shared: impl Plugin) -> Result<AppE
 fn run(root: &Path, options: &Options, shared: impl Plugin) -> ProjectResult<PathBuf> {
     let settings = ProjectSettings::load(root)?;
     // Problems with the assets show up before the long build.
-    let app = headless_app(root, shared)?;
+    let (mut app, processing) = export_app(root, shared)?;
     let assets = assets::collect(app.world(), root, &settings)?;
     let known = scene_problems(app.world(), &GameFiles::folder(root))?;
     println!("Exporting {} asset files", assets.files.len());
@@ -128,11 +130,26 @@ fn run(root: &Path, options: &Options, shared: impl Plugin) -> ProjectResult<Pat
     for path in &assets.files {
         copy(&root.join(path), &staged.join(path))?;
     }
-    let cache = game.build_folder.join("bevy-editor");
-    if settings.export.compress_textures {
-        let imported = cache.join("textures");
-        textures::compress(&staged, &assets.textures, settings.mipmaps, &imported)?;
+    if let Some(processing) = &processing {
+        println!("Processing assets");
+        processing.compress(assets.textures);
+        processing.run(app.world_mut())?;
+        let mut failed = Vec::new();
+        for path in &assets.files {
+            match processing.result(path) {
+                Some(Ok(result)) => {
+                    copy(&result, &staged.join(path))?;
+                    copy(&sidecar(&result), &sidecar(&staged.join(path)))?;
+                }
+                Some(Err(problem)) => failed.push(problem),
+                None => {}
+            }
+        }
+        if !failed.is_empty() {
+            return Err(failed.join("\n").into());
+        }
     }
+    let cache = game.build_folder.join("bevy-editor");
     let mut placed = Placed::new(&settings, &GameFiles::folder(&staged).list()?);
     placed.add_settings(settings.asset_roots[PROJECT_ASSET_SOURCE].store);
     save_settings(
@@ -142,6 +159,8 @@ fn run(root: &Path, options: &Options, shared: impl Plugin) -> ProjectResult<Pat
             startup_scene: settings.startup_scene.clone(),
             mipmaps: settings.mipmaps,
             extensions: settings.extensions.clone(),
+            // The files are results already.
+            process_assets: false,
             ..default()
         },
     )?;

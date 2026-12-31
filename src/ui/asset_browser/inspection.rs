@@ -23,7 +23,8 @@ const INSPECTION_SOURCE: &str = "editor_inspection";
 pub(crate) fn register_asset_inspection_source(app: &mut App) {
     app.register_asset_source(
         INSPECTION_SOURCE,
-        AssetSourceBuilder::new(|| Box::new(InspectionReader)),
+        AssetSourceBuilder::new(|| Box::new(InspectionReader))
+            .with_processed_reader(|| Box::new(InspectionReader)),
     );
 }
 
@@ -62,8 +63,39 @@ pub(in crate::ui) struct FileLabels {
     pub(in crate::ui) root_type_id: TypeId,
 }
 
-#[derive(Default, TypePath)]
-pub(super) struct DetailsLoader;
+#[derive(TypePath)]
+pub(super) struct DetailsLoader {
+    /// The assets folders of the project, by the names of their sources.
+    folders: HashMap<String, PathBuf>,
+}
+
+impl FromWorld for DetailsLoader {
+    fn from_world(world: &mut World) -> Self {
+        let project = world.get_resource::<crate::ProjectRoot>();
+        let settings = world.get_resource::<crate::project::ProjectSettings>();
+        let folders = project.zip(settings).map(|(project, settings)| {
+            let folders = settings.asset_roots.iter();
+            folders
+                .map(|(name, folder)| (name.clone(), project.0.join(&folder.path)))
+                .collect()
+        });
+        Self {
+            folders: folders.unwrap_or_default(),
+        }
+    }
+}
+
+impl DetailsLoader {
+    /// The pixels of an image. Those of a compressed texture come from the file it was made from.
+    fn pixels(&self, image: &Image, path: &AssetPath) -> Option<image::DynamicImage> {
+        if !image.is_compressed() {
+            return image.clone().try_into_dynamic().ok();
+        }
+        let folder = self.folders.get(path.source().as_str()?)?;
+        let bytes = std::fs::read(folder.join(path.path())).ok()?;
+        image::load_from_memory(&bytes).ok()
+    }
+}
 
 impl AssetLoader for DetailsLoader {
     type Asset = AssetDetails;
@@ -83,7 +115,11 @@ impl AssetLoader for DetailsLoader {
             .ok_or("Asset inspection request has no source")?
             .to_owned();
         let path = crate::project_assets::asset_path(&parts).with_source(source);
-        let loaded = match context.load_builder().load_untyped_value(path).await {
+        let loaded = match context
+            .load_builder()
+            .load_untyped_value(path.clone())
+            .await
+        {
             Ok(asset) => asset,
             Err(error) => return Ok(AssetDetails(Err(error.to_string()))),
         };
@@ -99,7 +135,7 @@ impl AssetLoader for DetailsLoader {
         let (thumbnail, tile_thumbnail) = image
             .and_then(|image| {
                 let srgb = image.texture_descriptor.format.is_srgb();
-                let pixels = image.clone().try_into_dynamic().ok()?;
+                let pixels = self.pixels(image, &path)?;
                 let large = Image::from_dynamic(pixels.thumbnail(192, 192), srgb, default());
                 let tile = Image::from_dynamic(
                     pixels.thumbnail(TILE_THUMBNAIL, TILE_THUMBNAIL),

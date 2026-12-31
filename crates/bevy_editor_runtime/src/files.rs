@@ -19,7 +19,7 @@ use bevy::{
     tasks::futures_lite::stream,
 };
 
-use crate::project::{AssetRoot, PROJECT_FILE, ProjectSettings, is_other_project};
+use crate::project::{AssetRoot, PROJECT_FILE, ProjectSettings, is_left_out};
 
 /// The files that an export with packed assets has. Others, such as a patch, can lie next to it.
 pub const PACK_FILE: &str = "assets.pak";
@@ -213,11 +213,7 @@ fn list_folder(root: &Path, folder: &Path, found: &mut BTreeSet<PathBuf>) -> io:
         let kind = entry.file_type()?;
         if kind.is_file() {
             found.insert(path);
-        } else if kind.is_dir()
-            && !name.to_string_lossy().starts_with('.')
-            && name != "target"
-            && !is_other_project(&entry.path())
-        {
+        } else if kind.is_dir() && !is_left_out(&entry.path()) {
             list_folder(root, &path, found)?;
         }
     }
