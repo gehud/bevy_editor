@@ -1,0 +1,74 @@
+name: Release
+
+# Builds the editor for people who do not have this repository. A tag such as `v0.8.0` publishes a
+# release. Started by hand, the workflow only makes the files.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # New projects get this version of the editor and of Bevy.
+  BEVY_EDITOR_COMMIT: ${{ github.sha }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest system, because programs do not run on systems with an older C library.
+          - { os: ubuntu-22.04, name: linux-x86_64 }
+          - { os: windows-latest, name: windows-x86_64 }
+          - { os: macos-latest, name: macos-aarch64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - name: Compare the tag with the version
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends libasound2-dev libfontconfig1-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - run: rustup toolchain install stable --profile minimal --component llvm-tools && rustup default stable
+      - run: cargo build --release --no-default-features -p bevy_editor --locked
+      - name: Pack
+        run: |
+          folder="bevy-editor-${{ matrix.name }}"
+          mkdir "$folder"
+          cp README.md CREDITS.md LICENSE-APACHE LICENSE-MIT "$folder"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/bevy_editor.exe "$folder"
+            7z a "$folder.zip" "$folder"
+          else
+            cp target/release/bevy_editor "$folder"
+            tar -czf "$folder.tar.gz" "$folder"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bevy-editor-${{ matrix.name }}
+          path: bevy-editor-${{ matrix.name }}.*
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" bevy-editor-* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

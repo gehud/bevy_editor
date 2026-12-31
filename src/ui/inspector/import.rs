@@ -420,7 +420,7 @@ fn read_sidecar(file: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-fn read_settings<L: AssetLoader>(bytes: Option<&[u8]>) -> Result<L::Settings, String> {
+pub(crate) fn read_settings<L: AssetLoader>(bytes: Option<&[u8]>) -> Result<L::Settings, String> {
     let Some(bytes) = bytes else {
         return Ok(L::Settings::default());
     };
@@ -435,7 +435,7 @@ fn read_settings<L: AssetLoader>(bytes: Option<&[u8]>) -> Result<L::Settings, St
     Err("This sidecar uses an unsupported loader or metadata format.".into())
 }
 
-fn serialize<L: AssetLoader>(settings: &L::Settings) -> Result<Vec<u8>, String> {
+pub(crate) fn serialize<L: AssetLoader>(settings: &L::Settings) -> Result<Vec<u8>, String> {
     let asset = AssetAction::<_, ()>::Load {
         loader: type_name::<L>().into(),
         settings,

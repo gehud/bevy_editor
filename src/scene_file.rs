@@ -507,6 +507,18 @@ fn ask_to_save(
     );
 }
 
+/// The titles of the open scenes with unsaved changes.
+pub(crate) fn unsaved_scenes(world: &mut World) -> Vec<String> {
+    cancel_previews(world);
+    let documents = world.resource::<SceneDocuments>();
+    documents
+        .tabs
+        .iter()
+        .filter(|tab| tab.history.is_dirty())
+        .map(SceneDocument::title)
+        .collect()
+}
+
 /// Asks to save the startup scene before Play. Runs `then` if the game should launch.
 pub(crate) fn confirm_play(
     world: &mut World,
@@ -563,6 +575,13 @@ pub(crate) fn try_open_tab(
     }
     let entities = scene_entities(world);
     let bytes = fs::read(&path)?;
+    if bytes.starts_with(b"<<<<<<< ") || bytes.windows(9).any(|part| part == b"\n<<<<<<< ") {
+        return Err(
+            "Two branches changed this scene. Merge it with View → Show Changed Files, by \
+                    clicking the scene there."
+                .into(),
+        );
+    }
     let roots = open(world, Some(&path), &bytes)?;
     suspend_active(world, &entities);
     add_tab(world, Some(path));

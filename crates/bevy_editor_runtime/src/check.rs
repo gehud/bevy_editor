@@ -21,7 +21,10 @@ use crate::{
     asset_file::AssetFile,
     compat::{MissingComponents, PathCollector},
     overrides::InstanceOverrides,
-    project::{PROJECT_ASSET_SOURCE, ProjectSettings, register_asset_sources},
+    project::{
+        PROJECT_ASSET_SOURCE, ProjectResult, ProjectSettings, is_other_project,
+        register_asset_sources,
+    },
     scene::{attach_overrides, decode_with, register_scene_loader},
 };
 
@@ -151,7 +154,11 @@ fn find_scenes(
         let name = entry.file_name();
         let name = name.to_string_lossy();
         let kind = entry.file_type()?;
-        if kind.is_dir() && !name.starts_with('.') && name != "target" {
+        if kind.is_dir()
+            && !name.starts_with('.')
+            && name != "target"
+            && !is_other_project(&entry.path())
+        {
             find_scenes(&entry.path(), registry, scenes)?;
         } else if kind.is_file()
             && (name.ends_with(".scn.ron")
@@ -164,46 +171,52 @@ fn find_scenes(
     Ok(())
 }
 
+/// Knows the project's types and assets, but has no window and uses no GPU.
+pub fn headless_app(root: &Path, shared: impl Plugin) -> ProjectResult<App> {
+    let settings = ProjectSettings::load(root)?;
+    let mut app = App::new();
+    register_asset_sources(&mut app, root, &settings);
+    let assets = root.join(&settings.asset_roots[PROJECT_ASSET_SOURCE]);
+    app.add_plugins(
+        DefaultPlugins
+            .set(AssetPlugin {
+                file_path: assets.to_string_lossy().into_owned(),
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            })
+            .set(RenderPlugin {
+                render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+                    backends: None,
+                    ..default()
+                })),
+                ..default()
+            })
+            .disable::<WinitPlugin>()
+            // Only the result is of interest.
+            .disable::<bevy::log::LogPlugin>(),
+    );
+    register_scene_loader(&mut app);
+    app.register_type::<crate::TransformClip>()
+        .insert_resource(settings)
+        .add_plugins(shared);
+    app.finish();
+    app.cleanup();
+    Ok(app)
+}
+
 /// Checks the scenes and prints the result if the program was started with `--check-scenes`.
 /// Needs no window and no GPU. Exits with an error if a scene has problems.
 pub fn check_from_command_line(root: &Path, shared: impl Plugin) -> Result<AppExit, impl Plugin> {
     if !std::env::args_os().any(|argument| argument.to_str() == Some(CHECK_ARGUMENT)) {
         return Err(shared);
     }
-    let result = (|| -> crate::project::ProjectResult<bool> {
-        let root = root.canonicalize()?;
-        let settings = ProjectSettings::load(&root)?;
-        let mut app = App::new();
-        register_asset_sources(&mut app, &root, &settings);
-        let assets = root.join(&settings.asset_roots[PROJECT_ASSET_SOURCE]);
-        app.add_plugins(
-            DefaultPlugins
-                .set(AssetPlugin {
-                    file_path: assets.to_string_lossy().into_owned(),
-                    ..default()
-                })
-                .set(WindowPlugin {
-                    primary_window: None,
-                    exit_condition: ExitCondition::DontExit,
-                    ..default()
-                })
-                .set(RenderPlugin {
-                    render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
-                        backends: None,
-                        ..default()
-                    })),
-                    ..default()
-                })
-                .disable::<WinitPlugin>()
-                // Only the result is of interest.
-                .disable::<bevy::log::LogPlugin>(),
-        );
-        register_scene_loader(&mut app);
-        app.register_type::<crate::TransformClip>()
-            .insert_resource(settings)
-            .add_plugins(shared);
-        app.finish();
-        app.cleanup();
+    let result = (|| -> ProjectResult<bool> {
+        let root = crate::game::find_root(root)?;
+        let app = headless_app(&root, shared)?;
         let (count, found) = check_scenes(app.world(), &root)?;
         for scene in &found {
             println!("{}", scene.path.display());

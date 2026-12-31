@@ -1,0 +1,4 @@
+(
+  base_color: Srgba((red: 0.25, green: 0.5, blue: 0.9, alpha: 1.0)),
+  perceptual_roughness: 0.5,
+)

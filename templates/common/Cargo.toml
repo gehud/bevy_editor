@@ -1,0 +1,31 @@
+[package]
+name = "{{name}}"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["dev", "editor"]
+# Faster builds during development.
+dev = ["bevy/dynamic_linking"]
+# Left out of the exported game.
+editor = ["dep:bevy_editor"]
+
+[dependencies]
+bevy = { {{bevy}} }
+bevy_editor = { {{editor}}, default-features = false, optional = true }
+bevy_editor_runtime = { {{runtime}} }
+
+# Plugins from crates.io have to use the same Bevy. Remove the # below when you add one. Plugins
+# that depend on parts of Bevy, such as `bevy_app`, need a line for each part.
+# [patch.crates-io]
+# bevy = { {{bevy}} }
+
+[workspace]
+
+[profile.dev]
+opt-level = 1
+
+# Without this, scenes are slow in development builds.
+[profile.dev.package."*"]
+opt-level = 3

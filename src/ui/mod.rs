@@ -19,9 +19,11 @@ mod asset_files;
 mod asset_uses;
 mod axis_gizmo;
 mod canvas;
+mod changes;
 mod console_panel;
 mod context_menu;
 pub(crate) mod dock;
+mod export;
 mod game_debug;
 mod help;
 mod hierarchy;
@@ -33,9 +35,11 @@ mod new_entity;
 pub(crate) mod panels;
 pub(crate) mod picker;
 pub(crate) mod project_menu;
+mod project_settings;
 mod scale;
 mod scene_icons;
 mod shortcuts;
+pub(crate) mod start;
 mod status_bar;
 mod style;
 mod text_fields;
@@ -70,19 +74,19 @@ pub(crate) use asset_browser::{register_asset_inspection_source, show_project_as
 pub(crate) use asset_files::{delete_assets, mark, move_assets, new_folder, rename_asset};
 pub(crate) use asset_uses::{find_uses, report_assets};
 pub(crate) use context_menu::open_for_selection as open_context_menu;
+pub(crate) use export::{Export, open as open_export};
 pub(crate) use help::show_about;
 pub(crate) use hierarchy::SceneTreeRows;
 pub(crate) use hierarchy::{
     delete_selection, rename_selection, select_all, toggle_selected_visibility,
 };
 pub(crate) use inspector::{
-    extract_scene, import_files, import_folder, new_asset, new_variant, pick_component, show_asset,
-    unpack_link,
+    extract_scene, import_files, import_folder, new_asset, new_variant, pick_component,
+    read_import_settings, show_asset, unpack_link, write_import_settings,
 };
 pub(crate) use new_entity::{PRESETS, pick_new_entity};
-pub(crate) use project_menu::{
-    EditorRoot, check_scenes, open_project_settings, reset_dock, show_console, show_panel,
-};
+pub(crate) use project_menu::{EditorRoot, check_scenes, reset_dock, show_console, show_panel};
+pub(crate) use project_settings::open as open_project_settings;
 pub(crate) use scale::{
     larger as larger_interface, reset as reset_interface, smaller as smaller_interface,
     valid as valid_scale,
@@ -277,6 +281,7 @@ impl Plugin for EditorUiPlugin {
         );
         inspector::register_extensions(app);
         app.register_editor_panel("bevy.history", "History", history::content);
+        changes::register(app);
         timeline::register(app);
         animator::register(app);
         tiles::register(app);
@@ -314,7 +319,7 @@ impl Plugin for EditorUiPlugin {
                     (scale::apply, text_fields::fit, style::size_menu_items),
                     title_bar::sync_menus,
                     (shortcuts::capture, picker::update, history::update),
-                    project_menu::init_settings_fields,
+                    (project_menu::init_settings_fields, export::update),
                     (console_panel::read_filter, console_panel::update).chain(),
                     title_bar::update_scene_tabs,
                     title_bar::update_game_controls,

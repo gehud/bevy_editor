@@ -76,7 +76,10 @@ fn request_frames(
     changed: Query<(), OnScreen>,
     (mouse, keys): (Res<ButtonInput<MouseButton>>, Res<ButtonInput<KeyCode>>),
     session: Res<GameSession>,
-    build: Option<Res<crate::rebuild::Build>>,
+    (build, export): (
+        Option<Res<crate::rebuild::Build>>,
+        Option<Res<crate::ui::Export>>,
+    ),
     time: Res<Time<Real>>,
     mut settings: ResMut<WinitSettings>,
     mut draw_until: Local<Option<Duration>>,
@@ -95,11 +98,13 @@ fn request_frames(
     if now < *until {
         redraw.write(RequestRedraw);
     }
-    let next = mode(if session.is_running() || build.is_some() {
-        PLAYING_WAIT
-    } else {
-        IDLE_WAIT
-    });
+    let next = mode(
+        if session.is_running() || build.is_some() || export.is_some() {
+            PLAYING_WAIT
+        } else {
+            IDLE_WAIT
+        },
+    );
     if settings.focused_mode != next.focused_mode {
         *settings = next;
     }

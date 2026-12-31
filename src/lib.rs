@@ -10,16 +10,19 @@ mod benchmark;
 mod clip_preview;
 mod commands;
 mod console;
+mod create;
 mod dev;
 mod dialog;
 pub mod editing;
 mod editor_camera;
+mod export;
 pub mod extensions;
 mod flat_view;
 mod game_session;
 mod git;
 mod grid;
 mod material;
+mod process;
 mod project;
 mod project_assets;
 mod rebuild;
@@ -27,14 +30,18 @@ mod redraw;
 mod scene_edit;
 mod scene_file;
 mod scene_instance;
+mod scene_merge;
 mod scene_selection;
 mod source_code;
+mod start;
 mod ui;
 mod workspace;
 
 use std::path::{Path, PathBuf};
 
 use bevy::{prelude::*, window::WindowResolution};
+
+pub use start::run_standalone;
 
 pub use bevy_editor_runtime::{
     self as game_runtime, GameUpdate, ProjectRoot, SceneCompatibilityExt, TransformClip,
@@ -180,7 +187,20 @@ pub fn run(
     runtime: impl Plugin,
 ) -> AppExit {
     let root = root.as_ref();
+    if std::env::args_os().any(|arg| arg.to_str() == Some(start::PROJECTS_ARGUMENT)) {
+        return start::start_screen(None);
+    }
+    let shared = match export::from_command_line(root, shared) {
+        Ok(exit) => return exit,
+        Err(shared) => shared,
+    };
     if editor_mode() {
+        if let Err(error) = std::path::absolute(root)
+            .map_err(Into::into)
+            .and_then(|root| start::Recent::add(&root))
+        {
+            eprintln!("Could not list the project as recent: {error}");
+        }
         let mut app = App::new();
         app.add_plugins(EditorPlugin {
             demo_scene: false,

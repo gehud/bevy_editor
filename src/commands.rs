@@ -181,7 +181,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 74] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 77] = [
         (
             "File",
             "bevy.new-scene",
@@ -230,6 +230,13 @@ pub(crate) fn register(extensions: &mut Extensions) {
             "Recover Scene…",
             None,
             |world| FileAction::Recover.run(world),
+        ),
+        (
+            "File",
+            "bevy.projects",
+            "Projects…",
+            None,
+            crate::start::show_projects,
         ),
         ("Edit", "bevy.undo", "Undo", Some(command(KeyZ)), |world| {
             step_history(world, false)
@@ -464,6 +471,13 @@ pub(crate) fn register(extensions: &mut Extensions) {
         ),
         (
             "Project",
+            "bevy.export",
+            "Export Game…",
+            None,
+            ui::open_export,
+        ),
+        (
+            "Project",
             "bevy.import-files",
             "Import Files…",
             None,
@@ -628,6 +642,13 @@ pub(crate) fn register(extensions: &mut Extensions) {
             "Toggle Wireframe",
             Some(key(KeyZ)),
             ui::toggle_wireframe,
+        ),
+        (
+            "View",
+            "bevy.show-changes",
+            "Show Changed Files",
+            None,
+            |world| ui::show_panel(world, "bevy.changes"),
         ),
         (
             "View",

@@ -16,7 +16,7 @@ const URI_ESCAPE: &AsciiSet = &CONTROLS
     .add(b'\\');
 const GLB_MAGIC: &[u8] = b"glTF";
 
-pub(super) fn is_model(path: &Path) -> bool {
+pub(crate) fn is_model(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|extension| extension.to_str()),
         Some("gltf" | "glb")
@@ -47,6 +47,63 @@ pub(super) fn dependencies(bytes: &[u8], binary: bool) -> Result<Vec<String>, Er
     paths.sort_unstable();
     paths.dedup();
     Ok(paths)
+}
+
+/// The external images of a model that its materials use, and whether they hold colors, as opposed
+/// to other data. `None` if a use is unknown, or an image is used for both.
+pub(crate) fn textures(
+    bytes: &[u8],
+    model: &AssetPath<'static>,
+) -> Result<Vec<(AssetPath<'static>, Option<bool>)>, Error> {
+    let binary = model.path().extension().is_some_and(|ext| ext == "glb");
+    let json = if binary { glb_chunks(bytes)?.0 } else { bytes };
+    let json: serde_json::Value = serde_json::from_slice(json)?;
+    let mut uses = std::collections::BTreeMap::<u64, Vec<Option<bool>>>::new();
+    find_texture_uses(&json["materials"], &mut uses);
+    let mut found = std::collections::HashMap::<AssetPath<'static>, Option<bool>>::new();
+    for (texture, uses) in uses {
+        let source = json["textures"][texture as usize]["source"].as_u64();
+        let Some(uri) = source.and_then(|image| json["images"][image as usize]["uri"].as_str())
+        else {
+            continue;
+        };
+        let uri = percent_decode_str(uri).decode_utf8()?;
+        if uri.starts_with("data:") {
+            continue;
+        }
+        let path = model.resolve_embed_str(&uri)?;
+        for color in uses {
+            let known = found.entry(path.clone()).or_insert(color);
+            if *known != color {
+                *known = None;
+            }
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
+/// Finds objects such as `"normalTexture": { "index": 2 }`.
+fn find_texture_uses(
+    value: &serde_json::Value,
+    uses: &mut std::collections::BTreeMap<u64, Vec<Option<bool>>>,
+) {
+    if let Some(list) = value.as_array() {
+        for value in list {
+            find_texture_uses(value, uses);
+        }
+    }
+    for (key, value) in value.as_object().into_iter().flatten() {
+        if key.ends_with("Texture")
+            && let Some(index) = value["index"].as_u64()
+        {
+            uses.entry(index).or_default().push(match key.as_str() {
+                "baseColorTexture" | "emissiveTexture" => Some(true),
+                "normalTexture" | "occlusionTexture" | "metallicRoughnessTexture" => Some(false),
+                _ => None,
+            });
+        }
+        find_texture_uses(value, uses);
+    }
 }
 
 pub(super) fn rewrite(

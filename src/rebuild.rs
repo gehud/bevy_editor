@@ -3,20 +3,16 @@
 
 use std::{
     env, fs,
-    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{
-        Mutex, OnceLock,
-        mpsc::{self, Receiver, Sender},
-    },
-    thread,
+    process::Command,
+    sync::OnceLock,
 };
 
 use bevy::prelude::*;
 
 use crate::{
     ProjectRoot, console,
+    process::Process,
     project::{ProjectResult, ProjectSettings},
 };
 
@@ -33,17 +29,9 @@ pub(crate) fn program() -> ProjectResult<PathBuf> {
 
 #[derive(Resource)]
 pub(crate) struct Build {
-    child: Child,
-    output: Mutex<Receiver<String>>,
+    process: Process,
     /// Program files that were moved away for the build, with their paths before.
     moved: Vec<(PathBuf, PathBuf)>,
-}
-
-impl Drop for Build {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 pub(crate) fn start(world: &mut World) {
@@ -75,28 +63,18 @@ fn begin(world: &mut World) -> ProjectResult<Build> {
     } else {
         Vec::new()
     };
-    let child = Command::new(&command[0])
-        .args(&command[1..])
-        .current_dir(&root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
+    let process = Process::start(
+        Command::new(&command[0])
+            .args(&command[1..])
+            .current_dir(&root),
+    );
+    match process {
+        Ok(process) => Ok(Build { process, moved }),
         Err(error) => {
             restore_program(&moved);
-            return Err(error.into());
+            Err(error.into())
         }
-    };
-    let (sender, output) = mpsc::channel();
-    forward(child.stdout.take().unwrap(), sender.clone());
-    forward(child.stderr.take().unwrap(), sender);
-    Ok(Build {
-        child,
-        output: Mutex::new(output),
-        moved,
-    })
+    }
 }
 
 /// The ending of program files that a build replaced. The next build deletes them.
@@ -170,37 +148,19 @@ fn cargo_command(program: &Path) -> ProjectResult<Vec<String>> {
     Ok(command)
 }
 
-fn forward(stream: impl Read + Send + 'static, output: Sender<String>) {
-    thread::spawn(move || {
-        for line in BufReader::new(stream).split(b'\n').map_while(Result::ok) {
-            let line = String::from_utf8_lossy(&line).trim_end().to_owned();
-            if output.send(line).is_err() {
-                break;
-            }
-        }
-    });
-}
-
 pub(crate) fn poll(world: &mut World) {
     let Some(mut build) = world.remove_resource::<Build>() else {
         return;
     };
-    let mut lines = Vec::new();
-    let done = loop {
-        match build.output.get_mut().unwrap().try_recv() {
-            Ok(line) => lines.push(line),
-            Err(mpsc::TryRecvError::Empty) => break false,
-            Err(mpsc::TryRecvError::Disconnected) => break true,
-        }
-    };
+    let (lines, result) = build.process.read();
     for line in lines {
         console::append_log(world, &line);
     }
-    if !done {
+    let Some(result) = result else {
         world.insert_resource(build);
         return;
-    }
-    match build.child.wait() {
+    };
+    match result {
         Ok(status) if status.success() => {
             console::append_log(world, "Build finished. Restarting…");
             if let Err(error) = restart(world) {

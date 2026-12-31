@@ -17,28 +17,45 @@ early stage. Keep your scenes under version control.
 - Animates any field with clips on a timeline, and characters with a graph of states and blends.
 - Reuses scenes inside other scenes, with overrides for each instance.
 - Runs the game in its own process with **Play**.
+- Creates projects from templates, and exports them as a zip file for players.
+- Shows changed files from Git, and merges scenes that two branches changed.
 - Can be extended with your own panels, commands, component editors and viewport tools.
 
 [ROADMAP.md](ROADMAP.md) lists what is finished and what is missing.
 
-## Run it
+## Make a game
 
 You need the current stable Rust toolchain. On Linux you also need
 [Bevy's system packages](https://github.com/bevyengine/bevy/blob/main/docs/linux_dependencies.md).
-On Windows, run `rustup component add llvm-tools` first.
+On Windows, run `rustup component add llvm-tools` first. The first build of the editor, of a project
+and of an exported game compile Bevy, which takes several minutes each.
 
-```sh
-git clone --recurse-submodules https://github.com/gehud/bevy_editor.git
-cd bevy_editor
-cargo run -p sample_project -- --editor
-```
+1. Get the editor and start it:
 
-The first build compiles Bevy and takes a while. If you cloned without submodules, run
-`git submodule update --init`.
+   ```sh
+   git clone --recurse-submodules https://github.com/gehud/bevy_editor.git
+   cd bevy_editor
+   cargo run
+   ```
 
-To use the editor with your own game, read
+   If you cloned without submodules, run `git submodule update --init`.
+
+2. Choose a template, a name and a location, and click **Create Project**. The editor builds the
+   project and opens it.
+3. Press **F5** to play. In the 3D template, W, A, S and D move the player. The code is in
+   `src/game.rs`. After changing it, press **Ctrl+B** to build it and to continue in the editor.
+4. Click **Project → Export Game…**. The zip file for your platform goes into the project's `export`
+   folder.
+
+To use the editor with a game that you already have, read
 [Integrate a game project](docs/project-integration.md). Press **Help → Keyboard Shortcuts** in the
 editor for the controls.
+
+To look at a larger project, open the sample:
+
+```sh
+cargo run -p sample_project -- --editor
+```
 
 ## Platforms
 

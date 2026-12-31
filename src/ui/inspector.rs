@@ -90,7 +90,10 @@ pub(super) use import::{
     finish_source_import, import_dropped_files, import_source, project_assets_folder,
     refresh_asset_preview, replace_shown_asset, select_asset, sync_import_settings,
 };
-pub(crate) use import::{import_files, import_folder, show_asset};
+pub(crate) use import::{
+    import_files, import_folder, read_settings as read_import_settings,
+    serialize as write_import_settings, show_asset,
+};
 pub(crate) use instances::{extract_scene, new_variant, open_link, unpack_link};
 
 pub(super) fn register_extensions(app: &mut App) {

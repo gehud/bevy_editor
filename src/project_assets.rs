@@ -1,6 +1,6 @@
 //! Project asset changes and their on-disk scene references.
 
-mod gltf;
+pub(crate) mod gltf;
 
 use std::{
     any::TypeId,
@@ -20,7 +20,9 @@ use bevy_editor_runtime::asset_file::AssetFile;
 
 use crate::{
     ProjectRoot,
-    project::{PROJECT_ASSET_SOURCE, PROJECT_FILE, ProjectSettings, settings_text},
+    project::{
+        PROJECT_ASSET_SOURCE, PROJECT_FILE, ProjectSettings, is_other_project, settings_text,
+    },
     scene_file::{SceneDocuments, rewrite_asset_paths},
 };
 
@@ -752,6 +754,17 @@ impl AssetUses {
         })
     }
 
+    /// Scans a project right away. `project` must be canonical.
+    pub fn of_project(
+        project: &Path,
+        settings: &ProjectSettings,
+        registry: &AppTypeRegistry,
+    ) -> crate::project::ProjectResult<Self> {
+        let root = asset_root(&ProjectRoot(project.to_owned()), Some(settings))
+            .map_err(|error| error.to_string())?;
+        Self::read(project, root, settings, registry).map_err(|error| error.to_string().into())
+    }
+
     fn read(
         project: &Path,
         root: PathBuf,
@@ -800,6 +813,17 @@ impl AssetUses {
         Ok(uses)
     }
 
+    /// The files that each file refers to, whether they exist or not.
+    pub fn used_by_file(&self) -> BTreeMap<&Path, BTreeSet<&Path>> {
+        let mut result: BTreeMap<&Path, BTreeSet<&Path>> = BTreeMap::new();
+        for (asset, users) in &self.users {
+            for user in users {
+                result.entry(user).or_default().insert(asset);
+            }
+        }
+        result
+    }
+
     /// The files that refer to an asset, given relative to the assets folder.
     pub fn of(&self, asset: &Path) -> Vec<&Path> {
         let users = self.users.get(&self.root.join(asset));
@@ -845,7 +869,7 @@ fn rewrite_asset_file(
     Ok(Some(text.into_bytes()))
 }
 
-fn is_scene(path: &Path) -> bool {
+pub(crate) fn is_scene(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.ends_with(".scn.ron") || name.ends_with(".scn"))
@@ -867,7 +891,7 @@ fn imports_any(bytes: &[u8], modules: &[&str]) -> bool {
         })
 }
 
-fn collect_files(
+pub(crate) fn collect_files(
     root: &Path,
     paths: &mut BTreeSet<PathBuf>,
     matches: &dyn Fn(&Path) -> bool,
@@ -877,7 +901,10 @@ fn collect_files(
         let kind = entry.file_type()?;
         if kind.is_dir() {
             let name = entry.file_name();
-            if !name.to_string_lossy().starts_with('.') && name != "target" {
+            if !name.to_string_lossy().starts_with('.')
+                && name != "target"
+                && !is_other_project(&entry.path())
+            {
                 collect_files(&entry.path(), paths, matches)?;
             }
         } else if kind.is_file() && matches(&entry.path()) {
@@ -887,7 +914,7 @@ fn collect_files(
     Ok(())
 }
 
-fn sidecar(path: &Path) -> PathBuf {
+pub(crate) fn sidecar(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(".meta");
     name.into()

@@ -9,35 +9,56 @@ cargo run -p sample_project               # the game alone
 
 The editor's **Play** button starts the same executable without `--editor`.
 
-## Set up a project
+## Create a project
 
-A project uses two crates:
+`cargo run` in this repository opens the start screen, which creates projects from templates and
+lists the ones you opened before. The same works without a window:
 
-- `bevy_editor_runtime` loads scenes and runs the game. The game always needs it.
-- `bevy_editor` is the editor. It is an optional dependency, so a shipped game does not contain it.
+```sh
+bevy_editor new my-game --template 3d   # or 2d, or empty
+bevy_editor open my-game
+```
 
-Both need the Bevy version in this repository's `bevy/` submodule, so the game has to use it too.
-Clone this repository with its submodules next to your game, and add this to the game's
-`Cargo.toml`:
+From a clone of this repository, write `cargo run --` instead of `bevy_editor`. In an open project,
+**File → Projects…** opens the start screen.
+
+A new project gets the editor and Bevy from the place where your editor was built from: a clone, or a
+commit on GitHub if you downloaded it. Everybody on a team needs the same, so change `path` to `git`
+and `rev` in `Cargo.toml` before you share a project that was made with a clone:
+
+```toml
+bevy = { git = "https://github.com/gehud/bevy_editor", rev = "<commit>" }
+```
+
+## Add the editor to an existing game
+
+The game has to use Bevy 0.20. Commit your work, then run:
+
+```sh
+bevy_editor add path/to/game
+```
+
+This changes `Cargo.toml`, and creates `bevy-editor.ron` ([shared settings](#shared-settings)) and an
+empty startup scene if they are missing. It then prints the code for `src/main.rs`, which the next
+section explains. In detail, the manifest gets:
+
+- `bevy_editor_runtime`, which loads scenes and runs the game. The game always needs it.
+- `bevy_editor`, the editor. It is optional, so an exported game does not contain it.
+- `bevy` from the editor's fork, with the features you had.
+- `[patch.crates-io]` entries, if plugins from crates.io use Bevy. Everything has to use the same Bevy.
+  If the game is part of a workspace, the command prints them, because they belong into the manifest
+  of the workspace.
+
+These settings are optional, and make development faster:
 
 ```toml
 [features]
-default = ["dev", "editor"]
 dev = ["bevy/dynamic_linking"]
-editor = ["dep:bevy_editor"]
-
-[dependencies]
-bevy = { path = "../bevy_editor/bevy" }
-bevy_editor = { path = "../bevy_editor", default-features = false, optional = true }
-bevy_editor_runtime = { path = "../bevy_editor/crates/bevy_editor_runtime" }
 
 # Without this, scenes are slow in development builds.
 [profile.dev.package."*"]
 opt-level = 3
 ```
-
-Then add a `bevy-editor.ron` file ([shared settings](#shared-settings)) and a startup scene. An empty
-scene is `(resources: {}, entities: {})`.
 
 ## Entry point and the three plugins
 
@@ -98,10 +119,12 @@ read:
 | `startup_scene` | Project-relative scene that the game loads in runtime mode. It is also the scene **Play** runs. |
 | `launch_arguments` | Optional list of arguments that the editor starts the game with. |
 | `game_instances` | How many games **Play** starts at once, 1 to 8. |
+| `build_command` | The program and arguments of **Build and Restart**, see [below](#change-rust-code). |
+| `export` | What an [exported game](#export-the-game) contains: `name`, `compress_textures`, `all_assets` and `include`. |
 | `mipmaps` | `true` makes smaller versions of 8-bit textures when they load, so that distant surfaces do not flicker. Off by default. Files that contain mipmaps, such as KTX2, keep their own. |
 
-Change these fields in **Project → Project Settings**. Asset roots, the startup scene and mipmaps take
-effect when the project reopens. The other settings apply to the next Play.
+Change them in **Project → Project Settings**. Asset roots, the startup scene and mipmaps take effect
+when the project reopens. The other settings apply to the next Play.
 
 The `project` folder is also Bevy's default asset source, in the editor and in the game. Code can
 load `"textures/a.png"` or `"project://textures/a.png"`. The editor saves the second form.
@@ -111,11 +134,8 @@ load `"textures/a.png"` or `"project://textures/a.png"`. The editor saves the se
 **Project → Build and Restart** compiles the project, with Cargo's output in the Console. If that
 succeeds, the editor restarts with the same scenes, unsaved edits and selection. It runs
 `cargo build` for the running program. If your project needs another command, for example for
-certain features, set it in `bevy-editor.ron`:
-
-```ron
-build_command: ["cargo", "build", "--bin", "my_game", "--features", "editor"],
-```
+certain features, set the **Build command** in **Project Settings**, such as
+`cargo build --bin my_game --features editor`.
 
 On Windows, a running program cannot be overwritten. The editor renames its own program file for the
 build and deletes the old file at the next one.
@@ -140,16 +160,53 @@ not exist. The same check runs without a window, and fails if it finds problems:
 cargo run -- --check-scenes
 ```
 
-## Ship the game
+## Export the game
 
-Build without the editor and without dynamic linking:
+**Project → Export Game…** builds the game without the editor and packs it, with the assets it uses,
+into a zip file in the project's `export` folder. A build server does the same with:
 
 ```sh
-cargo build --release --no-default-features
+cargo run -- --export            # into the folder `export`
+cargo run -- --export dist       # into another folder
+cargo run -- --export --no-zip   # only the folder, without a zip file
 ```
 
-Put the executable, `bevy-editor.ron` and the asset folders it names into one folder. The game reads
-the settings next to its executable first.
+The export contains the startup scene and everything it refers to, directly or through other scenes,
+materials, models and asset files. It also contains the assets whose path, or whose folder, is in the
+Rust code. It lists the files that it leaves out. If your code puts paths together, such as
+`format!("levels/{number}.scn.ron")`, add the folder to the list under **Project Settings → Export**,
+or turn on **Export all assets**.
+
+Textures of materials and models are stored in the BC7 format, which loads faster and takes a quarter
+of the memory. Their paths stay the same. The game needs Bevy's `ktx2` feature, which is on by default.
+Textures stay as they are if anything else uses them, or if their size is not a multiple of 4.
+
+The build uses the `release` profile. For other settings, define a profile named `export`:
+
+```toml
+[profile.export]
+inherits = "release"
+lto = "thin"
+```
+
+Without this profile, the program also contains no symbols, which makes it smaller. At the end, the
+export checks that the packed game has every asset that its scenes refer to.
+
+- **Linux:** the game needs a C library that is at least as new as the one of the system that built it.
+- **macOS:** the result is an app that is not signed. Players have to allow it in the system settings.
+- **Other platforms:** `--target x86_64-pc-windows-msvc` passes a target to Cargo. It has to be
+  installed, with a linker for it. Building on the platform itself, such as with GitHub Actions, is
+  easier. Web and mobile are not supported yet.
+
+## Work with Git
+
+**View → Show Changed Files** lists what changed since the last commit. Click a scene to open it.
+
+If two branches changed a scene, Git cannot combine them reliably, and the scene is listed as a
+conflict. Click it to let the editor merge it. The editor compares objects, components and fields, so
+only a field that both branches changed needs a decision, which you make once for all of them. New
+objects of the other branch get new IDs if both branches used the same ones. Overrides of such objects
+in other scenes then have to be made again.
 
 ## Play and inspect
 

@@ -57,6 +57,7 @@ enum Request {
 enum Pick {
     File,
     Files,
+    Folder,
     Folders,
     Save,
 }
@@ -136,6 +137,19 @@ pub(crate) fn open_many(
     pick(world, picker, kind, move |world, paths| {
         if let Some(paths) = paths {
             then(world, paths);
+        }
+    });
+}
+
+/// Runs `then` with an existing folder. Nothing happens if the user cancels.
+pub(crate) fn open_folder(
+    world: &mut World,
+    picker: AsyncFileDialog,
+    then: impl FnOnce(&mut World, PathBuf) + Send + Sync + 'static,
+) {
+    pick(world, picker, Pick::Folder, move |world, paths| {
+        if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
+            then(world, path);
         }
     });
 }
@@ -229,6 +243,7 @@ pub(crate) fn update(world: &mut World) {
                 let files = match kind {
                     Pick::File => picker.pick_file().await.map(|file| vec![file]),
                     Pick::Files => picker.pick_files().await,
+                    Pick::Folder => picker.pick_folder().await.map(|folder| vec![folder]),
                     Pick::Folders => picker.pick_folders().await,
                     Pick::Save => picker.save_file().await.map(|file| vec![file]),
                 }?;

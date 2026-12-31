@@ -35,6 +35,39 @@ pub struct ProjectSettings {
     /// Make mipmaps for the project's textures when they load.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mipmaps: bool,
+    /// How the editor makes a version of the game for players.
+    #[serde(skip_serializing_if = "is_default")]
+    pub export: ExportSettings,
+}
+
+/// What an exported game contains.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportSettings {
+    /// The name of the exported files. The name of the package if absent.
+    pub name: Option<String>,
+    /// Files and folders that the game loads in a way that the editor does not find, relative to
+    /// the project.
+    pub include: Vec<PathBuf>,
+    /// Export all assets, also those that nothing refers to.
+    pub all_assets: bool,
+    /// Store the textures of materials and models in a format that graphics cards read directly.
+    pub compress_textures: bool,
+}
+
+impl Default for ExportSettings {
+    fn default() -> Self {
+        Self {
+            name: None,
+            include: Vec::new(),
+            all_assets: false,
+            compress_textures: true,
+        }
+    }
+}
+
+fn is_default(settings: &ExportSettings) -> bool {
+    *settings == ExportSettings::default()
 }
 
 pub const MAX_GAME_INSTANCES: u8 = 8;
@@ -53,6 +86,7 @@ impl Default for ProjectSettings {
             launch_arguments: Vec::new(),
             game_instances: 1,
             mipmaps: false,
+            export: ExportSettings::default(),
         }
     }
 }
@@ -96,8 +130,34 @@ impl ProjectSettings {
         {
             return Err("The startup scene must be relative to the project folder.".into());
         }
+        if let Some(path) = self.export.include.iter().find(|path| !relative_path(path)) {
+            let path = path.display();
+            return Err(format!("{path} to export must be relative to the project folder.").into());
+        }
+        if self
+            .export
+            .name
+            .as_deref()
+            .is_some_and(|name| !file_name(name))
+        {
+            return Err("The name of the exported game must be a valid file name.".into());
+        }
         Ok(())
     }
+}
+
+/// Whether all platforms accept a name for a file.
+fn file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && !name.contains(|ch: char| ch.is_control() || r#"/\:*?"<>|"#.contains(ch))
+}
+
+/// Whether a folder inside of a project is a project itself, such as an exported game.
+pub fn is_other_project(folder: &Path) -> bool {
+    folder.join(PROJECT_FILE).is_file()
 }
 
 fn relative_path(path: &Path) -> bool {

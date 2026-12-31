@@ -20,6 +20,10 @@ rfd = "0.18"
 ron = "0.12"
 serde = "1"
 tempfile = "3"
+toml_edit = "0.25"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+ctt = { version = "0.7", default-features = false, features = ["encoder-bc7f"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp"] }
 
 [dev-dependencies]
 sample_project = { path = "examples/sample_project", default-features = false }

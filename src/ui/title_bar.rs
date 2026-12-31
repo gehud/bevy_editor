@@ -79,6 +79,22 @@ pub fn title_bar() -> impl Scene {
     }
 }
 
+/// A bar with only the logo and the caption buttons, for the start screen.
+pub(super) fn plain_title_bar() -> impl Scene {
+    bsn! {
+        Node {
+            height: px(34),
+            width: percent(100),
+            flex_shrink: 0.0,
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween,
+        }
+        DragsWindow
+        on(start_window_drag)
+        Children [ @logo() -- @caption_buttons() ]
+    }
+}
+
 fn logo() -> impl Scene {
     bsn! {
         Node { column_gap: px(6), align_items: AlignItems::Center, flex_shrink: 0.0, padding: UiRect::left(px(12)) }
@@ -418,11 +434,14 @@ pub(super) struct GameStatusText;
 pub(super) fn update_game_controls(
     session: Res<crate::game_session::GameSession>,
     build: Option<Res<crate::rebuild::Build>>,
+    export: Option<Res<super::export::Export>>,
     mut status: Query<&mut Text, With<GameStatusText>>,
 ) {
     for mut text in &mut status {
         let label = if build.is_some() {
             "Building…"
+        } else if export.is_some() && !session.is_running() {
+            "Exporting…"
         } else {
             session.label()
         };

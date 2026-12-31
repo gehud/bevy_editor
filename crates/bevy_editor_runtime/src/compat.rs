@@ -176,13 +176,14 @@ fn empty() -> Box<RawValue> {
 }
 
 /// A scene as text pieces, without interpreting component values.
-struct SceneText {
+pub struct SceneText {
     resources: String,
-    entities: Vec<(u64, Vec<(String, String)>)>,
+    /// For each entity, the names and values of its components.
+    pub entities: Vec<(u64, Vec<(String, String)>)>,
 }
 
 impl SceneText {
-    fn parse(bytes: &[u8]) -> Option<Self> {
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
         let scene: RawScene = ron::de::from_bytes(bytes).ok()?;
         let entities = scene
             .entities
@@ -206,7 +207,7 @@ impl SceneText {
     }
 
     /// Writes the layout that Bevy uses, so that unchanged parts of a file stay the same.
-    fn write(&self) -> String {
+    pub fn write(&self) -> String {
         let mut text = format!("(\n  resources: {},\n  entities: {{", self.resources);
         for (id, components) in &self.entities {
             write!(text, "\n    {id}: (\n      components: {{").unwrap();
@@ -321,6 +322,20 @@ fn try_read(
         .deserialize(&mut deserializer)
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+/// The names and values of the fields of a struct. `None` for other values.
+pub fn split_fields(value: &str) -> Option<Vec<(String, String)>> {
+    if !value.starts_with('(') {
+        return None;
+    }
+    let fields: Ordered<String> = ron::from_str(value).ok()?;
+    let fields = fields.0.into_iter();
+    Some(
+        fields
+            .map(|(name, value)| (name, value.get_ron().trim().to_owned()))
+            .collect(),
+    )
 }
 
 pub(crate) fn rename_fields(value: &str, names: &[(&str, &str)]) -> Option<String> {

@@ -1,0 +1,7 @@
+(
+    version: 1,
+    asset_roots: {
+        "project": "assets",
+    },
+    startup_scene: Some("assets/scenes/main.scn.ron"),
+)

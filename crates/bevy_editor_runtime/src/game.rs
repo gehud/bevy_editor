@@ -1,6 +1,9 @@
 //! Scene loading and session support for a project's game runtime.
 
-use std::{env, path::Path};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 use bevy::{
     app::{MainScheduleOrder, SceneSpawnerSystems},
@@ -68,7 +71,7 @@ fn take_screenshot(
         1 if time.elapsed_secs() > 2.0 => {
             commands
                 .spawn(Screenshot::primary_window())
-                .observe(save_to_disk(std::path::PathBuf::from(path)));
+                .observe(save_to_disk(PathBuf::from(path)));
             *state = 2;
         }
         2 if time.elapsed_secs() > 3.0 => {
@@ -78,25 +81,35 @@ fn take_screenshot(
     }
 }
 
+/// The folder with the settings and assets of an exported game: next to the program, or in the
+/// resources of an app on macOS.
+fn installed_root(program: &Path) -> Option<PathBuf> {
+    let folder = program.parent()?;
+    [folder.to_owned(), folder.with_file_name("Resources")]
+        .into_iter()
+        .find(|folder| folder.join(crate::project::PROJECT_FILE).is_file())
+}
+
+/// The folder to load the game from. `project` is the one of the source code.
+pub(crate) fn find_root(project: &Path) -> std::io::Result<PathBuf> {
+    env::var_os(PROJECT_ENV)
+        .map(PathBuf::from)
+        .or(installed_root(&env::current_exe()?))
+        .unwrap_or_else(|| project.to_owned())
+        .canonicalize()
+}
+
 /// Installs Bevy's default plugins, the project's asset mappings and the startup scene.
 /// Register the game's reflected types, loaders, camera and gameplay on the app after calling
 /// this function. The startup scene loads after Startup, so procedural handles can be populated
 /// there.
 pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()> {
-    let current_exe = env::current_exe()?;
-    let installed = current_exe
-        .parent()
-        .filter(|path| path.join(crate::project::PROJECT_FILE).is_file());
-    let root = env::var_os(PROJECT_ENV)
-        .map(Into::into)
-        .or_else(|| installed.map(Path::to_owned))
-        .unwrap_or_else(|| root.as_ref().to_owned())
-        .canonicalize()?;
+    let root = find_root(root.as_ref())?;
     let settings = ProjectSettings::load(&root)?;
     let scene = env::var_os(session::SCENE_ENV)
         .map(Into::into)
         .or_else(|| settings.startup_scene.clone())
-        .map(|path: std::path::PathBuf| root.join(path))
+        .map(|path: PathBuf| root.join(path))
         .ok_or("Set a startup scene in bevy-editor.ron")?;
 
     register_asset_sources(app, &root, &settings);
@@ -152,4 +165,30 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
         ),
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exported_games_find_their_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let contents = folder.path().join("Game.app/Contents");
+        std::fs::create_dir_all(contents.join("Resources")).unwrap();
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        let program = contents.join("MacOS/game");
+        assert_eq!(installed_root(&program), None);
+        let settings = contents
+            .join("Resources")
+            .join(crate::project::PROJECT_FILE);
+        std::fs::write(settings, "()").unwrap();
+        assert_eq!(installed_root(&program), Some(contents.join("Resources")));
+        std::fs::write(
+            contents.join("MacOS").join(crate::project::PROJECT_FILE),
+            "()",
+        )
+        .unwrap();
+        assert_eq!(installed_root(&program), Some(contents.join("MacOS")));
+    }
 }

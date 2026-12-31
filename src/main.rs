@@ -1,9 +1,6 @@
-//! The standalone editor sandbox. `cargo run` opens the editor with the built-in demo scene.
+//! The editor without a project: the start screen, or `new` and `add` on the command line. Run it
+//! with `--help` for all of them.
 
-use bevy::{app::AppExit, prelude::*};
-
-fn main() -> AppExit {
-    App::new()
-        .add_plugins(bevy_editor::EditorPlugin::default())
-        .run()
+fn main() -> bevy::app::AppExit {
+    bevy_editor::run_standalone()
 }

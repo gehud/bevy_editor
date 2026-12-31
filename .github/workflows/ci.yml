@@ -61,3 +61,35 @@ jobs:
       - run: cargo test --workspace --no-default-features --features sample_project/editor --locked
       - name: Check the sample project's scenes
         run: cargo run -p sample_project --no-default-features --features editor --locked -- --check-scenes
+
+  # What the README tells new users to do: create a project, then export it.
+  new-project:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Speed of the exported game does not matter here.
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 0
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends libasound2-dev libfontconfig1-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - run: rustup toolchain install stable --profile minimal --component llvm-tools && rustup default stable
+      - run: cargo run -p bevy_editor --no-default-features --locked -- new "$RUNNER_TEMP/my-game"
+      - name: Export the game
+        working-directory: ${{ runner.temp }}/my-game
+        run: cargo run --no-default-features --features editor -- --export
+      - name: Look into the zip file
+        working-directory: ${{ runner.temp }}/my-game/export
+        run: |
+          unzip -l my-game-*.zip | tee files.txt
+          grep -q "assets/scenes/main.scn.ron" files.txt
+          grep -q "bevy-editor.ron" files.txt

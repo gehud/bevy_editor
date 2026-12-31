@@ -2,7 +2,7 @@
 
 This file tracks what Bevy Editor can do today and what is left before it is a full editor.
 
-Last reviewed on 2026-12-30 at commit `1d92e67`, with Bevy 0.20.1 from the fork in `bevy/`.
+Last reviewed on 2026-12-31 at commit `7cd9e2f`, with Bevy 0.20.1 from the fork in `bevy/`.
 
 ## What "full editor" means here
 
@@ -56,7 +56,7 @@ listed as tasks in the pending milestones.
 | [M17 Play, inspect and debug](#m17-play-inspect-and-debug) (in progress) | L | M13 | 0.3 |
 | [M18 Assets and materials](#m18-assets-and-materials) (in progress) | XL | M16 | 0.4 |
 | [M19 Reusable scenes](#m19-reusable-scenes) (in progress) | L | M15, D1 | 0.5 |
-| [M22 Projects, builds and export](#m22-projects-builds-and-export) | L | M13 | 0.8 |
+| [M22 Projects, builds and export](#m22-projects-builds-and-export) (in progress) | L | M13 | 0.8 |
 | [M23 Extension ecosystem](#m23-extension-ecosystem) | M | M13, M16 | 0.9 |
 | [M24 1.0 readiness](#m24-10-readiness) | L | All | 1.0 |
 | [Bevy alignment](#ongoing-bevy-alignment) | L | | Every version |
@@ -489,15 +489,16 @@ Code: [clip.rs](crates/bevy_editor_runtime/src/clip.rs),
 
 **Goal:** go from an empty folder to a playable build.
 
-- [ ] Start screen with recent projects, templates and open.
-- [ ] Add the editor to an existing Bevy game, with documented steps or a command.
-- [ ] Project settings as a proper form, with shortcuts recorded by pressing keys.
-- [ ] Export for Linux, Windows and macOS, then web and mobile. The runtime already accepts settings
-  placed next to the game's executable.
-- [ ] Include only the assets the game uses, processed for release, with compressed textures.
-- [ ] Export from the command line for CI.
-- [ ] Installable editor releases.
-- [ ] Show changed files from Git, and help with merging scenes.
+- [x] Start screen with recent projects, templates and open.
+- [x] Add the editor to an existing Bevy game with `bevy_editor add`.
+- [x] Project settings as a proper form. Shortcuts are recorded by pressing keys in their own window.
+- [x] Export for Linux, Windows and macOS. Only the Linux export has been run so far.
+- [ ] Export for the web and mobile.
+- [x] Include only the assets the game uses, with the textures of materials and models compressed
+  (BC7).
+- [x] Export from the command line for CI.
+- [ ] Installable editor releases. The workflow `release.yml` builds them, but has not run yet.
+- [x] Show changed files from Git, and merge scenes field by field.
 
 **Done when** a new user gets from an empty folder to a zipped game for their platform by following
 the README.

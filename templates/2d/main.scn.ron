@@ -1,0 +1,27 @@
+(
+  resources: {},
+  entities: {
+    1: (
+      components: {
+        "bevy_ecs::name::Name": "Camera",
+        "bevy_transform::components::transform::Transform": (translation: (0.0, 0.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
+        "bevy_camera::components::Camera2d": (),
+      },
+    ),
+    2: (
+      components: {
+        "bevy_ecs::name::Name": "Ground",
+        "bevy_transform::components::transform::Transform": (translation: (0.0, -200.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
+        "bevy_sprite::sprite::Sprite": (color: Srgba((red: 0.2, green: 0.45, blue: 0.3, alpha: 1.0)), custom_size: Some((900.0, 60.0))),
+      },
+    ),
+    3: (
+      components: {
+        "bevy_ecs::name::Name": "Player",
+        "bevy_transform::components::transform::Transform": (translation: (0.0, -138.0, 1.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
+        "bevy_sprite::sprite::Sprite": (color: Srgba((red: 0.35, green: 0.6, blue: 0.95, alpha: 1.0)), custom_size: Some((64.0, 64.0))),
+        "{{crate}}::game::Player": (speed: 300.0),
+      },
+    ),
+  },
+)
