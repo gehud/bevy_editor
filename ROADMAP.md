@@ -2,7 +2,7 @@
 
 This file tracks what Bevy Editor can do today and what is left before it is a full editor.
 
-Last reviewed on 2026-12-31 at commit `7cd9e2f`, with Bevy 0.20.1 from the fork in `bevy/`.
+Last reviewed on 2026-12-31 at commit `7927a76`, with Bevy 0.20.1 from the fork in `bevy/`.
 
 ## What "full editor" means here
 
@@ -57,7 +57,7 @@ listed as tasks in the pending milestones.
 | [M18 Assets and materials](#m18-assets-and-materials) (in progress) | XL | M16 | 0.4 |
 | [M19 Reusable scenes](#m19-reusable-scenes) (in progress) | L | M15, D1 | 0.5 |
 | [M22 Projects, builds and export](#m22-projects-builds-and-export) (in progress) | L | M13 | 0.8 |
-| [M23 Extension ecosystem](#m23-extension-ecosystem) | M | M13, M16 | 0.9 |
+| [M23 Extension ecosystem](#m23-extension-ecosystem) (in progress) | M | M13, M16 | 0.9 |
 | [M24 1.0 readiness](#m24-10-readiness) | L | All | 1.0 |
 | [Bevy alignment](#ongoing-bevy-alignment) | L | | Every version |
 
@@ -507,14 +507,17 @@ the README.
 
 **Goal:** other people can extend the editor without private code, and their work survives updates.
 
-- [ ] Register menu items, toolbar buttons, right-click entries, settings pages, importers and
+- [x] Register menu items, toolbar buttons, right-click entries, settings pages, importers and
   viewport overlays.
-- [ ] Editors for a field type, not only for a whole component, including several entities at once.
-- [ ] Public undoable operations for creating, deleting and moving entities. Only single-field edits
-  are public today.
-- [ ] API documentation, versioning rules and automatic compatibility checks.
-- [ ] Examples that integrate a physics crate and one other popular Bevy crate.
-- [ ] Protect unsaved work when an extension panics.
+- [x] Editors for a field type, not only for a whole component, including several entities at once.
+- [x] Public undoable operations for creating, deleting and moving entities, for components, and for
+  several changes as one step.
+- [x] API documentation and [versioning rules](docs/extensions.md#versions). A test compiles an
+  extension that uses the whole API and stays unchanged.
+- [x] An example that integrates Avian and bevy_enhanced_input:
+  [physics_project](examples/physics_project).
+- [x] Protect unsaved work when an extension panics.
+- [ ] Show with the first minor release that the extension of the last one still compiles.
 
 **Done when** an outside crate adds a component editor, a viewport tool and an importer through the
 public API, and still builds after a minor release.

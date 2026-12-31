@@ -99,12 +99,14 @@ pub(in crate::ui) fn sync_asset_fields(
     if shown.as_ref() == Some(&current) {
         return;
     }
+    let extensions = world.resource::<crate::extensions::Extensions>();
     let cx = FieldCx {
         entity: draft,
         component: open.kind.draft_type,
         editable: true,
         override_only: false,
         registry: &registry,
+        extensions,
         selection: &[draft],
         map_keys: Vec::new(),
         overrides: Vec::new(),

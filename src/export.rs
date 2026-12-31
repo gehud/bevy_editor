@@ -133,6 +133,7 @@ fn run(root: &Path, options: &Options, shared: impl Plugin) -> ProjectResult<Pat
             asset_roots: settings.asset_roots.clone(),
             startup_scene: settings.startup_scene.clone(),
             mipmaps: settings.mipmaps,
+            extensions: settings.extensions.clone(),
             ..default()
         },
     )?;

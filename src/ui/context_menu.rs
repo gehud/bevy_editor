@@ -4,7 +4,11 @@ use bevy::{
     ecs::system::SystemState, picking::events::PointerClick, prelude::*, ui::UiGlobalTransform,
 };
 
-use crate::{editing::Selection, extensions::Extensions, workspace::Workspace};
+use crate::{
+    editing::Selection,
+    extensions::{CommandPlace, Extensions},
+    workspace::Workspace,
+};
 
 use super::{
     dock::DockRoot,
@@ -61,13 +65,19 @@ type MenuState<'w, 's> = SystemState<(
     Commands<'w, 's>,
 )>;
 
-/// Opens a menu with these commands at a position in the window.
-pub(super) fn open(world: &mut World, position: Vec2, ids: &[&str]) {
+/// Opens a menu with these commands, and those that extensions put there, at a position in the
+/// window.
+pub(super) fn open(world: &mut World, position: Vec2, ids: &[&str], place: Option<CommandPlace>) {
     let workspace = world.resource::<Workspace>();
     let extensions = world.resource::<Extensions>();
     let items = ids
         .iter()
         .filter_map(|id| extensions.commands.iter().find(|command| command.id == *id))
+        .chain(
+            extensions
+                .placed(|other| Some(other) == place)
+                .map(|(_, command)| command),
+        )
         .map(|command| {
             let chord = command.chord(workspace).map(|chord| chord.to_string());
             command_item(
@@ -88,7 +98,12 @@ pub(super) fn open(world: &mut World, position: Vec2, ids: &[&str]) {
 /// The menu for the selection, or for the scene if nothing is selected.
 pub(crate) fn open_for_selection(world: &mut World, position: Vec2) {
     let empty = world.resource::<Selection>().entities().is_empty();
-    open(world, position, if empty { SCENE } else { ENTITY });
+    let (ids, place) = if empty {
+        (SCENE, CommandPlace::SceneMenu)
+    } else {
+        (ENTITY, CommandPlace::EntityMenu)
+    };
+    open(world, position, ids, Some(place));
 }
 
 /// Right-clicking a tree row selects it first, unless it is part of the selection.

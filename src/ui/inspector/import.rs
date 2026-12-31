@@ -116,7 +116,12 @@ fn pick_sources(world: &mut World, folders: bool) {
     let mut picker = rfd::AsyncFileDialog::new();
     if !folders {
         let images = ImageLoader::SUPPORTED_FILE_EXTENSIONS;
-        let all = [images, MODELS, AUDIO, FONTS].concat();
+        let importers = &world.resource::<crate::extensions::Extensions>().importers;
+        let custom: Vec<&str> = importers
+            .iter()
+            .flat_map(|importer| importer.extensions.iter().copied())
+            .collect();
+        let all = [images, MODELS, AUDIO, FONTS, &custom].concat();
         picker = picker
             .add_filter("Assets", &all)
             .add_filter("Textures and environment maps", images)
@@ -161,8 +166,12 @@ fn start_import(world: &mut World) {
         .resource::<AssetBrowserState>()
         .project_folder()
         .unwrap_or_default();
+    let importers = world
+        .resource::<crate::extensions::Extensions>()
+        .importers
+        .clone();
     let task = IoTaskPool::get().spawn(async move {
-        let files = crate::project_assets::import(&sources, &root, &folder)
+        let files = crate::project_assets::import(&sources, &root, &folder, &importers)
             .map_err(|error| error.to_string())?;
         let first = files.into_iter().next().ok_or("The folder is empty")?;
         Ok(crate::project_assets::asset_path(first).with_source(PROJECT_ASSET_SOURCE))
@@ -836,7 +845,7 @@ fn apply_settings(
 }
 
 /// The selected file of the project, relative to its assets folder.
-pub(in crate::ui) fn selected_project_asset(world: &World) -> Option<PathBuf> {
+pub(crate) fn selected_project_asset(world: &World) -> Option<PathBuf> {
     let path = world.resource::<AssetSelection>().path()?;
     (path.source().as_str() == Some(PROJECT_ASSET_SOURCE)).then(|| path.path().to_owned())
 }
@@ -858,7 +867,12 @@ pub(in crate::ui) fn asset_menu(
     commands.queue(move |world: &mut World| {
         let tick = world.resource_ref::<Selection>().last_changed();
         world.resource_mut::<AssetSelection>().0 = Some((target.0, tick));
-        crate::ui::context_menu::open(world, position, crate::ui::context_menu::ASSET);
+        crate::ui::context_menu::open(
+            world,
+            position,
+            crate::ui::context_menu::ASSET,
+            Some(crate::extensions::CommandPlace::AssetMenu),
+        );
     });
 }
 

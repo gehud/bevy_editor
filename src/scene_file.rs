@@ -3,7 +3,9 @@
 mod disk;
 mod recovery;
 pub(crate) use disk::watch_open_scenes;
-pub(crate) use recovery::{RESUME_ENV, cancel_restart, offer as offer_recovery, prepare_restart};
+pub(crate) use recovery::{
+    RESUME_ENV, cancel_restart, offer as offer_recovery, prepare_restart, store_unsaved,
+};
 
 use std::{
     collections::HashMap,

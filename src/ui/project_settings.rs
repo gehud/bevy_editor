@@ -1,6 +1,9 @@
 //! **Project → Project Settings**: the settings that everybody who works on the project shares.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use bevy::{
     feathers::controls::{FeathersCheckbox, FeathersTextInput, FeathersTextInputContainer},
@@ -14,9 +17,11 @@ use bevy::{
     ui_widgets::{Activate, Button, ScrollArea, ValueChange},
 };
 use rfd::AsyncFileDialog;
+use ron::value::RawValue;
 
 use crate::{
     ProjectRoot,
+    extensions::Extensions,
     project::{PROJECT_ASSET_SOURCE, PROJECT_FILE, ProjectResult, ProjectSettings, save_settings},
     project_assets::{collect_files, is_scene},
 };
@@ -83,13 +88,20 @@ fn show(world: &mut World) -> ProjectResult<()> {
         .get_resource::<ProjectRoot>()
         .ok_or("Open a project first.")?;
     let settings = ProjectSettings::load(&root.0)?;
-    let heading = format!("Project Settings · {}", root.name());
-    let content = form(&settings);
+    let title = format!("Project Settings · {}", root.name());
+    let mut content = form(&settings);
+    let pages = world.resource::<Extensions>().settings.clone();
+    for page in pages {
+        content.push(heading(page.title));
+        content.push((page.scene)(world));
+    }
+    let draft = ExtensionDraft(settings.extensions);
     let entity = world
         .query_filtered::<Entity, With<EditorRoot>>()
         .single(world)?;
     world.commands().spawn(ChildOf(entity)).apply_scene(bsn! {
         SettingsWindow
+        draft
         BlocksShortcuts
         GlobalZIndex(100)
         Node {
@@ -106,7 +118,7 @@ fn show(world: &mut World) -> ProjectResult<()> {
             }
             BackgroundColor(colors::PANE_BG)
             Children [
-                @text(heading, 16.0, Weight::Medium, ink::E6)
+                @text(title, 16.0, Weight::Medium, ink::E6)
                 --
                 Node {
                     flex_direction: FlexDirection::Column, row_gap: px(8),
@@ -124,6 +136,39 @@ fn show(world: &mut World) -> ProjectResult<()> {
             ]
         ]
     });
+    Ok(())
+}
+
+/// The settings of extensions while the window is open.
+#[derive(Component, Clone)]
+struct ExtensionDraft(BTreeMap<String, Box<RawValue>>);
+
+pub(crate) fn settings_draft(world: &World) -> Option<&BTreeMap<String, Box<RawValue>>> {
+    let mut drafts = world.try_query::<&ExtensionDraft>()?;
+    drafts.iter(world).next().map(|draft| &draft.0)
+}
+
+/// Changes the draft if the window is open, and the project's file otherwise.
+pub(crate) fn store_extension_settings(
+    world: &mut World,
+    id: &str,
+    value: Box<RawValue>,
+) -> ProjectResult<()> {
+    if let Some(mut draft) = world.query::<&mut ExtensionDraft>().iter_mut(world).next() {
+        draft.0.insert(id.to_owned(), value);
+        return Ok(());
+    }
+    let file = world
+        .get_resource::<ProjectRoot>()
+        .ok_or("Open a project to change its settings")?
+        .0
+        .clone();
+    let mut settings = ProjectSettings::load(&file)?;
+    settings.extensions.insert(id.to_owned(), value);
+    save_settings(&file.join(PROJECT_FILE), &settings)?;
+    if let Some(mut current) = world.get_resource_mut::<ProjectSettings>() {
+        current.extensions = settings.extensions;
+    }
     Ok(())
 }
 
@@ -434,6 +479,9 @@ fn save_form(world: &mut World) -> ProjectResult<()> {
     if settings != original || !root.join(PROJECT_FILE).exists() {
         save_settings(&root.join(PROJECT_FILE), &settings)?;
     }
+    if let Some(mut current) = world.get_resource_mut::<ProjectSettings>() {
+        current.extensions = settings.extensions;
+    }
     close(world);
     Ok(())
 }
@@ -457,6 +505,9 @@ fn read_form(world: &mut World, mut settings: ProjectSettings) -> ProjectResult<
                 settings.export.name = (!value.is_empty()).then_some(value);
             }
         }
+    }
+    if let Some(extensions) = settings_draft(world) {
+        settings.extensions = extensions.clone();
     }
     for (switch, on) in world.query::<(&Switch, Has<Checked>)>().iter(world) {
         match switch {

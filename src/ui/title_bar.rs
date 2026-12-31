@@ -426,7 +426,7 @@ fn play_controls() -> impl Scene {
 }
 
 #[derive(Component, Clone)]
-struct CommandButton(fn(&mut World));
+pub(super) struct CommandButton(pub fn(&mut World));
 
 #[derive(Component, Clone, Default)]
 pub(super) struct GameStatusText;
@@ -473,9 +473,13 @@ fn game_button(title: &'static str, action: fn(&mut World)) -> impl Scene {
     }
 }
 
-fn run_command(event: On<Activate>, actions: Query<&CommandButton>, mut commands: Commands) {
+pub(super) fn run_command(
+    event: On<Activate>,
+    actions: Query<&CommandButton>,
+    mut commands: Commands,
+) {
     if let Ok(&CommandButton(action)) = actions.get(event.entity) {
-        commands.queue(action);
+        commands.queue(move |world: &mut World| crate::commands::run(world, action));
     }
 }
 

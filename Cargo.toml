@@ -44,10 +44,11 @@ bevy = { path = "bevy", version = "0.20.1" }
 # Check with `cargo tree -d`: no `bevy_*` crate should appear twice.
 [patch.crates-io]
 bevy = { path = "bevy" }
-# Add entries as third-party dependencies require them, e.g.:
-# bevy_app     = { path = "bevy/crates/bevy_app" }
-# bevy_ecs     = { path = "bevy/crates/bevy_ecs" }
-# bevy_reflect = { path = "bevy/crates/bevy_reflect" }
+# Plugins of examples/physics_project depend on these directly.
+bevy_curve = { path = "bevy/crates/bevy_curve" }
+bevy_math = { path = "bevy/crates/bevy_math" }
+bevy_reflect = { path = "bevy/crates/bevy_reflect" }
+bevy_shape = { path = "bevy/crates/bevy_shape" }
 
 # Our own code: light optimization, fast incremental rebuilds.
 [profile.dev]

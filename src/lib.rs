@@ -129,6 +129,7 @@ impl Plugin for EditorPlugin {
             bevy_editor_runtime::mipmaps::add_systems(app);
         }
         assets::embed(app);
+        extensions::guard::install(app);
         app.add_plugins((
             ui::EditorUiPlugin,
             editing::EditingPlugin,

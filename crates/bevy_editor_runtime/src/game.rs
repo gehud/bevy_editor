@@ -127,6 +127,7 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
     if settings.mipmaps {
         crate::mipmaps::add_systems(app);
     }
+    app.insert_resource(settings);
     crate::environment::add_systems::<()>(app);
     crate::clip::add_systems(app);
     crate::animator::add_systems(app);

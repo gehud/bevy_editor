@@ -61,6 +61,7 @@ fn register_builtin_panels_into(extensions: &mut Extensions) {
                 Box::new(viewport::viewport_content(
                     index,
                     extensions.overlays(index),
+                    viewport::command_buttons(extensions),
                 ))
             }),
         });

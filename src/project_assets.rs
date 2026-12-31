@@ -20,6 +20,7 @@ use bevy_editor_runtime::asset_file::AssetFile;
 
 use crate::{
     ProjectRoot,
+    extensions::Importer,
     project::{
         PROJECT_ASSET_SOURCE, PROJECT_FILE, ProjectSettings, is_other_project, settings_text,
     },
@@ -174,6 +175,7 @@ pub(crate) fn import(
     sources: &[PathBuf],
     root: &Path,
     folder: &Path,
+    importers: &[Importer],
 ) -> Result<Vec<PathBuf>, Error> {
     let mut files = Vec::new();
     for source in sources {
@@ -186,6 +188,27 @@ pub(crate) fn import(
             files_to_import(source, &target, &mut files)?;
         } else {
             files.push((source.clone(), target));
+        }
+    }
+    // The folders have to exist until their files are copied.
+    let mut converted = Vec::new();
+    if !importers.is_empty() {
+        for (source, target) in std::mem::take(&mut files) {
+            let Some(importer) = importers.iter().find(|importer| importer.accepts(&source)) else {
+                files.push((source, target));
+                continue;
+            };
+            let output = tempfile::tempdir()?;
+            importer
+                .import(&source, output.path())
+                .map_err(|error| format!("{}: {error}", source.display()))?;
+            let count = files.len();
+            let folder = target.parent().unwrap_or(Path::new(""));
+            files_to_import(output.path(), folder, &mut files)?;
+            if files.len() == count {
+                return Err(format!("{}: The importer made no files", source.display()).into());
+            }
+            converted.push(output);
         }
     }
     let copied = files.iter().map(|(_, target)| target.clone()).collect();
@@ -1105,6 +1128,7 @@ fn restore(applied: Applied) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extensions::{EditorAppExt, Extensions};
     use bevy::world_serialization::{DynamicEntity, WorldSerializationPlugin};
 
     #[test]
@@ -1266,6 +1290,41 @@ mod tests {
     }
 
     #[test]
+    fn importers_make_files_in_place_of_the_source() {
+        let mut app = App::new();
+        app.register_importer(&["level"], |file, output| {
+            fs::create_dir(output.join("parts"))?;
+            fs::write(output.join("parts/a.txt"), fs::read(file)?)?;
+            Ok(())
+        })
+        .register_importer(&["empty"], |_, _| Ok(()));
+        let importers = &app.world().resource::<Extensions>().importers;
+        let folder = tempfile::tempdir().unwrap();
+        let assets = folder.path().join("assets");
+        fs::create_dir(&assets).unwrap();
+        let assets = assets.canonicalize().unwrap();
+        let import = |name: &str| {
+            let file = folder.path().join(name);
+            fs::write(&file, "data").unwrap();
+            super::import(&[file], &assets, Path::new("levels"), importers)
+        };
+        assert_eq!(
+            import("one.level").unwrap(),
+            [Path::new("levels/parts/a.txt")]
+        );
+        assert_eq!(
+            fs::read(assets.join("levels/parts/a.txt")).unwrap(),
+            b"data"
+        );
+        assert!(!assets.join("levels/one.level").exists());
+        assert!(import("two.empty").is_err());
+        assert_eq!(
+            import("three.txt").unwrap(),
+            [Path::new("levels/three.txt")]
+        );
+    }
+
+    #[test]
     fn import_copies_gltf_dependencies_and_never_replaces_files() {
         let files = tempfile::tempdir().unwrap();
         let external = files.path().join("external");
@@ -1283,7 +1342,7 @@ mod tests {
         fs::write(external.join("models/ship mesh.bin"), b"mesh").unwrap();
         let import = |sources: &[&Path], folder: &str| {
             let sources: Vec<_> = sources.iter().map(|path| path.to_path_buf()).collect();
-            super::import(&sources, &assets, Path::new(folder))
+            super::import(&sources, &assets, Path::new(folder), &[])
         };
 
         assert!(import(&[&model], "ships").is_err());

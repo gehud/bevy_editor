@@ -80,13 +80,17 @@ pub(crate) use hierarchy::SceneTreeRows;
 pub(crate) use hierarchy::{
     delete_selection, rename_selection, select_all, toggle_selected_visibility,
 };
+pub use inspector::ValueEditorContext;
+pub(crate) use inspector::selected_project_asset;
 pub(crate) use inspector::{
     extract_scene, import_files, import_folder, new_asset, new_variant, pick_component,
     read_import_settings, show_asset, unpack_link, write_import_settings,
 };
 pub(crate) use new_entity::{PRESETS, pick_new_entity};
 pub(crate) use project_menu::{EditorRoot, check_scenes, reset_dock, show_console, show_panel};
-pub(crate) use project_settings::open as open_project_settings;
+pub(crate) use project_settings::{
+    open as open_project_settings, settings_draft, store_extension_settings,
+};
 pub(crate) use scale::{
     larger as larger_interface, reset as reset_interface, smaller as smaller_interface,
     valid as valid_scale,
@@ -366,6 +370,7 @@ impl Plugin for EditorUiPlugin {
                         inspector::render_preview_models,
                         inspector::sync_inspector,
                         inspector::refresh_inspector_fields,
+                        inspector::update_custom_fields,
                         inspector::refresh_mixed_values,
                         inspector::refresh_asset_picker,
                     )

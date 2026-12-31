@@ -57,6 +57,8 @@ To look at a larger project, open the sample:
 cargo run -p sample_project -- --editor
 ```
 
+The editor can be extended with Bevy plugins, see [Extend the editor](docs/extensions.md).
+
 ## Platforms
 
 | Platform | State |
@@ -69,7 +71,7 @@ cargo run -p sample_project -- --editor
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets
-cargo fmt -p bevy_editor -p bevy_editor_runtime -p bevy_ui_svg -p sample_project
+cargo fmt -p bevy_editor -p bevy_editor_runtime -p bevy_ui_svg -p sample_project -p physics_project
 ```
 
 A further test compares the editor window with the picture above. It needs a display:

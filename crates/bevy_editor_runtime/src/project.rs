@@ -10,7 +10,8 @@ use bevy::{
     asset::io::{AssetSourceBuilder, file::FileAssetReader},
     prelude::*,
 };
-use serde::{Deserialize, Serialize};
+use ron::value::RawValue;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub const PROJECT_ASSET_SOURCE: &str = "project";
 pub const PROJECT_FILE: &str = "bevy-editor.ron";
@@ -38,6 +39,9 @@ pub struct ProjectSettings {
     /// How the editor makes a version of the game for players.
     #[serde(skip_serializing_if = "is_default")]
     pub export: ExportSettings,
+    /// The settings of editor extensions, by the ID of the extension. The game can read them too.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub extensions: BTreeMap<String, Box<RawValue>>,
 }
 
 /// What an exported game contains.
@@ -87,11 +91,19 @@ impl Default for ProjectSettings {
             game_instances: 1,
             mipmaps: false,
             export: ExportSettings::default(),
+            extensions: BTreeMap::new(),
         }
     }
 }
 
 impl ProjectSettings {
+    /// The settings of an extension, or `None` if the project has none. Shared and runtime plugins
+    /// find the project settings as a resource while they build.
+    pub fn extension<T: DeserializeOwned>(&self, id: &str) -> ProjectResult<Option<T>> {
+        let value = self.extensions.get(id);
+        Ok(value.map(|value| value.into_rust()).transpose()?)
+    }
+
     pub fn load(root: &Path) -> ProjectResult<Self> {
         let settings: Self = match fs::read(root.join(PROJECT_FILE)) {
             Ok(bytes) => ron::de::from_bytes(&bytes)?,

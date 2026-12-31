@@ -264,34 +264,8 @@ display's own scale. Ctrl+0 resets it.
 
 ## Editor extensions
 
-Compile extensions into the project's editor plugin as ordinary Rust plugins. Use the editor
-checkout's pinned `bevy/` submodule for both the editor and game. This API pairs Bevy Editor
-0.1.0 with the Bevy 0.20.1 fork on `editor/0.20`. Use the exact editor and Bevy revisions
-recorded by the project.
-
-Pass the extension plugin as the `editor` argument to `bevy_editor::run`, after the shared
-plugin. Register during `Plugin::build`. The editor restores the dock in PreStartup and creates
-its panel contents in Startup. Panels and viewport overlays are retained while users move or
-hide their dock tabs.
-
-| Registration on `bevy_editor::extensions::EditorAppExt` | Use |
-| --- | --- |
-| `register_editor_panel` | Supply a scene factory and a stable, project-qualified ID such as `my-game.physics`. Open the panel from a dock's **+** menu. The workspace restores its position by ID. |
-| `register_menu_command` | Supply a menu, a title and a world callback. The command appears in that title bar menu and in the command palette, and the user can give it a shortcut. |
-| `register_editor_command` | Supply a world callback and an optional physical key. The command appears in the command palette. Call it by ID through `run_editor_command` from a custom button. |
-| `register_field_editor` | Replace the fields inside a reflected component's card for a single selection. The factory receives the component and an edit context. Use the context to queue undoable field changes, and query live values from your widgets' update systems. The standard fields remain available for multi-selection. |
-| `register_asset_preview` | Supply a scene factory for a Bevy asset type. It receives the full source-qualified path, including any loader label. Register the asset type and loader through the project's shared plugin. |
-| `register_viewport_tool` | Supply overlay nodes for each `ViewportSlot`. A physics plugin can draw collider controls here and put diagnostic views in a dock panel. Use `viewport_ray` for pointer rays and `edit_scene_field` to commit an undoable change after a drag. |
-
-Use stable IDs for commands and tools as well as panels. Titles can change independently.
-The first registration wins when plugins supply the same ID, field type, or preview
-type. A command shortcut also belongs to the first registration that claims it. Extension
-shortcuts use Ctrl+Alt on Linux and Windows, or Cmd+Alt on macOS, plus the registered
-key. Shortcuts pause while a text field or a dialog has focus.
-
-The sample editor plugin registers **Sample Tools** and a custom **Health** editor. Its
-**Restore full health** button edits the selected entity through scene history.
-[Sample editor plugin](../examples/sample_project/src/editor.rs)
+Extensions add commands, panels, controls for your types, importers, settings and viewport tools. They
+are Rust plugins in the project's editor plugin. [Extend the editor](extensions.md) explains them.
 
 ## Organize assets
 

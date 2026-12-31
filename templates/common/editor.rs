@@ -6,6 +6,7 @@ pub struct EditorPlugin;
 
 impl Plugin for EditorPlugin {
     fn build(&self, _app: &mut App) {
-        // Add panels, commands and viewport tools here.
+        // Add panels, commands and viewport tools here, see
+        // https://github.com/gehud/bevy_editor/blob/dev/docs/extensions.md
     }
 }

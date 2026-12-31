@@ -10,7 +10,7 @@ use bevy::{
 };
 
 use crate::{
-    extensions::Extensions,
+    extensions::{Extensions, guard::attempt},
     scene_edit::{SceneClipboard, step_history},
     scene_file::{self, FileAction},
     ui::{self, Tool},
@@ -732,10 +732,15 @@ pub(crate) fn register(extensions: &mut Extensions) {
     }
 }
 
+/// Runs a command. A project's command may panic, which does not close the editor.
+pub(crate) fn run(world: &mut World, command: fn(&mut World)) {
+    attempt(world, "The command", command);
+}
+
 /// Runs the command whose shortcut was pressed.
 pub(crate) fn dispatch(world: &mut World, mut pending: Local<Option<fn(&mut World)>>) {
-    if let Some(run) = pending.take() {
-        run(world);
+    if let Some(command) = pending.take() {
+        run(world, command);
     }
     let Some(chord) = Chord::pressed(world.resource::<ButtonInput<KeyCode>>()) else {
         return;
@@ -762,7 +767,7 @@ pub(crate) fn dispatch(world: &mut World, mut pending: Local<Option<fn(&mut Worl
         .get()
         .is_some_and(|entity| world.get::<EditableText>(entity).is_some());
     if !typing {
-        (command.run)(world);
+        run(world, command.run);
     } else if command.while_typing {
         // Leaving a text field applies its text at the end of this frame, so run in the next one.
         world.resource_mut::<InputFocus>().clear();
@@ -789,7 +794,7 @@ fn open_palette(world: &mut World) {
         .map(|(_, title, chord)| ui::picker::Item::new(title, chord))
         .collect();
     ui::picker::open(world, "Run a command", items, move |world, index| {
-        (commands[index].0)(world);
+        run(world, commands[index].0);
     });
 }
 

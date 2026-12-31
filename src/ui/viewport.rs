@@ -3,16 +3,20 @@
 //! Each view is a UI node showing the output of its own editor camera
 //! (see [`crate::editor_camera`]).
 
-use bevy::prelude::*;
+use bevy::{prelude::*, ui_widgets::Button};
 
 use super::axis_gizmo::axis_gizmo;
 use super::transform_gizmo::{self, GizmoOption, Tool, tool_button};
-use crate::ui::icons;
+use crate::{
+    extensions::{CommandPlace, Extensions},
+    ui::icons,
+};
 
 use super::{
     dock::{DockLayout, DropZone, PanelId},
     panels::{Panels, VIEWPORTS},
-    style::{colors, hex, icon, icon_sq, ink},
+    style::{HoverBackground, colors, hex, icon, icon_sq, ink, label},
+    title_bar::{CommandButton, run_command},
     widgets::vertical_divider,
 };
 
@@ -21,7 +25,13 @@ use super::{
 pub struct ViewportSlot(pub u8);
 
 /// A viewport panel with a tool bar above a live 3D view.
-pub fn viewport_content(index: u8, overlays: Vec<Box<dyn Scene>>) -> impl Scene {
+///
+/// Extensions add `overlays` to the view and `buttons` to the tool bar.
+pub fn viewport_content(
+    index: u8,
+    overlays: Vec<Box<dyn Scene>>,
+    buttons: Vec<Box<dyn Scene>>,
+) -> impl Scene {
     bsn! {
         Node {
             flex_grow: 1.0,
@@ -30,7 +40,7 @@ pub fn viewport_content(index: u8, overlays: Vec<Box<dyn Scene>>) -> impl Scene 
             flex_direction: FlexDirection::Column,
         }
         Children [
-            @viewport_toolbar(index)
+            @viewport_toolbar(index, buttons)
             --
             // The 3D view; the axis gizmo sits in its top-right corner.
             Node {
@@ -59,7 +69,39 @@ pub fn viewport_content(index: u8, overlays: Vec<Box<dyn Scene>>) -> impl Scene 
     }
 }
 
-fn viewport_toolbar(index: u8) -> impl Scene {
+/// A button for each command that extensions put in the tool bar.
+pub(super) fn command_buttons(extensions: &Extensions) -> Vec<Box<dyn Scene>> {
+    extensions
+        .placed(|place| matches!(place, CommandPlace::ViewportToolbar { .. }))
+        .map(|(place, command)| -> Box<dyn Scene> {
+            let content: Box<dyn Scene> = match place {
+                CommandPlace::ViewportToolbar { icon: Some(path) } => {
+                    Box::new(icon_sq(path, 16.0, ink::AFAF))
+                }
+                _ => Box::new(label(command.title.clone(), ink::DCDC)),
+            };
+            let action = CommandButton(command.run);
+            Box::new(bsn! {
+                Button
+                Node {
+                    height: px(18),
+                    min_width: px(18),
+                    padding: UiRect::horizontal(px(3)),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    border_radius: BorderRadius::all(px(3)),
+                    flex_shrink: 0.0,
+                }
+                HoverBackground { normal: Color::NONE, hover: colors::TOGGLE_ACTIVE_BG }
+                action
+                on(run_command)
+                Children [ @{content} Pickable::IGNORE ]
+            })
+        })
+        .collect()
+}
+
+fn viewport_toolbar(index: u8, buttons: Vec<Box<dyn Scene>>) -> impl Scene {
     bsn! {
         Node {
             height: px(30),
@@ -95,6 +137,8 @@ fn viewport_toolbar(index: u8) -> impl Scene {
                 @transform_gizmo::gizmo_option(GizmoOption::Axes, "World")
                 --
                 @transform_gizmo::gizmo_option(GizmoOption::Pivot, "Primary")
+                --
+                {buttons}
             ]
             --
             @super::view_menu::button(index)

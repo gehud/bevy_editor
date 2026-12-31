@@ -1,0 +1,23 @@
+[package]
+name = "physics_project"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Shows how plugins from crates.io work with the editor: Avian for physics and bevy_enhanced_input."
+
+[features]
+default = ["dev", "editor"]
+dev = ["bevy/dynamic_linking"]
+editor = ["dep:bevy_editor"]
+
+[dependencies]
+avian3d = "0.8"
+bevy = { workspace = true }
+bevy_editor = { path = "../..", default-features = false, optional = true }
+bevy_editor_runtime = { path = "../../crates/bevy_editor_runtime" }
+bevy_enhanced_input = "0.27"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"

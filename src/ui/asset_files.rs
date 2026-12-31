@@ -233,7 +233,7 @@ pub(super) fn folder_menu(
     click.propagate(false);
     let position = click.pointer.position;
     commands.queue(move |world: &mut World| {
-        context_menu::open(world, position, context_menu::ASSET_FOLDER);
+        context_menu::open(world, position, context_menu::ASSET_FOLDER, None);
     });
 }
 
@@ -249,7 +249,7 @@ pub(super) fn empty_space_menu(
     marks.set(None);
     let position = click.pointer.position;
     commands.queue(move |world: &mut World| {
-        context_menu::open(world, position, context_menu::ASSETS);
+        context_menu::open(world, position, context_menu::ASSETS, None);
     });
 }
 

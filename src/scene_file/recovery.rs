@@ -429,6 +429,24 @@ pub(crate) fn prepare_restart(
     Ok(ron::to_string(&resume)?)
 }
 
+/// Writes all unsaved edits at once, because the program may be about to close.
+pub(crate) fn store_unsaved(world: &mut World) {
+    if !world.contains_resource::<Recovery>() {
+        return;
+    }
+    cancel_previews(world);
+    let directory = directory(world);
+    Recovery::capture(world, &directory);
+    let mut recovery = world.resource_mut::<Recovery>();
+    if let Some(worker) = &recovery.worker {
+        worker.wait();
+    }
+    // Look at the scenes again soon if the program goes on.
+    for snapshot in recovery.snapshots.values_mut() {
+        snapshot.revision = None;
+    }
+}
+
 /// Continues with recovery after a restart that did not happen.
 pub(crate) fn cancel_restart(world: &mut World) {
     let mut recovery = world.resource_mut::<Recovery>();
@@ -589,6 +607,8 @@ enum Job {
         payload: RecoveryFile,
     },
     Remove(PathBuf),
+    /// Answers when everything before it is done.
+    Flush(Sender<()>),
 }
 
 struct Worker {
@@ -634,6 +654,10 @@ impl Worker {
                         }
                         result
                     }
+                    Job::Flush(done) => {
+                        let _ = done.send(());
+                        Ok(())
+                    }
                     Job::Remove(path) => match fs::remove_file(path) {
                         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
                         result => result,
@@ -660,6 +684,13 @@ impl Worker {
             let _ = handle.join();
         }
         self.take_failures().is_empty()
+    }
+
+    fn wait(&self) {
+        let (done, finished) = mpsc::channel();
+        if self.send(Job::Flush(done)) {
+            let _ = finished.recv_timeout(Duration::from_secs(10));
+        }
     }
 
     fn take_failures(&mut self) -> Vec<(u64, u64)> {

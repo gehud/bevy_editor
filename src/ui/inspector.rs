@@ -79,12 +79,16 @@ mod audio_preview;
 mod import;
 mod instances;
 mod model_preview;
+mod value_editor;
 use instances::InstanceView;
 pub(super) use model_preview::{Shape, Stage, render_preview_models, sphere_mesh};
 
+pub use value_editor::ValueEditorContext;
+pub(super) use value_editor::update as update_custom_fields;
+
 pub(crate) use asset_file::new_asset;
 pub(super) use asset_file::{new_asset_button, new_file, sync_asset_fields};
-pub(super) use import::selected_project_asset;
+pub(crate) use import::selected_project_asset;
 pub(super) use import::{
     AssetSelection, AssetTarget, ImportQueue, activate_asset, asset_menu, create_scene_asset,
     finish_source_import, import_dropped_files, import_source, project_assets_folder,
@@ -766,6 +770,7 @@ fn card(
                 override_only: allow_overrides,
                 overrides: changed.clone(),
                 registry,
+                extensions,
                 selection,
                 map_keys: Vec::new(),
             };
@@ -917,6 +922,7 @@ struct FieldCx<'a> {
     /// The paths of the fields that the instance overrides.
     overrides: Vec<String>,
     registry: &'a TypeRegistry,
+    extensions: &'a Extensions,
     selection: &'a [Entity],
     map_keys: Vec<MapKey>,
 }
@@ -982,6 +988,8 @@ enum FieldKind {
     /// An `Entity` or an `Option<Entity>`.
     Entity,
     CollectionKey,
+    /// Shown by an extension, see [`value_editor`].
+    Custom,
     ReadOnly,
 }
 
@@ -1403,6 +1411,7 @@ fn field_widget(
                 | FieldKind::Color
                 | FieldKind::Entity
                 | FieldKind::Enum
+                | FieldKind::Custom
         ) {
             binding.peers.extend(
                 cx.selection
@@ -1415,6 +1424,11 @@ fn field_widget(
     };
 
     let editable = cx.editable && (!cx.override_only || supports_override(value, cx.registry));
+    if let Some(id) = value.try_as_reflect().map(|value| value.as_any().type_id())
+        && cx.extensions.value(id).is_some()
+    {
+        return value_editor::field(caption, id, bind(path, FieldKind::Custom), editable);
+    }
     if editable && let Some(asset) = AssetField::read(value, cx.registry) {
         return choice_field(caption, bind(path, FieldKind::Asset), asset.label());
     }
@@ -2550,7 +2564,7 @@ fn read_value(
                 .variant_name()
                 .to_owned(),
         ),
-        FieldKind::CollectionKey => return None,
+        FieldKind::CollectionKey | FieldKind::Custom => return None,
         FieldKind::Color => FieldValue::Color(read_color(value)?),
         FieldKind::Entity => FieldValue::Text(match read_entity(value) {
             None => "None".into(),
