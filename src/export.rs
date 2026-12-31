@@ -21,7 +21,7 @@ use bevy::prelude::*;
 use bevy_editor_runtime::{
     check::{check_files, headless_app},
     files::{GameFiles, PACK_FILE, write_pack},
-    project::{Delivery, ExportSettings},
+    project::{AssetStore, PROJECT_ASSET_SOURCE},
 };
 
 use crate::project::{PROJECT_FILE, ProjectResult, ProjectSettings, save_settings};
@@ -133,8 +133,8 @@ fn run(root: &Path, options: &Options, shared: impl Plugin) -> ProjectResult<Pat
         let imported = cache.join("textures");
         textures::compress(&staged, &assets.textures, settings.mipmaps, &imported)?;
     }
-    let mut placed = Placed::new(&settings.export, &GameFiles::folder(&staged).list()?);
-    placed.add_settings(settings.export.assets);
+    let mut placed = Placed::new(&settings, &GameFiles::folder(&staged).list()?);
+    placed.add_settings(settings.asset_roots[PROJECT_ASSET_SOURCE].store);
     save_settings(
         &staged.join(PROJECT_FILE),
         &ProjectSettings {
@@ -213,33 +213,33 @@ struct Placed {
 }
 
 impl Placed {
-    fn new(settings: &ExportSettings, files: &BTreeSet<PathBuf>) -> Self {
+    fn new(settings: &ProjectSettings, files: &BTreeSet<PathBuf>) -> Self {
         let mut placed = Self::default();
         for path in files {
             // Import settings stay with their file.
             let asset = path.extension().filter(|extension| *extension == "meta");
             let asset = asset.map_or_else(|| path.clone(), |_| path.with_extension(""));
-            placed.get(settings.delivery(&asset)).insert(path.clone());
+            placed.get(settings.store(&asset)).insert(path.clone());
         }
         placed
     }
 
     /// Settings in a file mark the folder as a game of its own, so that the editor does not take its
     /// assets for those of the project.
-    fn add_settings(&mut self, delivery: Delivery) {
-        let delivery = if self.files.is_empty() {
-            delivery
+    fn add_settings(&mut self, store: AssetStore) {
+        let store = if self.files.is_empty() {
+            store
         } else {
-            Delivery::Files
+            AssetStore::Files
         };
-        self.get(delivery).insert(PROJECT_FILE.into());
+        self.get(store).insert(PROJECT_FILE.into());
     }
 
-    fn get(&mut self, delivery: Delivery) -> &mut BTreeSet<PathBuf> {
-        match delivery {
-            Delivery::Files => &mut self.files,
-            Delivery::Packed => &mut self.packed,
-            Delivery::Embedded => &mut self.embedded,
+    fn get(&mut self, store: AssetStore) -> &mut BTreeSet<PathBuf> {
+        match store {
+            AssetStore::Files => &mut self.files,
+            AssetStore::Packed => &mut self.packed,
+            AssetStore::Embedded => &mut self.embedded,
         }
     }
 }
@@ -441,6 +441,8 @@ impl Package {
 
 #[cfg(test)]
 mod tests {
+    use bevy_editor_runtime::project::AssetRoot;
+
     use super::*;
 
     #[test]
@@ -465,22 +467,25 @@ mod tests {
 
     #[test]
     fn files_go_where_the_settings_say() {
-        let mut settings = ExportSettings {
-            assets: Delivery::Packed,
-            ..default()
-        };
-        let place = [
-            ("assets/ui", Delivery::Embedded),
-            ("assets/ui/big.png", Delivery::Files),
-        ];
-        settings.placed = place.map(|(path, delivery)| (path.into(), delivery)).into();
+        let mut settings = ProjectSettings::default();
+        for (name, path, store) in [
+            (PROJECT_ASSET_SOURCE, "assets", AssetStore::Packed),
+            ("ui", "assets/ui", AssetStore::Embedded),
+            ("music", "assets/ui/music", AssetStore::Files),
+        ] {
+            let path = path.into();
+            settings
+                .asset_roots
+                .insert(name.into(), AssetRoot { path, store });
+        }
         let files = [
             "assets/a.png",
             "assets/ui/b.png",
             "assets/ui/b.png.meta",
-            "assets/ui/big.png",
-            "assets/ui/big.png.meta",
+            "assets/ui/music/a.ogg",
+            "assets/ui/music/a.ogg.meta",
             "assets/uis.png",
+            "levels/a.txt",
         ];
         let mut placed = Placed::new(&settings, &files.map(PathBuf::from).into());
         let names = |files: &BTreeSet<PathBuf>| -> Vec<String> {
@@ -494,12 +499,16 @@ mod tests {
         );
         assert_eq!(
             names(&placed.files),
-            ["assets/ui/big.png", "assets/ui/big.png.meta"]
+            [
+                "assets/ui/music/a.ogg",
+                "assets/ui/music/a.ogg.meta",
+                "levels/a.txt"
+            ]
         );
-        placed.add_settings(settings.assets);
+        placed.add_settings(AssetStore::Packed);
         assert!(placed.files.contains(Path::new(PROJECT_FILE)));
         placed.files.clear();
-        placed.add_settings(settings.assets);
+        placed.add_settings(AssetStore::Packed);
         assert!(placed.packed.contains(Path::new(PROJECT_FILE)));
     }
 

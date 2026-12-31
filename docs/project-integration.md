@@ -115,12 +115,12 @@ read:
 | Setting | Purpose |
 | --- | --- |
 | `version` | Settings format version, currently `1`. |
-| `asset_roots` | A map from asset source name to project-relative directory. `project` is the required writable source for import and asset management. Additional named sources can be browsed and referenced from scenes. |
+| `asset_roots` | The asset folders, by the name that asset paths start with. `project` is required: the editor imports and manages assets there. Others can be browsed and used in scenes. Each can have a [store](#how-the-game-stores-its-assets). |
 | `startup_scene` | Project-relative scene that the game loads in runtime mode. It is also the scene **Play** runs. |
 | `launch_arguments` | Optional list of arguments that the editor starts the game with. |
 | `game_instances` | How many games **Play** starts at once, 1 to 8. |
 | `build_command` | The program and arguments of **Build and Restart**, see [below](#change-rust-code). |
-| `export` | What an [exported game](#export-the-game) contains: `name`, `assets`, `placed`, `compress_textures`, `all_assets` and `include`. |
+| `export` | What an [exported game](#export-the-game) contains: `name`, `compress_textures`, `all_assets` and `include`. |
 | `mipmaps` | `true` makes smaller versions of 8-bit textures when they load, so that distant surfaces do not flicker. Off by default. Files that contain mipmaps, such as KTX2, keep their own. |
 
 Change them in **Project → Project Settings**. Asset roots, the startup scene and mipmaps take effect
@@ -179,28 +179,34 @@ or turn on **Export all assets**.
 
 Textures of materials and models are stored in the BC7 format, which loads faster and takes a quarter
 of the memory. Their paths stay the same, and the project keeps the original images. The results are
-kept in `target/bevy-editor`, so the next export converts only textures that changed. The game needs Bevy's `ktx2` feature, which is on by default.
-Textures stay as they are if anything else uses them, or if their size is not a multiple of 4.
+kept in `target/bevy-editor`, so the next export converts only textures that changed. The game needs Bevy's
+`ktx2` feature, which is on by default. Textures stay as they are if anything else uses them, or if their
+size is not a multiple of 4.
 
 ### How the game stores its assets
 
-Choose this under **Project Settings → Export**. The paths in scenes and code stay the same.
+Each [asset folder](#shared-settings) has its own store, under **Project Settings → Assets**. The paths in
+scenes and code stay the same.
 
-| Store assets as | What players get | Good for |
+| Store | What players get | Good for |
 | --- | --- | --- |
-| Files | The program, `bevy-editor.ron` and the asset folders | Looking into the result, and games that players may change |
-| Pack | The program and `assets.pak` | Most games: two files, and quick to copy |
-| Embedded | Only the program | Small games and tools. Every change of an asset needs a new build. |
+| Files | The folder, next to the program | Looking into the result, and assets that players may change |
+| Pack | `assets.pak` next to the program, with the assets of all such folders | Most games: quick to copy |
+| Embedded | Nothing but the program | A loading screen, small games and tools. Every change needs a new export. |
 
-Single files and folders can be stored in another way, for example an embedded loading screen in a game
-with a pack. The most specific path wins. In `bevy-editor.ron`:
+In `bevy-editor.ron`, a folder with files is only a path:
 
 ```ron
-export: (
-    assets: Packed,
-    placed: { "assets/loading": Embedded, "assets/music": Files },
-),
+asset_roots: {
+    "project": (path: "assets", store: Packed),
+    "intro": (path: "intro", store: Embedded),
+    "music": "music",
+},
 ```
+
+If one asset folder is inside another, the store of the inner one counts for its files. If all folders are
+embedded, players get one file: the program. The stores only matter for **Export Game**. The editor, and
+a game that you start with Cargo, read all assets from the folders of the project.
 
 The game reads every file with the extension `.pak` next to the program (on macOS, in the app's
 `Resources` folder). If two packs have a file with the same path, the pack with the last name in the
@@ -210,7 +216,7 @@ before embedded assets, and those before files.
 - A pack is not encrypted and not compressed. The zip file of the export is compressed.
 - Up to 1 GB can be embedded.
 - Code that opens files with `std::fs` finds neither packed nor embedded assets. Use the `AssetServer`,
-  or store those files as **Files**.
+  or put those files into a folder with the store **Files**.
 - Assets that your own code embeds with `embedded_asset!` work as in every Bevy app. They have paths that
   start with `embedded://`, and the Assets panel shows them.
 
@@ -310,7 +316,7 @@ These are the ways an asset can get into a game:
 | --- | --- | --- |
 | Imported | A file in the assets folder, with import settings in a `.meta` file next to it. The export converts textures for graphics cards. | **Import** in the Assets panel |
 | Made in the editor | A `.bsn`, `.mat`, `.clip` or `.animator` file, or a file of your own type | **New Asset…**, **File → Save** |
-| Bundled, packed or embedded | Next to the exported program, in a pack, or in the program | [Export settings](#how-the-game-stores-its-assets) |
+| Bundled, packed or embedded | Next to the exported program, in a pack, or in the program | The [store](#how-the-game-stores-its-assets) of the asset folder |
 | Embedded by code | In every build of the program | `embedded_asset!` and `embedded://` paths |
 
 The Assets panel shows the files in the project's assets folder. Ctrl+click and Shift+click select

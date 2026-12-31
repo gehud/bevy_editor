@@ -42,7 +42,7 @@ pub(super) fn collect(
     // All files, with the paths that code can load them by. Folders of assets can overlap.
     let mut all: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
     for folder in settings.asset_roots.values() {
-        let folder = project.join(folder);
+        let folder = project.join(&folder.path);
         if !folder.is_dir() {
             return Err(format!("The asset folder {} does not exist.", folder.display()).into());
         }
@@ -259,7 +259,7 @@ fn model_textures(
     let folder = settings
         .asset_roots
         .iter()
-        .filter_map(|(name, folder)| Some((name, project.join(folder).canonicalize().ok()?)))
+        .filter_map(|(name, folder)| Some((name, project.join(&folder.path).canonicalize().ok()?)))
         .find(|(_, folder)| model.starts_with(folder));
     let Some((name, folder)) = folder else {
         return Vec::new();
@@ -276,7 +276,7 @@ fn model_textures(
         .filter_map(|(path, color)| {
             let source = path.source().as_str()?;
             let folder = settings.asset_roots.get(source)?;
-            let file = project.join(folder).join(path.path());
+            let file = project.join(&folder.path).join(path.path());
             Some((file.canonicalize().ok()?, color))
         })
         .collect()

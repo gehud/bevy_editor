@@ -134,8 +134,8 @@ live values.
 
 Use **Project → Export Game…** and click **Export**. The first export compiles Bevy again. The Console
 then shows the zip file, in the `export` folder of the project. It contains the game for your platform
-and only the assets it uses. **Project Settings → Export** can put the assets into one file, or into the
-program.
+and only the assets it uses. **Project Settings → Assets** can put the assets into one file, or
+into the program.
 
 ## Go on
 

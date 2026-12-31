@@ -16,7 +16,7 @@ use bevy::{
     ui::Checked,
     ui_widgets::{Activate, Button, ScrollArea, ValueChange},
 };
-use bevy_editor_runtime::project::Delivery;
+use bevy_editor_runtime::project::{AssetRoot, AssetStore};
 use rfd::AsyncFileDialog;
 use ron::value::RawValue;
 
@@ -58,16 +58,15 @@ enum Switch {
 enum List {
     AssetRoots,
     Include,
-    Placed,
 }
 
-/// How the exported game stores assets. A click chooses the next way.
+/// How the exported game stores the assets of a folder. A click chooses the next way.
 #[derive(Component, Clone, Copy, PartialEq, Debug)]
-struct DeliveryChoice(Delivery);
+struct StoreChoice(AssetStore);
 
 /// The text of the button for it.
 #[derive(Component, Clone, Default)]
-struct DeliveryText;
+struct StoreText;
 
 /// The name of an asset folder in asset paths.
 #[derive(Component, Clone, Default)]
@@ -188,17 +187,12 @@ fn form(settings: &ProjectSettings) -> Vec<Box<dyn Scene>> {
     let roots = settings
         .asset_roots
         .iter()
-        .map(|(name, folder)| list_row(List::AssetRoots, name.clone(), path(folder), None))
+        .map(|(name, root)| list_row(name.clone(), path(&root.path), Some(root.store)))
         .collect();
     let include = export
         .include
         .iter()
-        .map(|file| list_row(List::Include, String::new(), path(file), None))
-        .collect();
-    let placed = export
-        .placed
-        .iter()
-        .map(|(file, delivery)| list_row(List::Placed, String::new(), path(file), Some(*delivery)))
+        .map(|file| list_row(String::new(), path(file), None))
         .collect();
     let scene = settings
         .startup_scene
@@ -236,6 +230,9 @@ fn form(settings: &ProjectSettings) -> Vec<Box<dyn Scene>> {
         note(
             "Asset paths start with the name of the folder, such as project://textures/a.png. Changes take effect when the project reopens.",
         ),
+        note(
+            "In an exported game, the assets of a folder are files, in a pack next to the program, or embedded in the program.",
+        ),
         switch(
             Switch::Mipmaps,
             "Make mipmaps for textures",
@@ -248,12 +245,6 @@ fn form(settings: &ProjectSettings) -> Vec<Box<dyn Scene>> {
             export.name.clone().unwrap_or_default(),
             None,
         ),
-        delivery_row(export.assets),
-        note(
-            "Files are the easiest to look at and to replace. A pack is one file next to the program. Embedded assets are in the program, and need a new build for every change.",
-        ),
-        note("Store these files and folders in another way:"),
-        list(List::Placed, placed),
         switch(
             Switch::CompressTextures,
             "Compress the textures of materials and models",
@@ -366,16 +357,16 @@ fn list(kind: List, rows: Vec<Box<dyn Scene>>) -> Box<dyn Scene> {
     })
 }
 
-fn delivery_name(delivery: Delivery) -> &'static str {
-    match delivery {
-        Delivery::Files => "Files",
-        Delivery::Packed => "Pack",
-        Delivery::Embedded => "Embedded",
+fn store_name(store: AssetStore) -> &'static str {
+    match store {
+        AssetStore::Files => "Files",
+        AssetStore::Packed => "Pack",
+        AssetStore::Embedded => "Embedded",
     }
 }
 
-fn delivery_button(delivery: Delivery) -> impl Scene {
-    let choice = DeliveryChoice(delivery);
+fn store_button(store: AssetStore) -> impl Scene {
+    let choice = StoreChoice(store);
     bsn! {
         Button
         Node {
@@ -386,50 +377,39 @@ fn delivery_button(delivery: Delivery) -> impl Scene {
         BackgroundColor(colors::ITEM_BG)
         HoverBackground { normal: colors::ITEM_BG, hover: colors::ITEM_BG_ACTIVE }
         choice
-        on(next_delivery)
-        Children [ @label(delivery_name(delivery), ink::E6) DeliveryText Pickable::IGNORE ]
+        on(next_store)
+        Children [ @label(store_name(store), ink::E6) StoreText Pickable::IGNORE ]
     }
 }
 
-fn next_delivery(
+fn next_store(
     event: On<Activate>,
-    mut choices: Query<(&mut DeliveryChoice, &Children)>,
-    mut texts: Query<&mut Text, With<DeliveryText>>,
+    mut choices: Query<(&mut StoreChoice, &Children)>,
+    mut texts: Query<&mut Text, With<StoreText>>,
 ) {
     let Ok((mut choice, children)) = choices.get_mut(event.entity) else {
         return;
     };
     choice.0 = match choice.0 {
-        Delivery::Files => Delivery::Packed,
-        Delivery::Packed => Delivery::Embedded,
-        Delivery::Embedded => Delivery::Files,
+        AssetStore::Files => AssetStore::Packed,
+        AssetStore::Packed => AssetStore::Embedded,
+        AssetStore::Embedded => AssetStore::Files,
     };
     let mut texts = texts.iter_many_mut(children);
     while let Some(Ok(mut text)) = texts.fetch_next() {
-        text.0 = delivery_name(choice.0).into();
+        text.0 = store_name(choice.0).into();
     }
 }
 
-fn delivery_row(delivery: Delivery) -> Box<dyn Scene> {
-    Box::new(bsn! {
-        Node { column_gap: px(8), min_height: px(27), align_items: AlignItems::Center, flex_shrink: 0.0 }
-        Children [
-            Node { width: px(170), flex_shrink: 0.0 }
-            Children [ @label("Store assets as", ink::DADA) ]
-            --
-            @delivery_button(delivery)
-        ]
-    })
-}
-
-fn list_row(kind: List, name: String, path: String, delivery: Option<Delivery>) -> Box<dyn Scene> {
-    let delivery = delivery.map(delivery_button);
-    let name = (kind == List::AssetRoots).then(|| {
+/// The row of an asset folder has a name and a store.
+fn list_row(name: String, path: String, store: Option<AssetStore>) -> Box<dyn Scene> {
+    let name = store.is_some().then(|| {
         bsn! {
             Node { width: px(170), flex_shrink: 0.0 }
             Children [ @field(bsn! { RowName }, name) ]
         }
     });
+    let store = store.map(store_button);
     Box::new(bsn! {
         Node { column_gap: px(8), align_items: AlignItems::Center }
         Children [
@@ -437,7 +417,7 @@ fn list_row(kind: List, name: String, path: String, delivery: Option<Delivery>) 
             --
             @field(bsn! { RowPath }, path)
             --
-            @{delivery}
+            @{store}
             --
             Button
             Node {
@@ -469,8 +449,8 @@ fn add_row(event: On<Activate>, buttons: Query<&AddRow>, mut commands: Commands)
             };
             let name = folder.file_name().unwrap_or_default().to_string_lossy();
             let name = name.replace(|ch: char| !ch.is_ascii_alphanumeric(), "_");
-            let delivery = (kind == List::Placed).then_some(Delivery::Embedded);
-            let row = list_row(kind, name, path, delivery);
+            let store = (kind == List::AssetRoots).then(AssetStore::default);
+            let row = list_row(name, path, store);
             let mut lists = world.query::<(Entity, &List)>();
             let list = lists.iter(world).find(|(_, list)| **list == kind);
             if let Some((list, _)) = list {
@@ -598,8 +578,8 @@ fn read_form(world: &mut World, mut settings: ProjectSettings) -> ProjectResult<
         }
     }
     // The choices in rows are read with their lists.
-    let mut rows = world.query::<(&DeliveryChoice, &ChildOf)>();
-    let mut in_rows: BTreeMap<Entity, Delivery> = rows
+    let mut rows = world.query::<(&StoreChoice, &ChildOf)>();
+    let in_rows: BTreeMap<Entity, AssetStore> = rows
         .iter(world)
         .map(|(choice, row)| (row.parent(), choice.0))
         .collect();
@@ -614,9 +594,9 @@ fn read_form(world: &mut World, mut settings: ProjectSettings) -> ProjectResult<
     let mut names = world.query_filtered::<&EditableText, With<RowName>>();
     let mut paths = world.query_filtered::<&EditableText, With<RowPath>>();
     for (list, rows) in lists {
-        let mut found: Vec<(String, PathBuf, Delivery)> = Vec::new();
+        let mut found: Vec<(String, PathBuf, AssetStore)> = Vec::new();
         for row in rows {
-            let delivery = in_rows.remove(&row).unwrap_or_default();
+            let store = in_rows.get(&row).copied().unwrap_or_default();
             let mut name = String::new();
             let mut path = String::new();
             for part in world.entity(row).get::<Children>().into_iter().flatten() {
@@ -631,23 +611,18 @@ fn read_form(world: &mut World, mut settings: ProjectSettings) -> ProjectResult<
                 }
             }
             if !(name.is_empty() && path.is_empty()) {
-                found.push((name, path.into(), delivery));
+                found.push((name, path.into(), store));
             }
         }
         match list {
             List::Include => {
                 settings.export.include = found.into_iter().map(|(_, path, _)| path).collect();
             }
-            List::Placed => {
-                settings.export.placed = found
-                    .into_iter()
-                    .map(|(_, path, delivery)| (path, delivery))
-                    .collect();
-            }
             List::AssetRoots => {
                 settings.asset_roots.clear();
-                for (name, path, _) in found {
-                    if settings.asset_roots.insert(name.clone(), path).is_some() {
+                for (name, path, store) in found {
+                    let root = AssetRoot { path, store };
+                    if settings.asset_roots.insert(name.clone(), root).is_some() {
                         return Err(format!("Two asset folders have the name {name}.").into());
                     }
                 }
@@ -658,10 +633,6 @@ fn read_form(world: &mut World, mut settings: ProjectSettings) -> ProjectResult<
                 }
             }
         }
-    }
-    // Only the choice for all other assets is left.
-    if let Some(delivery) = in_rows.into_values().next() {
-        settings.export.assets = delivery;
     }
     settings.validate()?;
     Ok(settings)
@@ -757,31 +728,19 @@ mod tests {
             row
         };
         let project = row(&mut world, roots, "project", "assets");
-        row(&mut world, roots, "shared", "art");
+        let shared = row(&mut world, roots, "shared", "art");
+        world.spawn((StoreChoice(AssetStore::Embedded), ChildOf(shared)));
         let include = world.spawn(List::Include).id();
         row(&mut world, include, "", "assets/voices");
         row(&mut world, include, "", "");
 
-        let other = world.spawn_empty().id();
-        world.spawn((DeliveryChoice(Delivery::Packed), ChildOf(other)));
-        let placed = world.spawn(List::Placed).id();
-        let ui = row(&mut world, placed, "", "assets/ui");
-        world.spawn((DeliveryChoice(Delivery::Embedded), ChildOf(ui)));
-
         let settings = read_form(&mut world, original.clone()).unwrap();
-        assert_eq!(settings.export.assets, Delivery::Packed);
-        assert_eq!(
-            settings.export.delivery("assets/a".as_ref()),
-            Delivery::Packed
-        );
-        assert_eq!(
-            settings.export.delivery("assets/ui/a".as_ref()),
-            Delivery::Embedded
-        );
+        assert_eq!(settings.asset_roots["project"].store, AssetStore::Files);
+        assert_eq!(settings.asset_roots["shared"].store, AssetStore::Embedded);
         assert_eq!(settings.startup_scene, Some("assets/a.bsn".into()));
         assert_eq!(settings.game_instances, 2);
         assert_eq!(settings.launch_arguments, ["--fast", "a b"]);
-        assert_eq!(settings.asset_roots["shared"], Path::new("art"));
+        assert_eq!(settings.asset_roots["shared"].path, Path::new("art"));
         assert_eq!(settings.export.include, [PathBuf::from("assets/voices")]);
         assert_eq!(settings.export.name, None);
         assert!(settings.mipmaps && !settings.export.compress_textures);

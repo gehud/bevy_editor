@@ -148,7 +148,7 @@ pub(crate) fn scene_asset_file(world: &World, path: &AssetPath<'_>) -> Option<Pa
         },
         Some(source) => project
             .zip(settings.and_then(|settings| settings.asset_roots.get(source)))
-            .map(|(project, relative)| project.0.join(relative)),
+            .map(|(project, root)| project.0.join(&root.path)),
     };
     root.map(|root| root.join(path.path()))
 }

@@ -828,7 +828,7 @@ impl AssetUses {
                 let Some(folder) = settings.asset_roots.get(source) else {
                     continue;
                 };
-                let target = project.join(folder).join(path.path());
+                let target = project.join(&folder.path).join(path.path());
                 let target = target.canonicalize().unwrap_or(target);
                 uses.users.entry(target).or_default().insert(file.clone());
             }

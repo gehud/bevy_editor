@@ -188,7 +188,7 @@ pub(super) fn refresh_catalog(
         (Some(root), Some(settings)) => settings
             .asset_roots
             .iter()
-            .map(|(source, path)| (Source::from_name(source), root.0.join(path)))
+            .map(|(source, folder)| (Source::from_name(source), root.0.join(&folder.path)))
             .collect(),
         (Some(root), None) => [(Source::Project, root.assets(None))].into(),
         (None, _) => BTreeMap::new(),

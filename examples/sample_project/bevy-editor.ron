@@ -2,7 +2,7 @@
     version: 1,
     asset_roots: {
         "project": "assets",
-        "sample_project": "assets",
+        "sample_project": (path: "embedded", store: Embedded),
     },
     startup_scene: Some("assets/scenes/main.bsn"),
 )

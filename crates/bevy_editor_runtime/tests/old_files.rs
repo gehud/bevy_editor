@@ -123,7 +123,7 @@ fn project_settings_of_1_0() {
         gravity: f32,
     }
     let settings = ProjectSettings::load(&folder("1.0")).unwrap();
-    assert_eq!(settings.asset_roots["shared"], Path::new("assets"));
+    assert_eq!(settings.asset_roots["shared"].path, Path::new("assets"));
     assert_eq!(
         settings.startup_scene.as_deref(),
         Some(Path::new("assets/scenes/main.bsn"))

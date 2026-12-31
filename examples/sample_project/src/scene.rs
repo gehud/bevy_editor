@@ -1,11 +1,6 @@
 //! The sample game's reflected components, procedural assets, and simulation.
 
-use std::path::Path;
-
-use bevy::{
-    asset::{io::embedded::EmbeddedAssetRegistry, uuid_handle},
-    prelude::*,
-};
+use bevy::{asset::uuid_handle, prelude::*};
 use bevy_editor_runtime::{AnimatorPlayer, AssetFileExt, ClipEvent};
 
 /// Registration shared by the editor and the runtime.
@@ -20,29 +15,6 @@ impl Plugin for SampleShared {
             .register_type::<Pace>()
             .register_asset_file::<WeaponStats>("weapon")
             .add_systems(Startup, register_procedural_assets);
-    }
-
-    fn finish(&self, app: &mut App) {
-        // Use stable embedded paths in both editor and runtime modes.
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/embedded");
-        let registry = app.world().resource::<EmbeddedAssetRegistry>();
-        let assets: [(&str, &'static [u8]); 2] = [
-            (
-                "textures/team-banner.png",
-                include_bytes!("embedded/textures/team-banner.png"),
-            ),
-            (
-                "audio/notification.ogg",
-                include_bytes!("embedded/audio/notification.ogg"),
-            ),
-        ];
-        for (file, bytes) in assets {
-            registry.insert_asset(
-                source.join(file),
-                &Path::new("sample_project").join(file),
-                bytes,
-            );
-        }
     }
 }
 
@@ -250,7 +222,7 @@ fn register_procedural_assets(
             blue.id(),
             StandardMaterial {
                 base_color_texture: Some(
-                    asset_server.load("embedded://sample_project/textures/team-banner.png"),
+                    asset_server.load("sample_project://textures/team-banner.png"),
                 ),
                 perceptual_roughness: 0.7,
                 ..default()

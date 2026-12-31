@@ -141,8 +141,8 @@ fn missing_assets(
     paths.0.dedup();
     for path in paths.0 {
         let source = path.source().as_str().unwrap_or(PROJECT_ASSET_SOURCE);
-        if let Some(folder) = settings.asset_roots.get(source)
-            && !files.exists(&folder.join(path.path()))
+        if let Some(root) = settings.asset_roots.get(source)
+            && !files.exists(&root.path.join(path.path()))
         {
             problems.push(format!("Missing asset {path}"));
         }
@@ -164,7 +164,7 @@ fn headless(root: &Path, files: &GameFiles, shared: impl Plugin) -> ProjectResul
     let settings = ProjectSettings::load_from(files)?;
     let mut app = App::new();
     files.register_sources(&mut app, &settings);
-    let assets = root.join(&settings.asset_roots[PROJECT_ASSET_SOURCE]);
+    let assets = root.join(&settings.asset_roots[PROJECT_ASSET_SOURCE].path);
     app.add_plugins(
         DefaultPlugins
             .set(AssetPlugin {

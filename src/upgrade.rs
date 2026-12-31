@@ -42,7 +42,7 @@ pub(crate) fn has_old_files(root: &Path, settings: &ProjectSettings) -> bool {
     settings.asset_roots.values().any(|folder| {
         let mut files = BTreeSet::new();
         let old = |path: &Path| new_name(path, &extensions).is_some();
-        collect_files(&root.join(folder), &mut files, &old).is_ok() && !files.is_empty()
+        collect_files(&root.join(&folder.path), &mut files, &old).is_ok() && !files.is_empty()
     })
 }
 
@@ -108,7 +108,7 @@ pub(crate) fn upgrade(root: &Path) -> ProjectResult<Vec<String>> {
     files.insert(root.join(PROJECT_FILE));
     let text = |path: &Path| path.to_string_lossy().replace('\\', "/");
     for folder in settings.asset_roots.values() {
-        let folder = root.join(folder).canonicalize()?;
+        let folder = root.join(&folder.path).canonicalize()?;
         let mut found = BTreeSet::new();
         collect_files(&folder, &mut found, &|_| true)?;
         for file in found {

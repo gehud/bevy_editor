@@ -21,7 +21,7 @@ In the editor, open the **Assets** pane to browse:
 | Source | Files |
 | --- | --- |
 | **Project Assets** | `models/low-poly-dragon.gltf`, `models/fox.glb`, `animations/`, `textures/stone-checker.png` |
-| **Embedded Assets (read-only)** → `sample_project` | `textures/team-banner.png`, `audio/notification.ogg` |
+| **sample_project (read-only)**, the folder `embedded` | `textures/team-banner.png`, `audio/notification.ogg` |
 
 `scenes/animation.bsn` shows animations: a door that opens with a clip, and a fox that stands, walks and
 runs with an animator, with footsteps that raise dust. Credits for the fox are in

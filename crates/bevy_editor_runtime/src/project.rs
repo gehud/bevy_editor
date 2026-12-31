@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    io,
+    fmt, io,
     path::{Component, Path, PathBuf},
 };
 
@@ -12,7 +12,11 @@ use bevy::{
     prelude::*,
 };
 use ron::value::RawValue;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, DeserializeOwned, MapAccess, Visitor},
+    ser::SerializeStruct,
+};
 
 pub const PROJECT_ASSET_SOURCE: &str = "project";
 pub const PROJECT_FILE: &str = "bevy-editor.ron";
@@ -23,7 +27,8 @@ pub type ProjectResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 #[serde(default)]
 pub struct ProjectSettings {
     pub version: u32,
-    pub asset_roots: BTreeMap<String, PathBuf>,
+    /// Folders with assets. The name comes first in asset paths, as in `project://a.png`.
+    pub asset_roots: BTreeMap<String, AssetRoot>,
     pub startup_scene: Option<PathBuf>,
     /// Program and arguments for **Build and Restart**. Empty means `cargo build`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -45,9 +50,9 @@ pub struct ProjectSettings {
     pub extensions: BTreeMap<String, Box<RawValue>>,
 }
 
-/// How an exported game stores assets.
+/// How an exported game stores the assets of a root. During development, all are files.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Delivery {
+pub enum AssetStore {
     /// As files in folders, next to the program.
     #[default]
     Files,
@@ -57,14 +62,73 @@ pub enum Delivery {
     Embedded,
 }
 
+/// A folder with assets. Settings write it as a path, or as `(path: "art", store: Embedded)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AssetRoot {
+    /// Relative to the project.
+    pub path: PathBuf,
+    pub store: AssetStore,
+}
+
+impl<T: Into<PathBuf>> From<T> for AssetRoot {
+    fn from(path: T) -> Self {
+        Self {
+            path: path.into(),
+            store: AssetStore::default(),
+        }
+    }
+}
+
+impl Serialize for AssetRoot {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.store == AssetStore::default() {
+            return self.path.serialize(serializer);
+        }
+        let mut root = serializer.serialize_struct("AssetRoot", 2)?;
+        root.serialize_field("path", &self.path)?;
+        root.serialize_field("store", &self.store)?;
+        root.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for AssetRoot {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Fields {
+            path: PathBuf,
+            #[serde(default)]
+            store: AssetStore,
+        }
+
+        struct PathOrFields;
+
+        impl<'de> Visitor<'de> for PathOrFields {
+            type Value = AssetRoot;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a path or (path: \"art\", store: Embedded)")
+            }
+
+            fn visit_str<E: de::Error>(self, path: &str) -> Result<AssetRoot, E> {
+                Ok(path.into())
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<AssetRoot, A::Error> {
+                let Fields { path, store } =
+                    Fields::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(AssetRoot { path, store })
+            }
+        }
+
+        // Not `untagged`, which cannot read the names of enum variants in RON.
+        deserializer.deserialize_any(PathOrFields)
+    }
+}
+
 /// What an exported game contains.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExportSettings {
-    /// How the game stores its assets and settings.
-    pub assets: Delivery,
-    /// Files and folders that it stores in another way, relative to the project.
-    pub placed: BTreeMap<PathBuf, Delivery>,
     /// The name of the exported files. The name of the package if absent.
     pub name: Option<String>,
     /// Files and folders that the game loads in a way that the editor does not find, relative to
@@ -79,23 +143,11 @@ pub struct ExportSettings {
 impl Default for ExportSettings {
     fn default() -> Self {
         Self {
-            assets: Delivery::default(),
-            placed: BTreeMap::new(),
             name: None,
             include: Vec::new(),
             all_assets: false,
             compress_textures: true,
         }
-    }
-}
-
-impl ExportSettings {
-    /// How the game stores a file. The path is relative to the project.
-    pub fn delivery(&self, path: &Path) -> Delivery {
-        path.ancestors()
-            .find_map(|path| self.placed.get(path))
-            .copied()
-            .unwrap_or(self.assets)
     }
 }
 
@@ -113,7 +165,7 @@ impl Default for ProjectSettings {
     fn default() -> Self {
         Self {
             version: 1,
-            asset_roots: [(PROJECT_ASSET_SOURCE.into(), PathBuf::from("assets"))].into(),
+            asset_roots: [(PROJECT_ASSET_SOURCE.into(), "assets".into())].into(),
             startup_scene: None,
             build_command: Vec::new(),
             launch_arguments: Vec::new(),
@@ -131,6 +183,17 @@ impl ProjectSettings {
     pub fn extension<T: DeserializeOwned>(&self, id: &str) -> ProjectResult<Option<T>> {
         let value = self.extensions.get(id);
         Ok(value.map(|value| value.into_rust()).transpose()?)
+    }
+
+    /// How an exported game stores a file, whose path is relative to the project. If one root is
+    /// inside of another, the inner one decides. The asset server does not read files outside of
+    /// all roots, so they stay files.
+    pub fn store(&self, path: &Path) -> AssetStore {
+        self.asset_roots
+            .values()
+            .filter(|root| path.starts_with(&root.path))
+            .max_by_key(|root| root.path.components().count())
+            .map_or(AssetStore::Files, |root| root.store)
     }
 
     pub fn load(root: &Path) -> ProjectResult<Self> {
@@ -157,7 +220,8 @@ impl ProjectSettings {
         if !self.asset_roots.contains_key(PROJECT_ASSET_SOURCE) {
             return Err("An asset root named project is required.".into());
         }
-        for (name, path) in &self.asset_roots {
+        let mut stores = BTreeMap::new();
+        for (name, AssetRoot { path, store }) in &self.asset_roots {
             if ["embedded", "editor_inspection"].contains(&name.as_str())
                 || name.is_empty()
                 || !name
@@ -167,6 +231,13 @@ impl ProjectSettings {
             {
                 return Err(format!("Invalid asset root {name} = {}", path.display()).into());
             }
+            if stores
+                .insert(path, store)
+                .is_some_and(|other| other != store)
+            {
+                let path = path.display();
+                return Err(format!("Two asset roots store the folder {path} differently.").into());
+            }
         }
         if self
             .startup_scene
@@ -175,13 +246,7 @@ impl ProjectSettings {
         {
             return Err("The startup scene must be relative to the project folder.".into());
         }
-        if let Some(path) = self
-            .export
-            .include
-            .iter()
-            .chain(self.export.placed.keys())
-            .find(|path| !relative_path(path))
-        {
+        if let Some(path) = self.export.include.iter().find(|path| !relative_path(path)) {
             let path = path.display();
             return Err(format!("{path} to export must be relative to the project folder.").into());
         }
@@ -220,8 +285,8 @@ fn relative_path(path: &Path) -> bool {
 
 /// Keep project loaders separate from the editor's own default asset source.
 pub fn register_asset_sources(app: &mut App, root: &Path, settings: &ProjectSettings) {
-    for (name, path) in &settings.asset_roots {
-        let path = root.join(path);
+    for (name, folder) in &settings.asset_roots {
+        let path = root.join(&folder.path);
         app.register_asset_source(
             name.clone(),
             AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&path))),
@@ -238,7 +303,7 @@ impl ProjectRoot {
         self.0.join(
             settings
                 .and_then(|s| s.asset_roots.get(PROJECT_ASSET_SOURCE))
-                .map_or(Path::new("assets"), PathBuf::as_path),
+                .map_or(Path::new("assets"), |root| root.path.as_path()),
         )
     }
 

@@ -24,6 +24,7 @@ pub(crate) fn save_settings(path: &Path, value: &impl Serialize) -> ProjectResul
 #[cfg(test)]
 mod tests {
     use bevy::prelude::*;
+    use bevy_editor_runtime::project::{AssetRoot, AssetStore};
 
     use super::*;
 
@@ -39,8 +40,17 @@ mod tests {
             ..default()
         };
         settings.asset_roots.insert("shared".into(), "art".into());
+        let intro = AssetRoot {
+            path: "intro".into(),
+            store: AssetStore::Embedded,
+        };
+        settings.asset_roots.insert("intro".into(), intro);
         save_settings(&folder.path().join(PROJECT_FILE), &settings).unwrap();
         assert_eq!(ProjectSettings::load(folder.path()).unwrap(), settings);
+        let text = fs::read_to_string(folder.path().join(PROJECT_FILE)).unwrap();
+        assert!(text.contains("\"shared\": \"art\""), "{text}");
+        settings.asset_roots.insert("shared".into(), "intro".into());
+        assert!(settings.validate().is_err());
         fs::write(folder.path().join(PROJECT_FILE), "(version: 2)").unwrap();
         assert!(ProjectSettings::load(folder.path()).is_err());
     }

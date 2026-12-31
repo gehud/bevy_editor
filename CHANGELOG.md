@@ -17,7 +17,7 @@ The first release. It needs Bevy 0.20 from the editor's fork.
 - Export of games for Linux, Windows and macOS.
 - Changed files from Git, and merging of scenes.
 - Scenes are `.bsn` files that `bsn!` can include.
-- Exported games with their assets as files, in a pack, in the program, or a mix of them.
+- A store for each asset folder: exported games have its assets as files, in a pack or in the program.
 - An API for extensions, with an example for Avian and bevy_enhanced_input.
 - `bevy_editor upgrade` for projects with file names from before the first release, such as `.scn.ron`.
 - Use without a mouse, and names for screen readers.

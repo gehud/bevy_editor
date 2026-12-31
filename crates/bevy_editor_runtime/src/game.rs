@@ -124,7 +124,7 @@ pub fn configure_game(app: &mut App, root: impl AsRef<Path>) -> ProjectResult<()
         .ok_or("Set a startup scene in bevy-editor.ron")?;
 
     files.register_sources(app, &settings);
-    let asset_root = root.join(&settings.asset_roots[crate::project::PROJECT_ASSET_SOURCE]);
+    let asset_root = root.join(&settings.asset_roots[crate::project::PROJECT_ASSET_SOURCE].path);
     app.add_plugins(
         DefaultPlugins.set(AssetPlugin {
             file_path: asset_root

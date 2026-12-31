@@ -19,7 +19,7 @@ use bevy::{
     tasks::futures_lite::stream,
 };
 
-use crate::project::{PROJECT_FILE, ProjectSettings, is_other_project};
+use crate::project::{AssetRoot, PROJECT_FILE, ProjectSettings, is_other_project};
 
 /// The files that an export with packed assets has. Others, such as a patch, can lie next to it.
 pub const PACK_FILE: &str = "assets.pak";
@@ -169,7 +169,7 @@ impl GameFiles {
         if let Some(folder) = self.only_folder() {
             return crate::project::register_asset_sources(app, folder, settings);
         }
-        for (name, root) in &settings.asset_roots {
+        for (name, AssetRoot { path: root, .. }) in &settings.asset_roots {
             let source = || {
                 let (files, root) = (self.clone(), root.clone());
                 AssetSourceBuilder::new(move || {
