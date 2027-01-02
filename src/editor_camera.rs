@@ -17,14 +17,18 @@
 //! While flying or panning the cursor is hidden and locked, and keyboard focus is taken from
 //! any text field so W/A/S/D don't type into it.
 
+use std::iter;
+
 use bevy::{
     camera::{
         RenderTarget, RenderTargetInfo, ScalingMode,
         primitives::Aabb,
         visibility::{RenderLayers, update_frusta},
     },
+    ecs::system::SystemParam,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     input_focus::InputFocus,
+    picking::{hover::HoverMap, pointer::PointerId},
     platform::collections::HashSet,
     prelude::*,
     render::render_resource::TextureFormat,
@@ -631,7 +635,29 @@ fn sync_viewport_camera_targets(
     }
 }
 
-/// The editor camera of the viewport under the cursor.
+/// Finds the viewport that the pointer is over. A viewport behind a dialog or a menu does not count.
+#[derive(SystemParam)]
+struct HoveredViewport<'w, 's> {
+    hovered: Res<'w, HoverMap>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    viewports: Query<'w, 's, &'static ViewportNode>,
+}
+
+impl HoveredViewport<'_, '_> {
+    /// The editor camera of the viewport.
+    fn camera(&self) -> Option<Entity> {
+        let hovered = self.hovered.get(&PointerId::Mouse)?;
+        // Icons and handles are children of the viewport.
+        hovered
+            .keys()
+            .flat_map(|&entity| iter::once(entity).chain(self.parents.iter_ancestors(entity)))
+            .find_map(|entity| self.viewports.get(entity).ok())?
+            .camera
+    }
+}
+
+/// The editor camera of the viewport at the cursor, also when a menu covers it. This is the one that
+/// commands are for.
 fn camera_under_cursor(
     window: &Window,
     viewports: &Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
@@ -692,7 +718,7 @@ pub fn viewport_ray(
 fn begin_end_navigation(
     (mouse, keys): (Res<ButtonInput<MouseButton>>, Res<ButtonInput<KeyCode>>),
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
-    viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
+    hovered: HoveredViewport,
     views: Query<&ViewSettings>,
     (time, motion): (Res<Time<Real>>, Res<AccumulatedMouseMotion>),
     mut navigation: ResMut<Navigation>,
@@ -713,7 +739,7 @@ fn begin_end_navigation(
             } else {
                 return;
             };
-            let Some(camera) = camera_under_cursor(&window, &viewports) else {
+            let Some(camera) = hovered.camera() else {
                 return;
             };
             let mode = match mode {
@@ -895,6 +921,7 @@ fn dolly(
     scroll: Res<AccumulatedMouseScroll>,
     navigation: Res<Navigation>,
     window: Single<&Window, With<PrimaryWindow>>,
+    hovered: HoveredViewport,
     viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
     views: Query<&ViewSettings>,
     mut cameras: Query<(&mut Transform, &FlyCamera, &mut Projection)>,
@@ -906,7 +933,7 @@ fn dolly(
     if lines == 0.0 {
         return;
     }
-    let Some(camera) = camera_under_cursor(&window, &viewports) else {
+    let Some(camera) = hovered.camera() else {
         return;
     };
     if is_free(&views, camera)
@@ -1075,12 +1102,41 @@ fn frame_bounds(
 
 #[cfg(test)]
 mod tests {
+    use bevy::{
+        ecs::system::RunSystemOnce,
+        picking::{backend::HitData, pointer::PointerMap},
+    };
+
     use super::*;
 
     fn camera_at(position: Vec3) -> (Transform, FlyCamera) {
         let transform = Transform::from_translation(position).looking_at(Vec3::ZERO, Vec3::Y);
         let fly = FlyCamera::from_transform(&transform);
         (transform, fly)
+    }
+
+    #[test]
+    fn what_covers_a_viewport_keeps_the_pointer_away_from_its_camera() {
+        let mut world = World::new();
+        world.init_resource::<PointerMap>();
+        world.init_resource::<HoverMap>();
+        let camera = world.spawn_empty().id();
+        let viewport = world.spawn(ViewportNode::new(camera)).id();
+        let icon = world.spawn(ChildOf(viewport)).id();
+        let dialog = world.spawn(Node::default()).id();
+        for (hovered, expected) in [
+            (None, None),
+            (Some(viewport), Some(camera)),
+            (Some(icon), Some(camera)),
+            (Some(dialog), None),
+        ] {
+            let hit = HitData::new(camera, 0.0, None, None);
+            let hits = hovered.map(|entity| (entity, hit)).into_iter().collect();
+            let mut map = world.resource_mut::<HoverMap>();
+            map.insert(PointerId::Mouse, hits);
+            let found = world.run_system_once(|hovered: HoveredViewport| hovered.camera());
+            assert_eq!(found.unwrap(), expected);
+        }
     }
 
     #[test]

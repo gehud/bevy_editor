@@ -14,7 +14,7 @@ pub const SCREENSHOT_ENV: &str = "BEVY_EDITOR_SCREENSHOT";
 /// an asset, `mark:<path>` marks an entry of the Assets panel, `open:<file>` opens a scene,
 /// `panel:<id>` shows a panel, `select:<name>` selects an object, and `assign:<path>` gives the selected object a material. `press:<x>:<y>`, `move:<x>:<y>` and
 /// `release:<x>:<y>` use the left mouse button at a place in the window, and `right:<x>:<y>` clicks
-/// the right one. `key:<keys>` presses keys, such as `key:Command+Shift+KeyS`.
+/// the right one. `scroll:<x>:<y>` scrolls up at a place where the pointer already is. `key:<keys>` presses keys, such as `key:Command+Shift+KeyS`.
 const COMMANDS_ENV: &str = "BEVY_EDITOR_SCREENSHOT_COMMANDS";
 /// The first command runs after this many frames, and the others follow.
 const COMMAND_FRAME: u32 = 60;
@@ -156,7 +156,7 @@ fn send_keys(world: &mut World, chord: crate::commands::Chord, state: bevy::inpu
 fn pointer_action(id: &str) -> Option<(&str, Vec2)> {
     let (action, place) = id.split_once(':')?;
     let (x, y) = place.split_once(':')?;
-    matches!(action, "press" | "move" | "release" | "right")
+    matches!(action, "press" | "move" | "release" | "right" | "scroll")
         .then_some((action, Vec2::new(x.parse().ok()?, y.parse().ok()?)))
 }
 
@@ -165,7 +165,8 @@ fn use_pointer(world: &mut World, action: &str, position: Vec2) {
     use bevy::{
         input::{
             ButtonState,
-            mouse::{MouseButtonInput, MouseMotion},
+            mouse::{MouseButtonInput, MouseMotion, MouseScrollUnit, MouseWheel},
+            touch::TouchPhase,
         },
         window::{CursorMoved, PrimaryWindow, WindowEvent},
     };
@@ -187,6 +188,17 @@ fn use_pointer(world: &mut World, action: &str, position: Vec2) {
     world.write_message(WindowEvent::from(moved.clone()));
     world.write_message(moved);
     world.write_message(MouseMotion { delta });
+    if action == "scroll" {
+        let scroll = MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: 5.0,
+            window,
+            phase: TouchPhase::Moved,
+        };
+        world.write_message(WindowEvent::from(scroll));
+        world.write_message(scroll);
+    }
     let mut button = |button, state| {
         let input = MouseButtonInput {
             button,
