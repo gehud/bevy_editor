@@ -12,14 +12,19 @@ use bevy_editor_runtime::asset_file::AssetFile;
 
 use super::{
     FieldCx, FieldShape, collect_field_shapes,
-    import::{AssetSelection, place_for_new_files, show_asset, wrapped_label},
+    import::{AssetSelection, place_for_new_files, wrapped_label},
     struct_fields,
 };
 use crate::{
     asset_file::{self, OpenAsset},
     project::ProjectSettings,
     project_assets::RootPath,
-    ui::{picker, style::ink},
+    ui::{
+        asset_browser::{Key, show_new},
+        asset_files::new_place,
+        picker,
+        style::ink,
+    },
 };
 
 /// Holds the fields of an asset file.
@@ -130,17 +135,13 @@ pub(in crate::ui) fn sync_asset_fields(
     *shown = Some(current);
 }
 
-pub(in crate::ui) fn new_asset_button(_: On<Activate>, mut commands: Commands) {
-    commands.queue(new_asset);
-}
-
 /// An asset type in the list of **New Asset…**.
-struct AssetKind {
+pub(in crate::ui) struct AssetKind {
     engine: bool,
-    name: &'static str,
+    pub name: &'static str,
     module: &'static str,
     /// Types that the project registered for reflection only have no file format.
-    file: Option<AssetFile>,
+    pub file: Option<AssetFile>,
 }
 
 fn is_engine_type(registration: &TypeRegistration) -> bool {
@@ -150,7 +151,7 @@ fn is_engine_type(registration: &TypeRegistration) -> bool {
 }
 
 /// The asset types to choose from: first those of the project, then those of the engine.
-fn asset_kinds(registry: &TypeRegistry) -> Vec<AssetKind> {
+pub(in crate::ui) fn asset_kinds(registry: &TypeRegistry) -> Vec<AssetKind> {
     let mut kinds: Vec<_> = registry
         .iter()
         .filter_map(|registration| {
@@ -194,10 +195,10 @@ pub(crate) fn new_asset(world: &mut World) {
                 ),
             );
         };
-        create(
+        create_asset(
             world,
-            file.clone(),
-            (file.default)(),
+            file,
+            (file.default)().as_ref(),
             &format!("New {name}"),
         );
     });
@@ -235,7 +236,7 @@ pub(super) fn copy_asset(_: On<Activate>, selection: Res<AssetSelection>, mut co
                 })
         };
         match found {
-            Some((file, value, name)) => create(world, file, value, name),
+            Some((file, value, name)) => create_asset(world, &file, value.as_ref(), name),
             None => show(world, "The asset has not loaded yet"),
         }
     });
@@ -245,9 +246,30 @@ fn show(world: &mut World, error: &str) {
     crate::dialog::message(world, "Could not create the asset", error);
 }
 
-/// Asks for a file name, starting in the folder that the Assets panel shows.
-fn create(world: &mut World, kind: AssetFile, value: Box<dyn Reflect>, name: &str) {
-    create_then(world, kind, value, name, show_asset);
+/// Creates a file in the open folder of the Assets panel, where the user can name it.
+pub(in crate::ui) fn create_asset(
+    world: &mut World,
+    kind: &AssetFile,
+    value: &dyn Reflect,
+    name: &str,
+) {
+    let name = format!("{name}.{}", kind.extension);
+    let result = new_place(world, &name)
+        .map_err(|error| error.to_string())
+        .and_then(|(place, file)| {
+            asset_file::create(world, kind, &file, value)?;
+            Ok(place)
+        });
+    match result {
+        Ok(place) => show_new(world, Key::new(place, false)),
+        Err(error) => show(world, &error),
+    }
+}
+
+/// Whether the Inspector can edit this file.
+pub(in crate::ui) fn is_asset_file(world: &World, path: &AssetPath) -> bool {
+    let registry = world.resource::<AppTypeRegistry>().read();
+    editable(&registry, world.get_resource::<ProjectSettings>(), path).is_some()
 }
 
 /// Asks for the name of a new asset file and goes on with its path.

@@ -29,7 +29,7 @@ type Error = Box<dyn std::error::Error>;
 pub(crate) fn scene_name(world: &mut World) -> Result<String, Error> {
     let (roots, _) = part(world)?;
     let name = world.get::<Name>(roots[0].0).map(ToString::to_string);
-    let name = name.unwrap_or_default().replace(['/', '\\', ':'], " ");
+    let name = name.unwrap_or_default().replace(['/', '\\', ':', '#'], " ");
     Ok(if name.trim().is_empty() {
         "New Scene".into()
     } else if roots.len() == 1 && world.get::<DynamicWorldRoot>(roots[0].0).is_some() {

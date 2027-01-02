@@ -23,7 +23,6 @@ use bevy::{
         ImageSamplerDescriptor,
     },
     input_focus::tab_navigation::TabIndex,
-    picking::events::PointerClick,
     prelude::*,
     tasks::{IoTaskPool, Task, futures::check_ready},
     ui::{Checked, UiGlobalTransform},
@@ -40,9 +39,9 @@ use crate::{
     project_assets::{RootPath, Roots},
     ui::{
         asset_browser::{
-            AssetBrowserState, AssetDetails, inspection_request, reload_asset_inspection,
+            AssetDetails, Key, inspection_request, reload_asset_inspection, show_new, target_folder,
         },
-        asset_files::selects_more,
+        asset_files::new_place,
         icons,
         style::{colors, icon_sq, ink, label},
         widgets::{PopupMenu, wide_button},
@@ -65,39 +64,6 @@ impl AssetSelection {
 
 #[derive(Component, Clone)]
 pub(in crate::ui) struct AssetTarget(pub AssetPath<'static>);
-
-pub(in crate::ui) fn select_asset(
-    event: On<PointerClick>,
-    assets: Query<&AssetTarget>,
-    entities: Res<Selection>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
-    mut selection: ResMut<AssetSelection>,
-) {
-    if event.button == PointerButton::Primary
-        && !selects_more(keys.as_deref())
-        && let Ok(target) = assets.get(event.entity)
-    {
-        selection.0 = Some((target.0.clone(), entities.last_changed()));
-    }
-}
-
-pub(in crate::ui) fn activate_asset(
-    event: On<Activate>,
-    assets: Query<&AssetTarget>,
-    entities: Res<Selection>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
-    mut selection: ResMut<AssetSelection>,
-) {
-    if !selects_more(keys.as_deref())
-        && let Ok(target) = assets.get(event.entity)
-    {
-        selection.0 = Some((target.0.clone(), entities.last_changed()));
-    }
-}
-
-pub(in crate::ui) fn import_source(_: On<Activate>, mut commands: Commands) {
-    commands.queue(import_files);
-}
 
 pub(crate) fn import_files(world: &mut World) {
     pick_sources(world, false);
@@ -160,7 +126,8 @@ fn start_import(world: &mut World) {
         return;
     }
     let sources = std::mem::take(&mut world.resource_mut::<ImportQueue>().0);
-    let folder = world.resource::<AssetBrowserState>().target_folder();
+    // What is embedded cannot be changed.
+    let folder = target_folder(world).unwrap_or_else(|| RootPath::new(PROJECT_ASSET_SOURCE, ""));
     let root = asset_roots(world).and_then(|roots| {
         let root = roots.folder(&folder.root)?;
         fs::create_dir_all(root)?;
@@ -931,32 +898,6 @@ pub(crate) fn selected_file(world: &World) -> Option<RootPath> {
     RootPath::of(path, world.get_resource::<ProjectSettings>())
 }
 
-/// Selects the asset under the pointer and opens its menu.
-pub(in crate::ui) fn asset_menu(
-    mut click: On<PointerClick>,
-    assets: Query<&AssetTarget>,
-    mut commands: Commands,
-) {
-    if click.button != PointerButton::Secondary {
-        return;
-    }
-    let Ok(target) = assets.get(click.entity).cloned() else {
-        return;
-    };
-    click.propagate(false);
-    let position = click.pointer.position;
-    commands.queue(move |world: &mut World| {
-        let tick = world.resource_ref::<Selection>().last_changed();
-        world.resource_mut::<AssetSelection>().0 = Some((target.0, tick));
-        crate::ui::context_menu::open(
-            world,
-            position,
-            crate::ui::context_menu::ASSET,
-            Some(crate::extensions::CommandPlace::AssetMenu),
-        );
-    });
-}
-
 /// Shows another asset, or nothing, in place of the shown one.
 pub(in crate::ui) fn replace_shown_asset(world: &mut World, path: Option<RootPath>) {
     match path {
@@ -987,8 +928,7 @@ pub(in crate::ui) fn place_for_new_files(
     world: &World,
 ) -> Result<(Roots, PathBuf), Box<dyn std::error::Error>> {
     let roots = asset_roots(world)?;
-    let open = world.get_resource::<AssetBrowserState>();
-    let folder = match open.map(AssetBrowserState::target_folder) {
+    let folder = match target_folder(world) {
         Some(open) => roots.folder(&open.root)?.join(&open.path),
         None => roots.folder(PROJECT_ASSET_SOURCE)?.to_owned(),
     };
@@ -1000,44 +940,17 @@ pub(in crate::ui) fn place_for_new_files(
     Ok((roots, folder))
 }
 
-pub(in crate::ui) fn create_scene_asset(_: On<Activate>, mut commands: Commands) {
-    use crate::project_assets::create_scene;
-
-    fn show(world: &mut World, error: &str) {
-        crate::dialog::message(world, "Could not create scene asset", error);
-    }
-    fn create(
-        world: &mut World,
-        roots: &Roots,
-        path: &Path,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let path = roots.full(&roots.locate(path)?)?;
-        if !path.to_string_lossy().ends_with(".bsn") {
-            return Err("Give the scene a .bsn extension".into());
-        }
-        create_scene(world, &path)?;
-        crate::scene_file::open_tab(world, &path);
-        Ok(())
-    }
-
-    commands.queue(|world: &mut World| {
-        let (roots, folder) = match place_for_new_files(world) {
-            Ok(place) => place,
-            Err(error) => return show(world, &error.to_string()),
-        };
-        let picker = rfd::AsyncFileDialog::new()
-            .set_title("Create reusable scene")
-            .set_directory(folder)
-            .set_file_name("New Scene.bsn")
-            .add_filter("Bevy scene", &["bsn"]);
-        crate::dialog::save_file(world, picker, move |world, path| {
-            if let Some(path) = path
-                && let Err(error) = create(world, &roots, &path)
-            {
-                show(world, &error.to_string());
-            }
-        });
+pub(in crate::ui) fn create_scene_asset(world: &mut World) {
+    let result = new_place(world, "New Scene.bsn").and_then(|(place, file)| {
+        crate::project_assets::create_scene(world, &file)?;
+        Ok(place)
     });
+    match result {
+        Ok(place) => show_new(world, Key::new(place, false)),
+        Err(error) => {
+            crate::dialog::message(world, "Could not create the scene", error.to_string());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1131,15 +1044,10 @@ mod tests {
             .world_mut()
             .spawn((ImportBody, Node::default(), ScrollPosition::default()))
             .id();
-        let asset = app
-            .world_mut()
-            .spawn(AssetTarget(path))
-            .observe(activate_asset)
-            .id();
         app.world_mut().resource_mut::<Selection>().select(entity);
         app.update();
 
-        app.world_mut().trigger(Activate { entity: asset });
+        show_asset(app.world_mut(), path);
         app.update();
         let world = app.world();
         assert_eq!(

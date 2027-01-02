@@ -415,11 +415,15 @@ changing a value.
 - [x] Replace materials on glTF models, and keep the changes when the model is exported again.
 - [x] Replace materials on objects inside a linked scene, and on models in it.
 - [x] Create, rename and move folders, and move several assets at once.
+- [x] An [Assets panel](docs/project-integration.md#the-assets-panel) that works like Unity's Project
+  window: one or two columns, search by type in all asset folders, favorites, tiles of any size, and
+  its own keys. New assets are named in place, and deleted files go to the system's trash.
+- [ ] Try the trash and the panel's keys on Windows and macOS. Only Linux is tested.
 - [x] Thumbnails for scenes, models and materials.
 - [x] Show where an asset is used, and report unused assets and broken references.
-- [x] Update references in every asset type that has them: scenes, asset files, glTF models and the
-  startup scene. WESL imports name modules instead of files, so the editor only lists the shaders
-  that may need a change.
+- [x] Update references in everything that has them: scenes, asset files, glTF models, the startup
+  scene, imports of WESL shaders, and full asset paths in Rust code. The editor lists the lines and
+  shaders that it cannot change.
 - [x] Shader errors shown in the Console, with reload on save.
 - [x] Sky, environment lighting, fog and post-processing for a scene.
 

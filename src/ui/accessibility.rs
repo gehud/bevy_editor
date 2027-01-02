@@ -27,6 +27,8 @@ use bevy::{
 use bevy_ui_svg::SvgIcon;
 
 use super::{
+    asset_browser::AssetColumn,
+    asset_files::{BrowserItem, MarkedAssets},
     dock::{DockLayout, DockLeafArea, DockTab, DragsPanel, PanelId},
     hierarchy::{RowEntity, SceneTreeRows, TreeRow},
     icons,
@@ -57,17 +59,11 @@ impl Plugin for AccessibilityPlugin {
 #[derive(Component, Clone, Default)]
 pub(super) struct KeyClicks;
 
-/// For nodes that are not buttons, but can be clicked.
-pub(super) fn clickable() -> impl Scene {
-    let node = AccessibilityNode(accesskit::Node::new(Role::Button));
-    bsn! { TabIndex(0) KeyClicks FocusIndicator node }
-}
-
 /// Makes the buttons of the editor reachable with Tab, but not those of the edited scene.
 #[expect(clippy::type_complexity, reason = "a filter")]
 fn prepare_buttons(
     buttons: Query<
-        (Entity, Has<TabIndex>, Has<RowEntity>),
+        (Entity, Has<TabIndex>, Has<RowEntity>, Has<BrowserItem>),
         (
             Added<Button>,
             Without<SceneContent>,
@@ -76,9 +72,10 @@ fn prepare_buttons(
     >,
     mut commands: Commands,
 ) {
-    for (button, has_index, in_row) in &buttons {
-        // The keys of the Scene Tree do what the buttons in its rows do.
-        if in_row {
+    for (button, has_index, in_row, is_asset) in &buttons {
+        // The keys of the Scene Tree do what the buttons in its rows do. So do those of the Assets
+        // panel.
+        if in_row || is_asset {
             continue;
         }
         let mut button = commands.entity(button);
@@ -121,6 +118,14 @@ fn click(world: &mut World, entity: Entity, button: PointerButton) {
         let mut rows = world.query_filtered::<(Entity, &RowEntity), With<TreeRow>>();
         rows.iter(world)
             .find(|(_, row)| Some(row.0) == selected)
+            .map_or(entity, |(node, _)| node)
+    } else if let Some(&column) = world.get::<AssetColumn>(entity) {
+        // The same is true for the Assets panel.
+        let current = world.resource::<MarkedAssets>().current().cloned();
+        let mut items = world.query::<(Entity, &BrowserItem)>();
+        items
+            .iter(world)
+            .find(|(_, item)| item.column == column && Some(&item.key) == current.as_ref())
             .map_or(entity, |(node, _)| node)
     } else {
         entity

@@ -13,6 +13,7 @@ use bevy::{
 };
 
 use crate::{
+    project_assets::RootPath,
     scene_edit::{self, SceneEdit, cancel_previews, change_overrides, grouped},
     scene_file::{SceneDocuments, apply_override_to_source, try_open_tab},
     scene_instance::{
@@ -20,6 +21,8 @@ use crate::{
         can_override, is_project_link, scene_asset_file, source_path,
     },
     ui::{
+        asset_browser::Rescan,
+        asset_files::free_name,
         dock::DockRoot,
         icons,
         style::{Badge, HoverBackground, Weight, badged_icon, colors, icon_sq, ink, label, text},
@@ -647,6 +650,28 @@ pub(crate) fn extract_scene(world: &mut World) {
     }
 }
 
+/// Moves objects to a new scene in a folder, and puts a link to it in their place.
+pub(in crate::ui) fn make_scene(world: &mut World, entities: Vec<Entity>, folder: &RootPath) {
+    let mut selection = world.resource_mut::<crate::editing::Selection>();
+    selection.clear();
+    for entity in entities {
+        selection.add(entity);
+    }
+    let result = (|| -> SceneResult {
+        let roots = super::asset_roots(world)?;
+        let name = scene_edit::scene_name(world)?;
+        let place = roots.folder(&folder.root)?.join(&folder.path);
+        let place = folder.join(free_name(&place, &format!("{name}.bsn")));
+        let file = roots.full(&place)?;
+        scene_edit::extract_scene(world, &file, place.asset())?;
+        world.resource_mut::<Rescan>().0 = true;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        crate::dialog::message(world, "Could not make a linked scene", error.to_string());
+    }
+}
+
 /// Asks for a file name and makes a scene there that is based on the selected scene file.
 pub(crate) fn new_variant(world: &mut World) {
     const ERROR: &str = "Could not make a variant";
@@ -715,6 +740,48 @@ pub(crate) fn unpack_link(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_objects_become_a_scene_in_one_step() {
+        use crate::{dialog::Dialogs, editing::Selection};
+
+        let project = tempfile::tempdir().unwrap();
+        let props = project.path().join("assets/props");
+        std::fs::create_dir_all(&props).unwrap();
+        std::fs::write(props.join("Lamp.bsn"), "other").unwrap();
+        let mut app = App::new();
+        crate::project::register_asset_source(&mut app, project.path());
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::world_serialization::WorldSerializationPlugin,
+            crate::scene_file::SceneFilePlugin,
+        ))
+        .init_resource::<Selection>()
+        .init_resource::<Dialogs>()
+        .init_resource::<Rescan>()
+        .insert_resource(crate::ProjectRoot(project.path().into()));
+        let world = app.world_mut();
+        let lamp = world.spawn((Transform::default(), Name::new("Lamp"))).id();
+        let other = world.spawn((Transform::default(), Name::new("Other"))).id();
+        // What is dropped counts, and not what was selected.
+        world.resource_mut::<Selection>().select(other);
+        make_scene(world, vec![lamp], &"props".into());
+        assert!(!world.resource::<Dialogs>().is_busy());
+        assert!(props.join("Lamp 1.bsn").is_file());
+        assert_eq!(std::fs::read(props.join("Lamp.bsn")).unwrap(), b"other");
+        let links = |world: &mut World| {
+            let mut links = world.query::<(&DynamicWorldRoot, &Name)>();
+            links.iter(world).count()
+        };
+        assert_eq!(links(world), 1);
+        assert!(world.get_entity(other).is_ok());
+
+        crate::scene_edit::step_history(world, false);
+        assert_eq!(links(world), 0);
+        let mut names = world.query::<&Name>();
+        assert!(names.iter(world).any(|name| name.as_str() == "Lamp"));
+    }
 
     #[test]
     fn the_menu_groups_overrides_by_object() {

@@ -30,24 +30,14 @@ use bevy::{
     a11y::AccessibilityNode,
     camera::Camera,
     ecs::{archetype::Archetype, component::Components, system::SystemParam},
-    feathers::{
-        controls::{FeathersTextInput, FeathersTextInputContainer},
-        focus::FocusIndicator,
-        theme::ThemeBackgroundColor,
-        tokens,
-    },
-    input::{
-        ButtonState,
-        keyboard::{Key, KeyboardInput},
-    },
-    input_focus::{
-        AutoFocus, FocusCause, FocusLost, FocusedInput, InputFocus, tab_navigation::TabIndex,
-    },
+    feathers::focus::FocusIndicator,
+    input::{ButtonState, keyboard::KeyboardInput},
+    input_focus::{FocusCause, FocusedInput, InputFocus, tab_navigation::TabIndex},
     light::{DirectionalLight, PointLight, SpotLight},
     picking::events::{PointerClick, PointerDrag, PointerDragEnd, PointerDragStart},
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    text::{EditableText, TextEdit},
+    text::EditableText,
     ui::UiGlobalTransform,
     ui_widgets::{Button, ScrollArea},
 };
@@ -55,7 +45,7 @@ use bevy::{
 use super::{
     icons,
     style::{Badge, HoverBackground, Weight, badged_icon, colors, icon_sq, ink, text},
-    widgets::{filter_bar, wide_button},
+    widgets::{FieldRenamed, filter_bar, rename_field, wide_button},
 };
 use crate::{
     editing::{SceneFilter, Selection},
@@ -196,6 +186,12 @@ impl SceneTreeState {
     /// Scrolls to the entity's row.
     pub(super) fn reveal(&mut self, entity: Entity) {
         self.reveal = Some(entity);
+    }
+
+    /// The objects that are dragged now.
+    pub(super) fn dragged(&self) -> Option<&[Entity]> {
+        let entities = self.drag.as_ref()?.entities.as_slice();
+        (!entities.is_empty()).then_some(entities)
     }
 
     pub(super) fn expand(&mut self, entity: Entity) {
@@ -678,7 +674,8 @@ fn row_scene(row: &Row) -> impl Scene + use<> {
     let indent = row.depth as f32 * INDENT;
     let name = row.name.clone();
     let label: Box<dyn Scene> = if row.renaming {
-        Box::new(rename_field(row.entity, name))
+        let selected = name.chars().count();
+        Box::new(rename_field(name, selected))
     } else {
         Box::new(bsn! {
             @text(name, 12.0, weight, name_color.with_alpha(alpha))
@@ -743,6 +740,7 @@ fn row_scene(row: &Row) -> impl Scene + use<> {
         on(super::drop_material)
         on(super::context_menu::tree_menu)
         on(select_row)
+        on(rename_row)
         on(start_row_drag)
         on(drag_row)
         on(end_row_drag)
@@ -1038,125 +1036,36 @@ pub(crate) fn rename_selection(world: &mut World) {
 
 // --- Renaming ---------------------------------------------------------------------------------
 
-/// The text field that renames `target`; it starts out holding `initial`.
-#[derive(Component, Clone)]
-pub(super) struct RenameField {
-    target: Entity,
-    initial: String,
-}
-
-impl Default for RenameField {
-    fn default() -> Self {
-        Self {
-            target: Entity::PLACEHOLDER,
-            initial: String::new(),
-        }
-    }
-}
-
-fn rename_field(target: Entity, initial: String) -> impl Scene {
-    let field = RenameField { target, initial };
-    bsn! {
-        @FeathersTextInputContainer
-        Node {
-            height: px(18),
-            flex_grow: 1.0,
-            min_width: px(0),
-            padding: UiRect::horizontal(px(4)),
-            border_radius: BorderRadius::all(px(3)),
-        }
-        // The theme owns the container's background, so the darker color is set as a token.
-        ThemeBackgroundColor(tokens::WINDOW_BG)
-        Children [
-            @FeathersTextInput
-            field
-            AutoFocus
-            on(rename_keys)
-            on(rename_focus_lost)
-            on(keep_click)
-            on(keep_drag_start)
-        ]
-    }
-}
-
-/// Fills newly spawned rename fields with the current name, all selected.
-pub(super) fn init_rename_fields(
-    mut fields: Query<(&RenameField, &mut EditableText), Added<RenameField>>,
+/// Applies the name that was typed in a row.
+fn rename_row(
+    mut renamed: On<FieldRenamed>,
+    rows: Query<&RowEntity, With<TreeRow>>,
+    mut state: ResMut<SceneTreeState>,
+    selection: Res<Selection>,
+    mut commands: Commands,
 ) {
-    for (field, mut text) in &mut fields {
-        text.editor_mut().set_text(&field.initial);
-        text.queue_edit(TextEdit::SelectAll);
-    }
-}
-
-/// Ends a rename, applying the typed name or not.
-#[derive(SystemParam)]
-struct Rename<'w, 's> {
-    commands: Commands<'w, 's>,
-    fields: Query<'w, 's, (&'static RenameField, &'static EditableText)>,
-    state: ResMut<'w, SceneTreeState>,
-    selection: Res<'w, Selection>,
-    focus: ResMut<'w, InputFocus>,
-}
-
-impl Rename<'_, '_> {
-    fn finish(&mut self, field: Entity, apply: bool) {
-        let Ok((RenameField { target, initial }, text)) = self.fields.get(field) else {
-            return;
-        };
-        // Enter and the focus loss it causes both end up here; only the first one counts.
-        if self.state.renaming != Some(*target) {
-            return;
-        }
-        self.state.renaming = None;
-        if self.focus.get() == Some(field) {
-            self.focus.clear();
-        }
-        let typed = text.value().to_string();
-        let name = typed.trim();
-        if !apply || name.is_empty() || name == initial {
-            return;
-        }
-        // Renaming one of the selected entities renames all of them.
-        let targets = if self.selection.contains(*target) {
-            self.selection.entities().to_vec()
-        } else {
-            vec![*target]
-        };
-        let edit = SceneEdit::Rename(targets, name.to_owned());
-        self.commands.queue(move |world: &mut World| {
-            edit.commit(world);
-        });
-    }
-}
-
-/// Enter applies the new name, Escape cancels.
-fn rename_keys(mut key: On<FocusedInput<KeyboardInput>>, mut rename: Rename) {
-    if !key.input.state.is_pressed() {
+    // The event of the field goes up to its row.
+    let Ok(&RowEntity(target)) = rows.get(renamed.event_target()) else {
+        return;
+    };
+    renamed.propagate(false);
+    if state.renaming != Some(target) {
         return;
     }
-    let apply = match key.input.logical_key {
-        Key::Enter => true,
-        Key::Escape => false,
-        _ => return,
+    state.renaming = None;
+    let Some(name) = renamed.name.clone() else {
+        return;
     };
-    key.propagate(false);
-    rename.finish(key.focused_entity, apply);
-}
-
-/// Clicking elsewhere applies the new name.
-fn rename_focus_lost(lost: On<FocusLost>, mut rename: Rename) {
-    rename.finish(lost.entity, true);
-}
-
-/// Clicks in the rename field must not reach the row (which would change the selection).
-fn keep_click(mut click: On<PointerClick>) {
-    click.propagate(false);
-}
-
-/// Selecting text in the rename field must not drag the row.
-fn keep_drag_start(mut drag: On<PointerDragStart>) {
-    drag.propagate(false);
+    // Renaming one of the selected entities renames all of them.
+    let targets = if selection.contains(target) {
+        selection.entities().to_vec()
+    } else {
+        vec![target]
+    };
+    let edit = SceneEdit::Rename(targets, name);
+    commands.queue(move |world: &mut World| {
+        edit.commit(world);
+    });
 }
 
 // --- Drag and drop ----------------------------------------------------------------------------

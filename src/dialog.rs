@@ -286,16 +286,6 @@ fn answer_prompt(world: &mut World, value: Option<String>) {
     }
 }
 
-/// Types an answer into the next prompt, without any UI.
-#[cfg(test)]
-pub(crate) fn answer_prompt_with(world: &mut World, value: &str) {
-    let request = world.resource_mut::<Dialogs>().waiting.pop_front();
-    let Some(Request::Prompt { then, .. }) = request else {
-        panic!("no prompt is waiting");
-    };
-    then(world, Some(value.into()));
-}
-
 /// Answers the next question by the text of its button, without any UI.
 #[cfg(test)]
 pub(crate) fn answer_with(world: &mut World, button: &str) {

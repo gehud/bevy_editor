@@ -908,7 +908,18 @@ impl AssetChange {
         self.moves.len()
     }
 
+    /// Deletes files for good.
     pub(crate) fn commit(self, world: &World) -> Result<(), Error> {
+        self.commit_with(world, None)
+    }
+
+    /// Gives deleted files and folders to the trash of the system, from the places where it can put
+    /// them back. If it takes none of them, nothing changes and the error is a [`TrashError`].
+    pub(crate) fn commit_to_trash(self, world: &World, trash: Trash) -> Result<(), Error> {
+        self.commit_with(world, Some(trash))
+    }
+
+    fn commit_with(self, world: &World, trash: Option<Trash>) -> Result<(), Error> {
         if document_state(world) != self.tabs
             || world
                 .get_resource::<ProjectRoot>()
@@ -921,6 +932,13 @@ impl AssetChange {
         if self.blocked {
             return Err("The project asset still has references".into());
         }
+        let mut renames = self.renames.clone();
+        let mut trashed = Vec::new();
+        if trash.is_some() {
+            renames.retain(|(_, to)| to.is_some());
+            trashed = self.trashed()?;
+        }
+        let throw = || trash.map_or(Ok(()), |trash| throw_away(&trashed, trash));
         let mut created: Vec<&Path> = Vec::new();
         let result = self
             .new_folders
@@ -930,14 +948,20 @@ impl AssetChange {
                 created.push(folder);
                 Ok(())
             })
-            .and_then(|()| commit_files(self.files, &self.renames, &self.roots));
+            .and_then(|()| commit_files(self.files, &renames, &self.roots, throw));
         if let Err(error) = result {
             for folder in created.into_iter().rev() {
                 let _ = fs::remove_dir(folder);
             }
             return Err(error);
         }
-        for folder in self.old_folders.iter().rev() {
+        // Those of deleted folders are in the trash already.
+        for folder in self
+            .old_folders
+            .iter()
+            .rev()
+            .filter(|folder| folder.exists())
+        {
             // Something may have been added to the folder since it was read.
             if let Err(error) = fs::remove_dir(folder) {
                 warn!("Could not remove {}: {error}", folder.display());
@@ -948,6 +972,88 @@ impl AssetChange {
             server.reload(AssetPath::parse(&path).without_label().into_owned());
         }
         Ok(())
+    }
+}
+
+/// Moves a file or folder to the trash of the system.
+pub(crate) type Trash<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
+
+/// The system did not take the files.
+#[derive(Debug)]
+pub(crate) struct TrashError(pub String);
+
+impl std::fmt::Display for TrashError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TrashError {}
+
+/// Why files were not deleted.
+enum Stopped {
+    /// All of them are still there.
+    AtStart(String),
+    /// Some of them are gone.
+    Partly(String),
+}
+
+fn throw_away(paths: &[PathBuf], trash: Trash) -> Result<(), Stopped> {
+    for (index, path) in paths.iter().enumerate() {
+        let Err(error) = trash(path) else {
+            continue;
+        };
+        let error = format!("{}: {error}", path.display());
+        if index == 0 {
+            return Err(Stopped::AtStart(error));
+        }
+        let names = |paths: &[PathBuf]| {
+            let paths = paths.iter().map(|path| path.display().to_string());
+            paths.collect::<Vec<_>>().join("\n")
+        };
+        return Err(Stopped::Partly(format!(
+            "{error}\n\nAlready in the trash:\n{}\n\nStill there:\n{}",
+            names(&paths[..index]),
+            names(&paths[index..])
+        )));
+    }
+    Ok(())
+}
+
+impl AssetChange {
+    /// The deleted folders, and the deleted files in no such folder.
+    fn trashed(&self) -> Result<Vec<PathBuf>, Error> {
+        let deleted: BTreeSet<&Path> = self
+            .renames
+            .iter()
+            .filter(|(_, to)| to.is_none())
+            .map(|(from, _)| from.as_path())
+            .collect();
+        if deleted.is_empty() && !self.new_folders.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut trashed: Vec<PathBuf> = Vec::new();
+        for folder in &self.old_folders {
+            if trashed.iter().any(|other| folder.starts_with(other)) {
+                continue;
+            }
+            // A folder goes as a whole, so nothing may be in it that was not checked.
+            let mut files = BTreeSet::new();
+            collect_files(folder, &mut files, &|_| true)?;
+            if let Some(new) = files.iter().find(|file| !deleted.contains(file.as_path())) {
+                return Err(format!("{} is new. Delete the folder again.", new.display()).into());
+            }
+            trashed.push(folder.clone());
+        }
+        let folders = trashed.clone();
+        let files = self.renames.iter().filter(|(_, to)| to.is_none());
+        let files = files.map(|(from, _)| from);
+        trashed.extend(
+            files
+                .filter(|file| !folders.iter().any(|folder| file.starts_with(folder)))
+                .cloned(),
+        );
+        Ok(trashed)
     }
 }
 
@@ -1252,6 +1358,7 @@ fn commit_files(
     ready: Vec<StagedChange>,
     renames: &[(PathBuf, Option<PathBuf>)],
     roots: &Roots,
+    throw: impl FnOnce() -> Result<(), Stopped>,
 ) -> Result<(), Error> {
     let mut applied = Applied::new();
     for StagedChange {
@@ -1319,7 +1426,23 @@ fn commit_files(
         }
         moved.push((from, to));
     }
-    Ok(())
+    match throw() {
+        Ok(()) => Ok(()),
+        Err(Stopped::Partly(error)) => Err(error.into()),
+        Err(Stopped::AtStart(error)) => {
+            let mut failures = Vec::new();
+            for (from, to) in moved.into_iter().rev() {
+                if let Err(error) = rename(to, from) {
+                    failures.push(format!("{}: {error}", Path::display(from)));
+                }
+            }
+            failures.extend(restore(applied));
+            if failures.is_empty() {
+                return Err(TrashError(error).into());
+            }
+            Err(failure(io::Error::other(error), failures))
+        }
+    }
 }
 
 /// Moves a file, and refuses to replace another one.
@@ -1806,6 +1929,81 @@ mod tests {
     }
 
     #[test]
+    fn deleted_files_go_to_the_trash_from_their_places() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let assets = root.join("assets");
+        fs::create_dir_all(assets.join("props/inner")).unwrap();
+        for file in ["a.png", "a.png.meta", "props/b.png", "props/inner/c.png"] {
+            fs::write(assets.join(file), file).unwrap();
+        }
+        let mut app = App::new();
+        crate::project::register_asset_source(&mut app, &root);
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_resource::<SceneDocuments>()
+            .insert_resource(ProjectRoot(root.clone()));
+        let world = app.world();
+        let prepare = |paths: &[&str]| {
+            let changes: Vec<_> = paths.iter().map(|path| ((*path).into(), None)).collect();
+            let context = AssetChangeContext::capture(world).unwrap();
+            context.prepare(&changes).unwrap()
+        };
+        let thrown = std::cell::RefCell::new(Vec::new());
+        // Takes files until there is this number of them.
+        let trash = |limit: usize| {
+            let thrown = &thrown;
+            move |path: &Path| {
+                if thrown.borrow().len() == limit {
+                    return Err("full".to_owned());
+                }
+                assert!(path.exists());
+                if path.is_dir() {
+                    fs::remove_dir_all(path).unwrap();
+                } else {
+                    fs::remove_file(path).unwrap();
+                }
+                thrown.borrow_mut().push(path.to_owned());
+                Ok(())
+            }
+        };
+
+        // The trash takes nothing, so all stays.
+        let error = prepare(&["a.png", "props"]).commit_to_trash(world, &trash(0));
+        let error = error.unwrap_err();
+        assert!(error.is::<TrashError>(), "{error}");
+        for file in ["a.png", "a.png.meta", "props/b.png", "props/inner/c.png"] {
+            assert_eq!(fs::read_to_string(assets.join(file)).unwrap(), file);
+        }
+
+        // It takes only the folder, which goes as one. The error says what is where.
+        let error = prepare(&["a.png", "props"]).commit_to_trash(world, &trash(1));
+        let error = error.unwrap_err();
+        assert!(!error.is::<TrashError>());
+        assert_eq!(thrown.take(), [assets.join("props")]);
+        let error = error.to_string();
+        let (gone, left) = error.split_once("Still there:").unwrap();
+        assert!(gone.contains("Already in the trash:") && gone.contains("props"));
+        assert!(left.contains("a.png") && !left.contains("props"));
+        assert!(assets.join("a.png").exists());
+
+        // Settings go with their file.
+        let deletion = prepare(&["a.png"]);
+        deletion.commit_to_trash(world, &trash(9)).unwrap();
+        let mut files = thrown.take();
+        files.sort();
+        assert_eq!(files, [assets.join("a.png"), assets.join("a.png.meta")]);
+
+        // Nothing that came after the question is deleted without one.
+        fs::create_dir(assets.join("late")).unwrap();
+        fs::write(assets.join("late/a.png"), "").unwrap();
+        let deletion = prepare(&["late"]);
+        fs::write(assets.join("late/new.png"), "").unwrap();
+        assert!(deletion.commit_to_trash(world, &trash(9)).is_err());
+        assert!(assets.join("late/new.png").exists());
+        assert!(assets.join("late/a.png").exists());
+    }
+
+    #[test]
     fn staged_write_rolls_back_when_a_later_file_changes() {
         let directory = tempfile::tempdir().unwrap();
         let destination = directory.path().join("new");
@@ -1832,7 +2030,7 @@ mod tests {
         ];
         let staged = stage_changes(changes).unwrap();
         fs::write(&source, b"external edit").unwrap();
-        assert!(commit_files(staged, &[], &Roots::default()).is_err());
+        assert!(commit_files(staged, &[], &Roots::default(), || Ok(())).is_err());
         assert!(!destination.exists());
         assert_eq!(fs::read(document).unwrap(), b"old reference");
         assert_eq!(fs::read(source).unwrap(), b"external edit");

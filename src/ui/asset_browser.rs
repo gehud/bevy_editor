@@ -1,51 +1,65 @@
-//! The Assets pane: a folder tree and active folder grid for project and embedded assets.
+//! The Assets panel: the folders and files of the project, and what the editor and plugins embed.
+//!
+//! - A click selects, and a double-click opens. Ctrl+click and Shift+click select more.
+//! - With two columns, the tree shows the folders, and the other column what is in the open one.
+//!   With one, the tree shows everything.
+//! - A search covers all asset folders. `t:Material` finds assets of a type, also in other files.
+//! - The favorites above the tree are searches and folders.
+//! - Each column takes the keys as a whole, like the Scene Tree. See [`keys`].
 
 mod catalog;
+mod favorites;
 mod inspection;
+mod items;
+mod keys;
+mod search;
 mod thumbnails;
+mod toolbar;
+mod view;
 
-use std::{
-    any::TypeId,
-    collections::{BTreeMap, BTreeSet, HashSet},
-    path::Path,
-};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use accesskit::{NodeId, Role};
 use bevy::{
-    asset::{AssetPath, io::embedded::EMBEDDED},
-    input_focus::tab_navigation::TabIndex,
-    picking::events::{PointerClick, PointerState},
+    a11y::AccessibilityNode,
+    asset::AssetPath,
+    feathers::focus::FocusIndicator,
+    input_focus::{InputFocus, tab_navigation::TabIndex},
+    picking::events::PointerState,
     prelude::*,
-    text::EditableText,
-    ui_widgets::{Activate, Button, ScrollArea},
+    ui_widgets::{ScrollArea, ScrollIntoView},
 };
-use bevy_editor_runtime::{material::is_material, shape::is_shape};
 
-use self::catalog::{Entry, EntryKind, Folder, Source, refresh_catalog};
 pub(super) use self::inspection::AssetDetails;
 pub(crate) use self::inspection::register_asset_inspection_source;
-use self::inspection::{DetailsLoader, TILE_THUMBNAIL};
 pub(super) use self::inspection::{Inspections, inspection_request, reload_asset_inspection};
-use self::thumbnails::{Subject, ThumbnailSlot};
-pub(super) use self::{catalog::Catalog, thumbnails::Thumbnails};
+pub(super) use self::{
+    catalog::{Catalog, Folder, Rescan},
+    favorites::Layout,
+    items::Key,
+    keys::{Select, show_in_panel, target_folder},
+    thumbnails::Thumbnails,
+    view::stem,
+};
+use self::{
+    catalog::{Entry, refresh_catalog},
+    favorites::{BUILT_IN, Favorite},
+    inspection::DetailsLoader,
+    items::Line,
+    keys::{click_space, press_key},
+    search::{FileTypes, Search},
+    toolbar::{AssetFilter, PathBar},
+    view::{Look, TILE_GAP, View},
+};
+pub(crate) use self::{favorites::AssetsView, keys::press_assets_key};
 use super::{
-    asset_files::{
-        BrowserItem, FolderTarget, MarkedAssets, drop_on_folder, empty_space_menu, folder_menu,
-        mark_item, selects_more,
-    },
-    icons,
-    inspector::{
-        AssetTarget, activate_asset, asset_menu, create_scene_asset, import_source,
-        new_asset_button, select_asset,
-    },
-    style::{HoverBackground, colors, icon_sq, ink, label},
-    widgets::{search_field, wide_button},
+    asset_files::{BrowserItem, FolderTarget, MarkedAssets, drop_on_folder},
+    hierarchy::{RowEntity, SceneTreeState},
+    inspector::AssetTarget,
+    style::{colors, ink, label},
+    widgets::RenameField,
 };
-use crate::{
-    project::PROJECT_ASSET_SOURCE,
-    project_assets::RootPath,
-    scene_file::open_tab,
-    scene_instance::{SceneAsset, scene_asset_file},
-};
+use crate::{project::PROJECT_ASSET_SOURCE, project_assets::RootPath, workspace::Workspace};
 
 pub(super) fn compatible_assets(
     catalog: &Catalog,
@@ -94,18 +108,23 @@ pub(super) struct AssetBrowserPlugin;
 impl Plugin for AssetBrowserPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AssetBrowserState>()
+            .init_resource::<ShownItems>()
             .init_resource::<Catalog>()
+            .init_resource::<Rescan>()
             .init_resource::<Thumbnails>()
             .init_asset::<AssetDetails>()
             .init_asset_loader::<DetailsLoader>()
+            .add_systems(PreStartup, restore_view)
             .add_systems(Startup, scene_drag_preview.spawn())
             .add_systems(
                 Update,
                 (
                     refresh_catalog,
-                    read_filter,
+                    toolbar::sync_search,
                     sync_browser.run_if(browser_can_rebuild),
                     thumbnails::update,
+                    (toolbar::update_footer, toolbar::update_tools),
+                    (reveal, count_columns, point_at_current),
                 )
                     .chain(),
             )
@@ -113,18 +132,35 @@ impl Plugin for AssetBrowserPlugin {
     }
 }
 
-type DraggedEntry = Or<(With<AssetTarget>, With<BrowserItem>)>;
+fn restore_view(workspace: Option<Res<Workspace>>, mut state: ResMut<AssetBrowserState>) {
+    if let Some(workspace) = workspace {
+        state.view = workspace.assets_view();
+    }
+}
 
 /// Inspection and catalog results arrive asynchronously. Keep the pressed source
-/// entity alive until picking has delivered its drop.
-fn browser_can_rebuild(state: Res<PointerState>, assets: Query<(), DraggedEntry>) -> bool {
-    !state.pointer_buttons.values().any(|button| {
+/// entity alive until picking has delivered its drop, and the field while a name is typed.
+fn browser_can_rebuild(
+    state: Res<PointerState>,
+    items: Query<(), With<BrowserItem>>,
+    browser: Res<AssetBrowserState>,
+    fields: Query<Entity, With<RenameField>>,
+    parents: Query<&ChildOf>,
+) -> bool {
+    let pressed = state.pointer_buttons.values().any(|button| {
         button
             .pressing
             .keys()
             .chain(button.dragging.keys())
-            .any(|e| assets.contains(*e))
-    })
+            .any(|entity| items.contains(*entity))
+    });
+    let typing = browser.renaming.is_some()
+        && fields.iter().any(|field| {
+            parents
+                .iter_ancestors(field)
+                .any(|parent| items.contains(parent))
+        });
+    !pressed && !typing
 }
 
 #[derive(Component, Clone, Default)]
@@ -144,9 +180,15 @@ fn scene_drag_preview() -> impl Scene {
     }
 }
 
+/// Names what is dragged: assets, or objects that are about to become a scene.
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 fn update_scene_drag_preview(
     state: Res<PointerState>,
-    assets: Query<(Option<&AssetTarget>, Option<&BrowserItem>)>,
+    assets: Query<(Option<&AssetTarget>, Option<&BrowserItem>), Without<RowEntity>>,
+    rows: Query<(), With<RowEntity>>,
+    tree: Res<SceneTreeState>,
+    folders: Query<&bevy::picking::hover::Hovered, With<FolderTarget>>,
+    names: Query<&Name>,
     marks: Res<MarkedAssets>,
     preview: Single<(&mut Node, &mut Text), With<SceneDragPreview>>,
 ) {
@@ -156,8 +198,21 @@ fn update_scene_drag_preview(
         .iter()
         .filter(|((_, button), _)| *button == PointerButton::Primary)
         .flat_map(|(_, button)| &button.dragging)
-        .find_map(|(e, drag)| {
-            let (asset, item) = assets.get(*e).ok()?;
+        .find_map(|(entity, drag)| {
+            if rows.contains(*entity) {
+                // The Scene Tree shows its own targets.
+                let over_folder = folders.iter().any(|hovered| hovered.0);
+                let [first, others @ ..] = tree.dragged()? else {
+                    return None;
+                };
+                let name = names.get(*first).map_or("Object", |name| name.as_str());
+                let name = match others.len() {
+                    0 => format!("New scene: {name}"),
+                    others => format!("New scene: {name} and {others} more"),
+                };
+                return over_folder.then_some((name, drag.latest_pos));
+            }
+            let (asset, item) = assets.get(*entity).ok()?;
             Some((marks.drag_name(asset, item)?, drag.latest_pos))
         });
     if let Some((name, position)) = drag {
@@ -172,75 +227,284 @@ fn update_scene_drag_preview(
     }
 }
 
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum AssetColumn {
     Tree,
-    ActiveFolder,
+    /// The open folder, or what a search finds.
+    #[default]
+    Folder,
 }
 
-#[derive(Default, Resource)]
-pub(super) struct AssetBrowserState {
-    hidden_column: Option<AssetColumn>,
+#[derive(Resource)]
+pub(crate) struct AssetBrowserState {
+    view: AssetsView,
     folder: Folder,
     expanded: BTreeSet<Folder>,
     expanded_files: HashSet<AssetPath<'static>>,
-    filter: String,
+    favorites_closed: bool,
+    search: Search,
+    /// The search was not typed, so the field does not have it yet.
+    write_search: bool,
     /// How many entries to show, for folders where the user asked for more.
     limits: BTreeMap<Folder, usize>,
+    /// The entry whose name is a text field.
+    renaming: Option<Key>,
+    /// The entry to scroll to.
+    reveal: Option<Key>,
+}
+
+impl Default for AssetBrowserState {
+    fn default() -> Self {
+        Self {
+            view: AssetsView::default(),
+            folder: Folder::project(),
+            expanded: [Folder::project()].into(),
+            expanded_files: HashSet::new(),
+            favorites_closed: false,
+            search: Search::default(),
+            write_search: false,
+            limits: BTreeMap::new(),
+            renaming: None,
+            reveal: None,
+        }
+    }
 }
 
 impl AssetBrowserState {
-    pub(super) fn shows_column(&self, column: AssetColumn) -> bool {
-        self.hidden_column != Some(column)
+    #[cfg(test)]
+    pub(crate) fn with_view(view: AssetsView) -> Self {
+        Self { view, ..default() }
     }
 
-    /// The open folder, or the project's assets folder if files cannot be added to the open one.
-    pub(super) fn target_folder(&self) -> RootPath {
-        let folder = self.folder.editable();
-        folder.unwrap_or_else(|| RootPath::new(PROJECT_ASSET_SOURCE, ""))
+    #[cfg(test)]
+    pub(super) fn first_favorite_folder(&self) -> Option<Folder> {
+        self.view.favorites.first()?.folder()
+    }
+
+    pub(crate) fn view(&self) -> &AssetsView {
+        &self.view
+    }
+
+    pub(super) fn layout(&self) -> Layout {
+        self.view.layout
+    }
+
+    pub(super) fn set_layout(&mut self, layout: Layout) {
+        self.view.layout = layout;
+    }
+
+    /// Whether the folders and their contents have a column each.
+    fn is_split(&self) -> bool {
+        self.view.layout == Layout::TwoColumns
     }
 
     fn limit(&self, folder: &Folder) -> usize {
         self.limits.get(folder).copied().unwrap_or(PAGE)
     }
 
-    pub(super) fn can_toggle_column(&self, column: AssetColumn) -> bool {
-        self.hidden_column.is_none_or(|hidden| hidden == column)
-    }
-
-    pub(super) fn toggle_column(&mut self, column: AssetColumn) {
-        if self.can_toggle_column(column) {
-            self.hidden_column = self.shows_column(column).then_some(column);
+    fn is_expanded(&self, key: &Key) -> bool {
+        match key {
+            Key::Favorites => !self.favorites_closed,
+            Key::Favorite(_) => false,
+            Key::Folder(folder) => self.expanded.contains(folder),
+            Key::Asset(path) => self.expanded_files.contains(path),
         }
     }
 
-    fn expand_path(&mut self, folder: Folder) {
-        let mut ancestor = Some(folder);
+    fn shows_folder(&self, key: &Key) -> bool {
+        self.search.is_empty() && matches!(key, Key::Folder(folder) if *folder == self.folder)
+    }
+
+    /// Opens a folder, and ends a search.
+    fn show(&mut self, folder: Folder) {
+        if !self.search.is_empty() {
+            self.set_search(Search::default());
+        }
+        let mut ancestor = if self.is_split() {
+            folder.parent()
+        } else {
+            Some(folder.clone())
+        };
         while let Some(folder) = ancestor {
             ancestor = folder.parent();
             self.expanded.insert(folder);
         }
+        if self.folder != folder {
+            self.folder = folder;
+            self.limits.clear();
+        }
+    }
+
+    fn set_search(&mut self, search: Search) {
+        self.write_search |= self.search.text != search.text;
+        self.search = search;
+        self.limits.clear();
+    }
+
+    /// The user typed a search.
+    fn type_search(&mut self, text: String) {
+        self.search.text = text;
+        if self.search.is_empty() {
+            self.search.scope = None;
+        }
+        self.limits.clear();
+    }
+
+    /// Those of the editor, then those of the user.
+    fn favorites(&self) -> impl Iterator<Item = Favorite> + '_ {
+        let built_in = BUILT_IN.iter().map(|(name, text)| {
+            let mut favorite = Favorite::of_search(&Search {
+                text: (*text).to_owned(),
+                scope: None,
+            });
+            favorite.name = (*name).to_owned();
+            favorite
+        });
+        built_in.chain(self.view.favorites.iter().cloned())
+    }
+
+    fn own_favorite(&self, index: usize) -> Option<usize> {
+        let own = index.checked_sub(BUILT_IN.len())?;
+        (own < self.view.favorites.len()).then_some(own)
+    }
+
+    /// Adds a search or a folder, and lets the user name a search.
+    fn add_favorite(&mut self, favorite: Favorite) {
+        let name_it = !favorite.is_folder();
+        self.favorites_closed = false;
+        self.view.favorites.push(favorite);
+        let key = Key::Favorite(BUILT_IN.len() + self.view.favorites.len() - 1);
+        self.reveal = Some(key.clone());
+        if name_it {
+            self.renaming = Some(key);
+        }
+    }
+
+    pub(super) fn add_favorite_folder(&mut self, folder: Folder) {
+        let favorite = Favorite::of_folder(&folder);
+        let known = self
+            .view
+            .favorites
+            .iter()
+            .any(|other| other.is_folder() && other.folder().as_ref() == Some(&folder));
+        if !known {
+            self.add_favorite(favorite);
+        }
+    }
+
+    fn remove_favorite(&mut self, index: usize) {
+        if let Some(own) = self.own_favorite(index) {
+            self.view.favorites.remove(own);
+        }
+    }
+
+    /// Ends the renaming of a favorite.
+    pub(super) fn name_favorite(&mut self, index: usize, name: &str) {
+        if let Some(own) = self.own_favorite(index) {
+            self.view.favorites[own].name = name.to_owned();
+        }
+    }
+
+    pub(super) fn start_renaming(&mut self, key: Key) {
+        self.renaming = Some(key);
+    }
+
+    /// Returns whether the entry was being renamed.
+    pub(super) fn stop_renaming(&mut self, key: &Key) -> bool {
+        if self.renaming.as_ref() != Some(key) {
+            return false;
+        }
+        self.renaming = None;
+        true
+    }
+
+    /// Follows folders that were moved or renamed.
+    pub(super) fn follow(&mut self, to: impl Fn(&Folder) -> Option<Folder>) {
+        for favorite in &mut self.view.favorites {
+            favorite.moved(&to);
+        }
+        if let Some(folder) = to(&self.folder) {
+            self.folder = folder;
+        }
+        let expanded = std::mem::take(&mut self.expanded);
+        self.expanded = expanded
+            .into_iter()
+            .map(|folder| to(&folder).unwrap_or(folder))
+            .collect();
     }
 }
 
-#[derive(Component, Clone, Default)]
-struct AssetFilter;
-
-#[derive(Component, Clone, Default)]
-struct Breadcrumbs;
-
-#[derive(Component, Clone)]
-struct OpenFolder {
-    folder: Folder,
-    toggle: bool,
+/// What the columns list, from top to bottom.
+#[derive(Resource, Default)]
+pub(super) struct ShownItems {
+    tree: Vec<ShownItem>,
+    folder: Vec<ShownItem>,
+    keys: [Vec<Key>; 2],
+    /// Whether the folder shows tiles, and how many fit next to each other.
+    tiles: bool,
+    columns: usize,
 }
 
-#[derive(Component, Clone)]
-struct ToggleFile(AssetPath<'static>);
+struct ShownItem {
+    depth: usize,
+    openable: bool,
+}
+
+impl ShownItems {
+    pub(super) fn of(&self, column: AssetColumn) -> &[Key] {
+        &self.keys[column as usize]
+    }
+
+    fn items(&self, column: AssetColumn) -> &[ShownItem] {
+        match column {
+            AssetColumn::Tree => &self.tree,
+            AssetColumn::Folder => &self.folder,
+        }
+    }
+
+    fn openable(&self, column: AssetColumn, index: usize) -> bool {
+        self.items(column)[index].openable
+    }
+
+    /// The entry that an entry is under.
+    fn parent(&self, column: AssetColumn, index: usize) -> Option<usize> {
+        let items = self.items(column);
+        let depth = items[index].depth;
+        items[..index].iter().rposition(|item| item.depth < depth)
+    }
+
+    fn set(&mut self, column: AssetColumn, lines: &[Line]) {
+        let items = lines.iter().filter_map(|line| match line {
+            Line::Item(item) => Some(item),
+            _ => None,
+        });
+        let (shown, keys) = items
+            .map(|item| {
+                let shown = ShownItem {
+                    depth: item.depth,
+                    openable: item.expanded.is_some(),
+                };
+                (shown, item.key.clone())
+            })
+            .unzip();
+        match column {
+            AssetColumn::Tree => self.tree = shown,
+            AssetColumn::Folder => self.folder = shown,
+        }
+        self.keys[column as usize] = keys;
+    }
+}
+
+fn column_node(role: Role, name: &str) -> AccessibilityNode {
+    let mut node = accesskit::Node::new(role);
+    node.set_label(name);
+    node.set_multiselectable();
+    AccessibilityNode(node)
+}
 
 pub(super) fn asset_browser_content() -> impl Scene {
-    let tree = AssetColumn::Tree;
-    let active_folder = AssetColumn::ActiveFolder;
+    let tree = column_node(Role::Tree, "Folders");
+    let folder = column_node(Role::ListBox, "Assets");
     bsn! {
         Node {
             flex_grow: 1.0,
@@ -249,41 +513,7 @@ pub(super) fn asset_browser_content() -> impl Scene {
             flex_direction: FlexDirection::Column,
         }
         Children [
-            Node {
-                height: px(34),
-                flex_shrink: 0.0,
-                padding: UiRect::axes(px(6), px(4)),
-                align_items: AlignItems::Center,
-                column_gap: px(6),
-            }
-            Children [
-                Breadcrumbs
-                Node {
-                    flex_grow: 1.0,
-                    min_width: px(0),
-                    align_items: AlignItems::Center,
-                    overflow: Overflow::clip(),
-                }
-                --
-                @wide_button(icons::FILE, "New Scene…")
-                Node { flex_grow: 0.0, width: Val::Auto }
-                TabIndex(0)
-                on(create_scene_asset)
-                --
-                @wide_button(icons::FILE, "New Asset…")
-                Node { flex_grow: 0.0, width: Val::Auto }
-                TabIndex(0)
-                on(new_asset_button)
-                --
-                @wide_button(icons::FILE, "Import…")
-                Node { flex_grow: 0.0, width: Val::Auto }
-                TabIndex(0)
-                on(import_source)
-                --
-                @search_field("Search...", icons::SEARCH, 15.0, ink::B1B1)
-                AssetFilter
-                Node { width: percent(35), max_width: px(200), min_width: px(72) }
-            ]
+            @toolbar::toolbar()
             --
             Node {
                 flex_grow: 1.0,
@@ -291,148 +521,89 @@ pub(super) fn asset_browser_content() -> impl Scene {
                 min_width: px(0),
             }
             Children [
-                tree
+                AssetColumn::Tree
                 Name::new("Assets Tree")
                 ScrollArea
+                TabIndex(0)
+                FocusIndicator
+                tree
+                on(click_space)
+                on(press_key)
                 Node {
                     width: percent(30),
-                    max_width: px(280),
                     min_height: px(0),
-                    padding: UiRect::all(px(6)),
+                    flex_shrink: 0.0,
+                    padding: UiRect::all(px(4)),
                     border: UiRect::right(px(1)),
                     overflow: Overflow::scroll_y(),
                     flex_direction: FlexDirection::Column,
-                    row_gap: px(3),
+                    row_gap: px(1),
                 }
                 BorderColor::all(colors::PANEL_BORDER)
                 --
-                active_folder
-                Name::new("Assets Active Folder")
-                on(empty_space_menu)
-                ScrollArea
+                FolderSide
                 Node {
                     flex_grow: 1.0,
                     flex_basis: px(0),
                     min_width: px(0),
                     min_height: px(0),
-                    padding: UiRect::all(px(6)),
-                    overflow: Overflow::scroll_y(),
-                    align_content: AlignContent::FlexStart,
-                    flex_wrap: FlexWrap::Wrap,
-                    row_gap: px(3),
-                    column_gap: px(3),
+                    flex_direction: FlexDirection::Column,
                 }
+                Children [
+                    @toolbar::path_bar()
+                    --
+                    AssetColumn::Folder
+                    Name::new("Assets Active Folder")
+                    ScrollArea
+                    TabIndex(0)
+                    FocusIndicator
+                    folder
+                    on(click_space)
+                    on(press_key)
+                    on(drop_on_folder)
+                    Node {
+                        flex_grow: 1.0,
+                        flex_basis: px(0),
+                        min_width: px(0),
+                        min_height: px(0),
+                        padding: UiRect::all(px(SIDE_PADDING)),
+                        overflow: Overflow::scroll_y(),
+                        align_content: AlignContent::FlexStart,
+                    }
+                ]
             ]
+            --
+            @toolbar::footer()
         ]
     }
 }
 
-fn read_filter(
-    inputs: Query<(Entity, &EditableText), Changed<EditableText>>,
-    parents: Query<&ChildOf>,
-    filters: Query<(), With<AssetFilter>>,
-    mut state: ResMut<AssetBrowserState>,
-) {
-    for (input, text) in &inputs {
-        if parents
-            .iter_ancestors(input)
-            .any(|parent| filters.contains(parent))
-        {
-            let filter = text.value().to_string().trim().to_lowercase();
-            if state.filter != filter {
-                state.filter = filter;
-                state.limits.clear();
-            }
-        }
+const SIDE_PADDING: f32 = 6.0;
+
+/// The right part of the panel.
+#[derive(Component, Clone, Default)]
+struct FolderSide;
+
+/// Sets the display of a node, and returns whether it is shown.
+fn display(node: &mut Mut<Node>, shown: bool) -> bool {
+    let display = if shown { Display::Flex } else { Display::None };
+    if node.display != display {
+        node.display = display;
     }
+    shown
 }
 
-fn open_folder(
-    event: On<Activate>,
-    actions: Query<&OpenFolder>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut state: ResMut<AssetBrowserState>,
-) {
-    if selects_more(Some(&keys)) {
-        return;
-    }
-    let Ok(OpenFolder { folder, toggle }) = actions.get(event.entity) else {
-        return;
-    };
-    if *toggle {
-        if !state.expanded.remove(folder) {
-            state.expanded.insert(folder.clone());
-        }
-    } else {
-        state.folder = folder.clone();
-        state.expand_path(folder.clone());
-        state.limits.clear();
-    }
-}
-
-#[derive(Component, Clone)]
-struct ShowMore(Folder);
-
-/// The button after the last shown entry of a long folder.
-fn more_button(folder: &Folder, hidden: usize, indent: f32) -> Box<dyn Scene> {
-    let action = ShowMore(folder.clone());
-    let title = format!("Show more ({hidden} hidden)");
-    Box::new(bsn! {
-        Button
-        TabIndex(0)
-        action
-        Node {
-            height: px(24),
-            flex_shrink: 0.0,
-            margin: UiRect::left(px(indent)),
-            padding: UiRect::horizontal(px(8)),
-            align_items: AlignItems::Center,
-            border_radius: BorderRadius::all(px(4)),
-        }
-        BackgroundColor(colors::ITEM_BG)
-        HoverBackground { normal: colors::ITEM_BG, hover: colors::ITEM_BG_ACTIVE }
-        on(show_more)
-        Children [ @label(title, ink::E6) Pickable::IGNORE ]
-    })
-}
-
-fn show_more(event: On<Activate>, buttons: Query<&ShowMore>, mut state: ResMut<AssetBrowserState>) {
-    if let Ok(ShowMore(folder)) = buttons.get(event.entity) {
-        let limit = state.limit(folder) + PAGE;
-        state.limits.insert(folder.clone(), limit);
-    }
-}
-
-fn toggle_file(
-    event: On<Activate>,
-    files: Query<&ToggleFile>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut state: ResMut<AssetBrowserState>,
-) {
-    if selects_more(Some(&keys)) {
-        return;
-    }
-    let Ok(ToggleFile(path)) = files.get(event.entity) else {
-        return;
-    };
-    if !state.expanded_files.remove(path) {
-        state.expanded_files.insert(path.clone());
-    }
-}
-
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 fn sync_browser(
     mut state: ResMut<AssetBrowserState>,
     catalog: Res<Catalog>,
+    registry: Res<AppTypeRegistry>,
     mut inspections: Inspections,
-    breadcrumbs: Single<(Entity, Option<&Children>), With<Breadcrumbs>>,
-    mut columns: Query<(
-        Entity,
-        &AssetColumn,
-        &mut Node,
-        &mut ScrollPosition,
-        Option<&Children>,
-    )>,
-    mut previous: Local<Option<(Folder, bool)>>,
+    (mut shown, rescan): (ResMut<ShownItems>, Res<Rescan>),
+    bar: Single<Entity, With<PathBar>>,
+    mut side: Single<&mut Node, (With<FolderSide>, Without<AssetColumn>)>,
+    mut columns: Query<(Entity, &AssetColumn, &mut Node, &mut ScrollPosition)>,
+    mut previous: Local<Option<(Folder, Search)>>,
     mut commands: Commands,
 ) {
     if !state.is_changed()
@@ -444,382 +615,196 @@ fn sync_browser(
     }
     if catalog.is_changed() {
         inspections.retain_files(&catalog);
+        let state = state.bypass_change_detection();
         state
             .expanded_files
             .retain(|path| catalog.contains_file(path));
     }
-    while let Some(parent) = state.folder.parent() {
-        if catalog.0.contains_key(&state.folder) {
-            break;
-        }
+    // The open folder may be gone, unless it is new and the next scan finds it.
+    while catalog.is_changed()
+        && !rescan.0
+        && !catalog.0.is_empty()
+        && !catalog.0.contains_key(&state.folder)
+        && !state.folder.is_root()
+        && let Some(parent) = state.folder.parent()
+    {
         state.folder = parent;
     }
 
-    let show_folder = state.shows_column(AssetColumn::ActiveFolder);
-    let folder_changed = previous
-        .as_ref()
-        .is_none_or(|(folder, _)| *folder != state.folder);
-    let current = (state.folder.clone(), show_folder);
-    if previous.as_ref() != Some(&current) {
-        let (crumbs, old_crumbs) = breadcrumbs.into_inner();
-        for &child in old_crumbs.into_iter().flatten() {
-            commands.entity(child).despawn();
-        }
-        if show_folder {
-            let crumbs_list = breadcrumb_scenes(&state.folder);
-            commands
-                .entity(crumbs)
-                .apply_scene(bsn! { Children [ {crumbs_list} ] });
-        }
-        *previous = Some(current);
-    }
+    let searching = !state.search.is_empty();
+    let split = state.is_split();
+    display(&mut side, split || searching);
 
-    for (body, &column, mut node, mut scroll, old_entries) in &mut columns {
-        if column == AssetColumn::ActiveFolder && folder_changed {
-            scroll.0 = Vec2::ZERO;
-        }
-        let visible = state.shows_column(column);
-        let display = if visible {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        if node.display != display {
-            node.display = display;
-        }
-        for &child in old_entries.into_iter().flatten() {
-            commands.entity(child).despawn();
-        }
-        if !visible {
-            continue;
-        }
-        let mut scenes = Vec::new();
-        match column {
+    let crumbs = if searching {
+        toolbar::scopes(&state, &catalog)
+    } else {
+        toolbar::breadcrumbs(&state.folder)
+    };
+    commands
+        .entity(*bar)
+        .despawn_related::<Children>()
+        .apply_scene(bsn! { Children [ {crumbs} ] });
+
+    let current = (state.folder.clone(), state.search.clone());
+    let other_folder = previous.as_ref() != Some(&current);
+    *previous = Some(current);
+    for (body, &column, mut node, mut scroll) in &mut columns {
+        let (visible, lines, look) = match column {
             AssetColumn::Tree => {
-                let (width, max_width, border) = if show_folder {
-                    (percent(30), px(280), px(1))
+                let visible = split || !searching;
+                let (width, border) = if split {
+                    (percent(30), px(1))
                 } else {
-                    (percent(100), Val::Auto, px(0))
+                    (percent(100), px(0))
                 };
                 if node.width != width {
                     node.width = width;
-                    node.max_width = max_width;
                     node.border.right = border;
                 }
-                tree_rows(
-                    &Folder::Sources,
-                    &state,
-                    &catalog,
-                    &mut inspections,
-                    0,
-                    &mut scenes,
-                );
+                let lines = if visible {
+                    items::tree(&state, &catalog, &mut inspections)
+                } else {
+                    Vec::new()
+                };
+                (display(&mut node, visible), lines, Look::Row)
             }
-            AssetColumn::ActiveFolder => {
-                folder_tiles(&state, &catalog, &mut inspections, &mut scenes)
+            AssetColumn::Folder => {
+                if other_folder && state.reveal.is_none() {
+                    scroll.0 = Vec2::ZERO;
+                }
+                let lines = if searching {
+                    let types = FileTypes::read(&registry.read());
+                    let hide = state.view.hide_embedded;
+                    let found =
+                        search::find(&state.search, hide, &catalog, &types, &mut inspections);
+                    let mut lines =
+                        items::page(found.items, &Folder::Sources, &state, &mut inspections);
+                    if found.reading {
+                        lines.push(Line::Message("Reading files…".into(), 0));
+                    } else if lines.is_empty() {
+                        lines.push(Line::Message("No matching assets".into(), 0));
+                    }
+                    lines
+                } else if split {
+                    let mut lines = items::open_folder(&state, &catalog, &mut inspections);
+                    if lines.is_empty() {
+                        lines.push(Line::Message("This folder is empty".into(), 0));
+                    }
+                    lines
+                } else {
+                    Vec::new()
+                };
+                let tile = state.view.tile().filter(|_| split);
+                shown.tiles = tile.is_some();
+                let (direction, wrap, gap) = match tile {
+                    Some(_) => (FlexDirection::Row, FlexWrap::Wrap, px(TILE_GAP)),
+                    None => (FlexDirection::Column, FlexWrap::NoWrap, px(1)),
+                };
+                if node.flex_direction != direction || node.row_gap != gap {
+                    node.flex_direction = direction;
+                    node.flex_wrap = wrap;
+                    node.row_gap = gap;
+                    node.column_gap = gap;
+                }
+                // Dropping next to the tiles means the open folder.
+                let target = state.folder.editable().filter(|_| split && !searching);
+                match target {
+                    Some(folder) => commands.entity(body).insert(FolderTarget(folder)),
+                    None => commands.entity(body).remove::<FolderTarget>(),
+                };
+                (true, lines, tile.map_or(Look::Row, Look::Tile))
             }
-        }
-        if scenes.is_empty() {
-            let message = if state.filter.is_empty() {
-                "This folder is empty"
-            } else {
-                "No matching assets"
-            };
-            scenes.push(Box::new(label(message, ink::DIM)));
-        }
-        commands
-            .entity(body)
-            .apply_scene(bsn! { Children [ {scenes} ] });
-    }
-}
-
-fn breadcrumb_scenes(path_end: &Folder) -> Vec<Box<dyn Scene>> {
-    let mut path = vec![path_end.clone()];
-    while let Some(parent) = path.last().and_then(Folder::parent) {
-        path.push(parent);
-    }
-    let mut scenes: Vec<Box<dyn Scene>> = Vec::new();
-    for (index, folder) in path.into_iter().rev().enumerate() {
-        if index > 0 {
-            scenes.push(Box::new(label(" / ", ink::DIM)));
-        }
-        let name = folder.name();
-        let color = if &folder == path_end {
-            ink::EBEB
-        } else {
-            ink::C8C8
         };
-        scenes.push(Box::new(bsn! {
-            @folder_button(folder, false)
-            Node {
-                height: px(24),
-                padding: UiRect::horizontal(px(4)),
-                flex_shrink: 0.0,
-                align_items: AlignItems::Center,
-                border_radius: BorderRadius::all(px(4)),
-            }
-            Children [ @label(name, color) Pickable::IGNORE ]
-        }));
-    }
-    scenes
-}
-
-fn listing<'a>(catalog: &'a Catalog, folder: &Folder) -> Result<&'a [Entry], &'static str> {
-    match catalog.0.get(folder) {
-        Some(Ok(entries)) => Ok(entries),
-        Some(Err(message)) => Err(message),
-        None => Err("Loading assets…"),
+        shown.set(column, &lines);
+        let view = View {
+            state: &state,
+            column,
+            look,
+        };
+        let scenes: Vec<_> = lines
+            .into_iter()
+            .map(|line| view.line(line, &mut inspections))
+            .collect();
+        let mut body = commands.entity(body);
+        body.despawn_related::<Children>();
+        if visible {
+            body.apply_scene(bsn! { Children [ {scenes} ] });
+        }
     }
 }
 
-fn tree_rows(
-    folder: &Folder,
-    state: &AssetBrowserState,
-    catalog: &Catalog,
-    inspections: &mut Inspections,
-    depth: usize,
-    scenes: &mut Vec<Box<dyn Scene>>,
+/// Scrolls to an entry once it has a place.
+fn reveal(
+    mut state: ResMut<AssetBrowserState>,
+    items: Query<(Entity, &BrowserItem, &ComputedNode)>,
+    mut commands: Commands,
 ) {
-    let filtering = !state.filter.is_empty();
-    let entries = match listing(catalog, folder) {
-        Ok(entries) => entries,
-        Err(message) => {
-            if !filtering {
-                let indent = depth as f32 * 16.0 + 6.0;
-                scenes.push(Box::new(bsn! {
-                    @label(message, ink::DIM)
-                    Node { padding: UiRect::left(px(indent)), flex_shrink: 0.0 }
-                }));
-            }
-            return;
-        }
+    let Some(key) = &state.reveal else {
+        return;
     };
-    let parent = folder;
-    let limit = state.limit(parent);
-    let mut shown = 0;
-    for (position, entry) in entries.iter().enumerate() {
-        if shown == limit {
-            let hidden = entries.len() - position;
-            scenes.push(more_button(parent, hidden, depth as f32 * 16.0 + 6.0));
-            break;
+    let wanted = match key {
+        // The tree shows the folder too, where it may be out of view.
+        Key::Favorite(_) => AssetColumn::Tree,
+        _ if state.is_split() && !matches!(key, Key::Folder(folder) if *folder == state.folder) => {
+            AssetColumn::Folder
         }
-        let folder = entry.folder();
-        let matches = !filtering || entry.name.to_lowercase().contains(&state.filter);
-        if !matches && folder.is_none() {
+        _ => AssetColumn::Tree,
+    };
+    let found = items
+        .iter()
+        .filter(|(_, item, node)| item.key == *key && node.size().y > 0.0)
+        .max_by_key(|(_, item, _)| item.column == wanted);
+    if let Some((entity, _, _)) = found {
+        commands.trigger(ScrollIntoView { entity });
+        state.bypass_change_detection().reveal = None;
+    }
+}
+
+/// How many tiles are next to each other, for the arrow keys.
+fn count_columns(
+    state: Res<AssetBrowserState>,
+    nodes: Query<(&AssetColumn, &ComputedNode)>,
+    mut shown: ResMut<ShownItems>,
+) {
+    let Some(size) = state.view.tile() else {
+        return;
+    };
+    for (column, node) in &nodes {
+        if *column == AssetColumn::Folder {
+            let width = node.size().x * node.inverse_scale_factor - 2.0 * SIDE_PADDING;
+            let tile = view::tile_width(size) + TILE_GAP;
+            shown.columns = ((width + TILE_GAP) / tile).max(1.0) as usize;
+        }
+    }
+}
+
+/// A column has the focus as a whole, so screen readers need to know which entry is meant.
+fn point_at_current(
+    mut columns: Query<(&AssetColumn, &mut AccessibilityNode), Without<BrowserItem>>,
+    items: Query<(Entity, &BrowserItem)>,
+    marks: Res<MarkedAssets>,
+) {
+    for (column, mut node) in &mut columns {
+        let current = marks.current().filter(|_| marks.column() == *column);
+        let item = current.and_then(|key| {
+            items
+                .iter()
+                .find(|(_, item)| item.column == *column && item.key == *key)
+        });
+        let item = item.map(|(entity, _)| NodeId(entity.to_bits()));
+        if node.active_descendant() == item {
             continue;
         }
-        let index = scenes.len();
-        let active = folder == Some(&state.folder);
-        let file = entry.asset_path();
-        let details = file.and_then(|path| inspections.get(path));
-        let expanded = if let Some(folder) = folder {
-            Some(filtering || state.expanded.contains(folder))
-        } else {
-            details
-                .filter(|details| !details.labels.is_empty())
-                .zip(file)
-                .map(|(_, path)| state.expanded_files.contains(path))
-        };
-        let root_type = details.map(|details| details.root_type);
-        scenes.push(Box::new(tree_row(
-            entry, active, depth, expanded, matches, root_type,
-        )));
-        if expanded == Some(true) {
-            if let Some(folder) = folder {
-                tree_rows(folder, state, catalog, inspections, depth + 1, scenes);
-            } else if let Some((details, file)) = details.zip(file) {
-                for (name, kind, _) in &details.labels {
-                    let path = file.clone().with_label(name.clone());
-                    scenes.push(Box::new(label_row(depth + 1, path, kind)));
-                }
-            }
-        }
-        if !matches && scenes.len() == index + 1 {
-            scenes.pop();
-        } else {
-            shown += 1;
+        match item {
+            Some(item) => node.set_active_descendant(item),
+            None => node.clear_active_descendant(),
         }
     }
 }
 
-fn tree_row(
-    entry: &Entry,
-    active: bool,
-    depth: usize,
-    expanded: Option<bool>,
-    matches: bool,
-    root_type: Option<&'static str>,
-) -> impl Scene {
-    let button = entry_button(entry, expanded.is_some());
-    let background = if active { colors::ITEM_BG } else { Color::NONE };
-    let chevron = if expanded == Some(true) {
-        icons::CHEVRON_DOWN
-    } else {
-        icons::CHEVRON_RIGHT
-    };
-    let left = depth as f32 * 16.0 + 6.0;
-    let color = if matches { ink::E6 } else { ink::DIM };
-    let name = entry.name.clone();
-    let icon = asset_icon(entry, false);
-    let chevron_visibility = if expanded.is_some() {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    };
-    let disclosure: Box<dyn Scene> = if let Some(folder) = entry.folder() {
-        let toggle = folder_button(folder.clone(), true);
-        Box::new(bsn! {
-            @{toggle}
-            Node { width: px(15), height: px(15), flex_shrink: 0.0 }
-            Children [ @icon_sq(chevron, 15.0, ink::C8C8) Pickable::IGNORE ]
-        })
-    } else {
-        Box::new(bsn! {
-            @icon_sq(chevron, 15.0, ink::C8C8) chevron_visibility Pickable::IGNORE
-        })
-    };
-    let type_label = root_type.map(|kind| bsn! { @label(kind, ink::DIM) Pickable::IGNORE });
-    bsn! {
-        @{button}
-        Node {
-            height: px(24),
-            flex_shrink: 0.0,
-            padding: UiRect { left: px(left), right: px(6) },
-            column_gap: px(5),
-            align_items: AlignItems::Center,
-            border_radius: BorderRadius::all(px(5)),
-            overflow: Overflow::clip(),
-        }
-        BackgroundColor(background)
-        HoverBackground { normal: background, hover: colors::ITEM_BG_ACTIVE }
-        Children [
-            @{disclosure}
-            --
-            @icon_sq(icon, 15.0, color) Pickable::IGNORE
-            --
-            @label(name, color) Pickable::IGNORE
-            Node { flex_grow: 1.0, min_width: px(0), overflow: Overflow::clip() }
-            --
-            @{type_label}
-        ]
-    }
-}
-
-fn label_target(path: AssetPath<'static>, kind: &str) -> Box<dyn Scene> {
-    if kind == "WorldAsset" {
-        let asset = SceneAsset::World(path.clone());
-        let target = AssetTarget(path);
-        Box::new(
-            bsn! { asset target @crate::ui::accessibility::clickable() on(select_asset) on(asset_menu) },
-        )
-    } else if kind == "StandardMaterial" {
-        let target = AssetTarget(path);
-        Box::new(bsn! { Button TabIndex(0) target MaterialEntry on(activate_asset) on(asset_menu) })
-    } else {
-        let target = AssetTarget(path);
-        Box::new(bsn! { Button TabIndex(0) target on(activate_asset) on(asset_menu) })
-    }
-}
-
-fn label_row(depth: usize, path: AssetPath<'static>, kind: &'static str) -> impl Scene {
-    let name = format!("#{}", path.label().unwrap_or_default());
-    let target = label_target(path, kind);
-    let left = depth as f32 * 16.0 + 46.0;
-    bsn! {
-        Node {
-            min_height: px(24),
-            flex_shrink: 0.0,
-            padding: UiRect { left: px(left), right: px(6) },
-            align_items: AlignItems::Center,
-            column_gap: px(5),
-        }
-        @{target}
-        HoverBackground { normal: Color::NONE, hover: colors::ITEM_BG_ACTIVE }
-        Children [
-            @label(name, ink::E6)
-            TextLayout { linebreak: LineBreak::WordOrCharacter }
-            Node { flex_grow: 1.0, min_width: px(0) }
-            Pickable::IGNORE
-            --
-            @label(kind, ink::DIM) Pickable::IGNORE
-        ]
-    }
-}
-
-fn folder_tiles(
-    state: &AssetBrowserState,
-    catalog: &Catalog,
-    inspections: &mut Inspections,
-    scenes: &mut Vec<Box<dyn Scene>>,
-) {
-    let entries = match listing(catalog, &state.folder) {
-        Ok(entries) => entries,
-        Err(message) => {
-            scenes.push(Box::new(label(message, ink::DIM)));
-            return;
-        }
-    };
-    let entries: Vec<_> = entries
-        .iter()
-        .filter(|entry| {
-            state.filter.is_empty() || entry.name.to_lowercase().contains(&state.filter)
-        })
-        .collect();
-    let limit = state.limit(&state.folder);
-    for &entry in entries.iter().take(limit) {
-        let file = entry.asset_path();
-        let details = file.and_then(|path| inspections.get(path));
-        let icon = asset_icon(entry, true);
-        let image = details
-            .and_then(|details| Some((details.tile_thumbnail.clone()?, details.dimensions?)));
-        let art = match (
-            image,
-            file.zip(details)
-                .and_then(|(path, details)| thumbnail_slot(path, details)),
-        ) {
-            (Some((image, size)), _) => image_art(image, size),
-            (None, Some(slot)) => rendered_art(icon, slot),
-            (None, None) => icon_art(icon),
-        };
-        let details = details.filter(|details| !details.labels.is_empty());
-        let expanded = details
-            .zip(file)
-            .map(|(_, path)| state.expanded_files.contains(path));
-        let button = entry_button(entry, expanded.is_some());
-        let root = tile(entry.name.clone(), art, button, expanded, None);
-        if let Some((details, file)) = details.zip(file).filter(|_| expanded == Some(true)) {
-            let children: Vec<Box<dyn Scene>> = details
-                .labels
-                .iter()
-                .map(|(name, kind, _)| {
-                    let path = file.clone().with_label(name.clone());
-                    let child = tile(
-                        format!("#{name}"),
-                        match label_subject(kind) {
-                            Some(subject) => {
-                                let path = file.clone().with_label(name.clone());
-                                rendered_art(
-                                    labeled_asset_icon(kind),
-                                    ThumbnailSlot { path, subject },
-                                )
-                            }
-                            None => icon_art(labeled_asset_icon(kind)),
-                        },
-                        Some(label_target(path, kind)),
-                        None,
-                        Some(kind),
-                    );
-                    Box::new(child) as Box<dyn Scene>
-                })
-                .collect();
-            scenes.push(Box::new(expanded_tiles(root, children)));
-        } else {
-            scenes.push(Box::new(root));
-        }
-    }
-    if entries.len() > limit {
-        scenes.push(more_button(&state.folder, entries.len() - limit, 0.0));
-    }
+/// Whether one of the columns has the focus.
+pub(super) fn has_focus(focus: &InputFocus, columns: &Query<(), With<AssetColumn>>) -> bool {
+    focus.get().is_some_and(|entity| columns.contains(entity))
 }
 
 /// Opens the `many` folder of the project's assets, for the benchmark.
@@ -827,94 +812,39 @@ pub(crate) fn show_project_assets(world: &mut World) {
     show_folder(world, RootPath::new(PROJECT_ASSET_SOURCE, "many"));
 }
 
+/// A panel with nothing selected that has the focus.
+#[cfg(test)]
+pub(crate) fn spawn_focused_assets_panel(world: &mut World) -> Entity {
+    world.init_resource::<crate::dialog::Dialogs>();
+    world.init_resource::<MarkedAssets>();
+    world.init_resource::<super::inspector::AssetSelection>();
+    let panel = world.spawn(AssetColumn::Folder).id();
+    let cause = bevy::input_focus::FocusCause::Navigated;
+    world.resource_mut::<InputFocus>().set(panel, cause);
+    panel
+}
+
 pub(super) fn show_folder(world: &mut World, folder: RootPath) {
-    let folder = Folder::Asset(Source::from_name(&folder.root), folder.path);
-    if world.resource::<AssetBrowserState>().folder == folder {
-        return;
+    let folder = Folder::from(folder);
+    if world.resource::<AssetBrowserState>().folder != folder {
+        world.resource_mut::<AssetBrowserState>().show(folder);
     }
+}
+
+/// Selects a new file or folder, and lets the user type its name.
+pub(super) fn show_new(world: &mut World, key: Key) {
+    world.resource_mut::<Rescan>().0 = true;
+    show_in_panel(world, &key);
+    let split = world.resource::<AssetBrowserState>().is_split();
+    let column = if split {
+        AssetColumn::Folder
+    } else {
+        AssetColumn::Tree
+    };
+    keys::select(world, column, &key, Select::Only);
     let mut state = world.resource_mut::<AssetBrowserState>();
-    state.expand_path(folder.clone());
-    state.folder = folder;
-}
-
-fn folder_button(folder: Folder, toggle: bool) -> impl Scene {
-    let target = folder.editable().map(|path| {
-        let target = FolderTarget(path);
-        bsn! { target on(drop_on_folder) }
-    });
-    let action = OpenFolder { folder, toggle };
-    bsn! {
-        Button
-        TabIndex(0)
-        action
-        BackgroundColor(Color::NONE)
-        HoverBackground { normal: Color::NONE, hover: colors::ITEM_BG }
-        on(open_folder)
-        @{target}
-    }
-}
-
-/// The file or folder of the project that an entry stands for.
-fn browser_item(entry: &Entry) -> Option<BrowserItem> {
-    let (path, folder) = match &entry.kind {
-        EntryKind::Folder(folder) => (folder.editable()?, true),
-        EntryKind::File(path) => {
-            let source = path
-                .source()
-                .as_str()
-                .filter(|source| *source != EMBEDDED)?;
-            (RootPath::new(source, path.path()), false)
-        }
-    };
-    // The asset folders themselves stay where they are.
-    (path.path != Path::new("")).then_some(BrowserItem { path, folder })
-}
-
-fn entry_button(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
-    let button = entry_action(entry, expandable)?;
-    let Some(item) = browser_item(entry) else {
-        return Some(button);
-    };
-    Some(Box::new(
-        bsn! { @{button} item on(mark_item) on(folder_menu) },
-    ))
-}
-
-fn entry_action(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {
-    match &entry.kind {
-        EntryKind::Folder(folder) => Some(Box::new(folder_button(folder.clone(), false))),
-        EntryKind::File(path) if crate::project_assets::is_scene(path.path()) => {
-            let asset = SceneAsset::Dynamic(path.clone());
-            let path = AssetTarget(path.clone());
-            Some(Box::new(
-                bsn! { asset path @crate::ui::accessibility::clickable() on(open_scene_asset) on(select_asset) on(asset_menu) },
-            ))
-        }
-        EntryKind::File(path) if is_material(path.path()) => {
-            let path = AssetTarget(path.clone());
-            Some(Box::new(bsn! {
-                Button TabIndex(0) path MaterialEntry on(activate_asset) on(asset_menu)
-            }))
-        }
-        EntryKind::File(path) if expandable => {
-            let action = ToggleFile(path.clone());
-            let path = AssetTarget(path.clone());
-            Some(Box::new(bsn! {
-                Button
-                TabIndex(0)
-                action
-                path
-                on(activate_asset) on(asset_menu)
-                on(toggle_file)
-            }))
-        }
-        EntryKind::File(path) => {
-            let path = AssetTarget(path.clone());
-            Some(Box::new(
-                bsn! { Button TabIndex(0) path on(activate_asset) on(asset_menu) },
-            ))
-        }
-    }
+    state.reveal = Some(key.clone());
+    state.renaming = Some(key);
 }
 
 pub(super) fn is_image(path: &AssetPath) -> bool {
@@ -934,187 +864,3 @@ pub(super) fn is_image(path: &AssetPath) -> bool {
 /// Marks entries that can be dropped on an object to give it the material.
 #[derive(Component, Clone, Default)]
 pub(super) struct MaterialEntry;
-
-fn open_scene_asset(event: On<PointerClick>, assets: Query<&SceneAsset>, mut commands: Commands) {
-    if event.button == PointerButton::Primary
-        && event.count == 2
-        && let Ok(SceneAsset::Dynamic(path)) = assets.get(event.entity)
-    {
-        let path = path.clone();
-        commands.queue(move |world: &mut World| {
-            if let Some(file) = scene_asset_file(world, &path) {
-                open_tab(world, &file);
-            }
-        });
-    }
-}
-
-fn expanded_tiles(root: impl Scene, children: Vec<Box<dyn Scene>>) -> impl Scene {
-    bsn! {
-        Node {
-            width: percent(100),
-            flex_shrink: 0.0,
-            flex_wrap: FlexWrap::Wrap,
-            row_gap: px(3),
-            column_gap: px(3),
-            border_radius: BorderRadius::all(px(5)),
-        }
-        BackgroundColor(colors::WINDOW_BG)
-        Children [
-            @{root}
-            --
-            {children}
-        ]
-    }
-}
-
-fn icon_art(icon: &'static str) -> Box<dyn Scene> {
-    Box::new(bsn! { @icon_sq(icon, 30.0, ink::C8C8) Pickable::IGNORE })
-}
-
-fn image_art(image: Handle<Image>, size: UVec2) -> Box<dyn Scene> {
-    let scale = (TILE_THUMBNAIL as f32 / size.max_element() as f32).min(1.0);
-    let width = px(size.x as f32 * scale);
-    let height = px(size.y as f32 * scale);
-    Box::new(bsn! {
-        ImageNode { image: {image} }
-        Node { width, height, flex_shrink: 0.0 }
-        Pickable::IGNORE
-    })
-}
-
-/// An icon that a picture replaces once it is rendered.
-fn rendered_art(icon: &'static str, slot: ThumbnailSlot) -> Box<dyn Scene> {
-    let icon = icon_art(icon);
-    let size = px(TILE_THUMBNAIL as f32);
-    Box::new(bsn! {
-        slot
-        Node {
-            width: size,
-            height: size,
-            flex_shrink: 0.0,
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-        }
-        Pickable::IGNORE
-        Children [ @{icon} ]
-    })
-}
-
-/// What to render for a file, if there is something to see.
-fn thumbnail_slot(
-    path: &AssetPath<'static>,
-    details: &inspection::FileLabels,
-) -> Option<ThumbnailSlot> {
-    let kind = details.root_type_id;
-    let (path, subject) = if let Some(scene) = &details.preview_scene {
-        (scene.clone(), Subject::Model)
-    } else if kind == TypeId::of::<StandardMaterial>() {
-        (path.clone(), Subject::Material)
-    } else if kind == TypeId::of::<Mesh>() {
-        (path.clone(), Subject::Mesh)
-    } else if kind == TypeId::of::<DynamicWorld>() {
-        (path.clone(), Subject::Scene)
-    } else {
-        return None;
-    };
-    Some(ThumbnailSlot { path, subject })
-}
-
-fn label_subject(kind: &str) -> Option<Subject> {
-    match kind {
-        "WorldAsset" => Some(Subject::Model),
-        "StandardMaterial" => Some(Subject::Material),
-        _ => None,
-    }
-}
-
-fn tile(
-    name: String,
-    art: Box<dyn Scene>,
-    button: Option<Box<dyn Scene>>,
-    expanded: Option<bool>,
-    kind: Option<&'static str>,
-) -> impl Scene {
-    let background = if expanded == Some(true) {
-        colors::ITEM_BG
-    } else {
-        Color::NONE
-    };
-    let hover = button.as_ref().map(|_| {
-        bsn! { HoverBackground { normal: background, hover: colors::ITEM_BG_ACTIVE } }
-    });
-    let chevron = expanded.map(|expanded| {
-        let icon = if expanded {
-            icons::CHEVRON_DOWN
-        } else {
-            icons::CHEVRON_RIGHT
-        };
-        bsn! {
-            @icon_sq(icon, 15.0, ink::C8C8)
-            Node { position_type: PositionType::Absolute, top: px(13), right: px(5) }
-            Pickable::IGNORE
-        }
-    });
-    let type_label = kind.map(|kind| bsn! { @label(kind, ink::DIM) Pickable::IGNORE });
-    bsn! {
-        @{button}
-        @{hover}
-        Node {
-            width: px(108),
-            max_width: percent(100),
-            height: px(88),
-            flex_shrink: 0.0,
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            row_gap: px(3),
-            padding: UiRect::all(px(5)),
-            border_radius: BorderRadius::all(px(5)),
-            overflow: Overflow::clip(),
-        }
-        BackgroundColor(background)
-        Children [
-            @{art}
-            --
-            @label(name, ink::C8C8)
-            TextLayout { linebreak: LineBreak::WordOrCharacter, justify: Justify::Center }
-            Node { max_width: percent(100), overflow: Overflow::clip() }
-            Pickable::IGNORE
-            --
-            @{type_label}
-            --
-            @{chevron}
-        ]
-    }
-}
-
-fn labeled_asset_icon(kind: &str) -> &'static str {
-    match kind {
-        "WorldAsset" => icons::SQUARES_OVERLAPPING,
-        "Mesh" | "GltfMesh" => icons::BOX,
-        "Image" => icons::FILE_IMAGE,
-        "StandardMaterial" | "GltfMaterial" => icons::CIRCLE_FILLED,
-        _ => icons::FILE,
-    }
-}
-
-fn asset_icon(entry: &Entry, large: bool) -> &'static str {
-    if entry.folder().is_some() {
-        return icons::FOLDER_FILLED;
-    }
-    if is_material(Path::new(&entry.name)) {
-        return icons::CIRCLE_FILLED;
-    }
-    if is_shape(Path::new(&entry.name)) {
-        return if large { icons::BOX_LARGE } else { icons::BOX };
-    }
-    match Path::new(&entry.name)
-        .extension()
-        .and_then(|ext| ext.to_str())
-    {
-        Some("gltf" | "glb") if large => icons::BOX_LARGE,
-        Some("gltf" | "glb") => icons::BOX,
-        Some("png" | "jpg" | "jpeg" | "svg" | "webp" | "ktx2") => icons::FILE_IMAGE,
-        _ => icons::FILE,
-    }
-}

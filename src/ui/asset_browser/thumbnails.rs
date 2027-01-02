@@ -15,8 +15,8 @@ use crate::ui::inspector::{Shape, Stage, sphere_mesh};
 
 /// One layer for each picture that is rendered at the same time.
 const LAYERS: std::ops::Range<usize> = 56..60;
-/// Twice the size on a tile, for displays with scaling.
-const SIZE: u32 = 2 * super::TILE_THUMBNAIL;
+/// Enough for the largest tiles.
+const SIZE: u32 = 192;
 /// Shaders compile in the background, and what needs them is missing until then.
 const FRAMES: u32 = 45;
 /// Scenes linked inside other scenes, to stop at one that contains itself.

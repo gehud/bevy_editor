@@ -131,6 +131,11 @@ pub(super) fn update(world: &mut World) {
 
 /// Opens a folder in the file manager of the system.
 fn show_folder(folder: &Path) -> ProjectResult<()> {
+    open_file(folder)
+}
+
+/// Opens a file in the program that the system has for it.
+pub(super) fn open_file(file: &Path) -> ProjectResult<()> {
     let program = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -138,6 +143,7 @@ fn show_folder(folder: &Path) -> ProjectResult<()> {
     } else {
         "xdg-open"
     };
-    Command::new(program).arg(folder).spawn()?;
+    let mut child = Command::new(program).arg(file).spawn()?;
+    std::thread::spawn(move || child.wait());
     Ok(())
 }

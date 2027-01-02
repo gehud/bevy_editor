@@ -72,8 +72,16 @@ use style::colors;
 
 pub(crate) use accessibility::{focus_menu_bar, focus_next_panel};
 pub(crate) use animator::delete as delete_animator_part;
-pub(crate) use asset_browser::{register_asset_inspection_source, show_project_assets};
-pub(crate) use asset_files::{delete_assets, mark, move_assets, new_folder, rename_asset};
+#[cfg(test)]
+pub(crate) use asset_browser::spawn_focused_assets_panel;
+pub(crate) use asset_browser::{
+    AssetBrowserState, AssetsView, press_assets_key, register_asset_inspection_source,
+    show_project_assets,
+};
+pub(crate) use asset_files::{
+    add_favorite, delete_assets, duplicate_assets, mark, move_assets, new_folder, rename_asset,
+    show_asset_folder,
+};
 pub(crate) use asset_uses::{find_uses, report_assets};
 pub(crate) use context_menu::open_for_selection as open_context_menu;
 pub(crate) use export::{Export, open as open_export};
@@ -363,13 +371,13 @@ impl Plugin for EditorUiPlugin {
                         hierarchy::read_scene_tree_filter,
                         RootOrder::sync,
                         hierarchy::sync_scene_tree,
-                        hierarchy::init_rename_fields,
+                        widgets::init_rename_fields,
                     )
                         .chain(),
                     (
                         inspector::cancel_lost_field_preview,
                         inspector::read_inspector_filter,
-                        asset_files::finish,
+                        (asset_files::finish, asset_files::finish_copies),
                         inspector::import_dropped_files,
                         inspector::finish_source_import,
                         inspector::sync_import_settings,

@@ -9,7 +9,8 @@ use bevy::{
 };
 
 use crate::ui::{
-    asset_browser::{AssetBrowserState, AssetColumn},
+    asset_browser::{AssetBrowserState, Layout},
+    context_menu::menu_item,
     panels::Panels,
     widgets::{PopupMenu, scroll_to_focused_item, show_popup_menu},
 };
@@ -27,9 +28,6 @@ pub(super) struct AddTabButton(pub NodeId);
 
 #[derive(Component, Clone, Default)]
 pub(super) struct AssetsOptionsButton;
-
-#[derive(Component, Clone, Copy)]
-struct ToggleAssetColumn(AssetColumn);
 
 #[derive(Component, Clone)]
 struct AddTab {
@@ -129,26 +127,19 @@ pub(super) fn open_assets_options(
         return;
     };
     let items = [
-        (AssetColumn::Tree, "Tree"),
-        (AssetColumn::ActiveFolder, "Active Folder"),
+        (Layout::OneColumn, "One Column"),
+        (Layout::TwoColumns, "Two Columns"),
     ]
     .into_iter()
-    .map(|(column, title)| {
-        let title = if browser.shows_column(column) {
-            format!("✓  {title}")
+    .map(|(layout, title)| {
+        let mark = if browser.layout() == layout {
+            "✓  "
         } else {
-            format!("    {title}")
+            "    "
         };
-        let action = ToggleAssetColumn(column);
-        let disabled = (!browser.can_toggle_column(column)).then_some(bsn! { InteractionDisabled });
-        Box::new(bsn! {
-            @FeathersMenuItem {
-                @caption: bsn! { @caption(title) Pickable::IGNORE }
-            }
-            action
-            @{disabled}
-            on(toggle_asset_column)
-        }) as Box<dyn Scene>
+        menu_item(format!("{mark}{title}"), true, move |world| {
+            world.resource_mut::<AssetBrowserState>().set_layout(layout);
+        })
     })
     .collect();
     let anchor = Rect::from_center_size(
@@ -156,16 +147,6 @@ pub(super) fn open_assets_options(
         node.size() * node.inverse_scale_factor,
     );
     show_popup_menu("Dock Tab Menu", anchor, *root, &menus, items, &mut commands);
-}
-
-fn toggle_asset_column(
-    activate: On<Activate>,
-    items: Query<&ToggleAssetColumn>,
-    mut browser: ResMut<AssetBrowserState>,
-) {
-    if let Ok(&ToggleAssetColumn(column)) = items.get(activate.entity) {
-        browser.toggle_column(column);
-    }
 }
 
 fn close_tab(activate: On<Activate>, items: Query<&CloseTab>, mut layout: ResMut<DockLayout>) {

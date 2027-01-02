@@ -20,8 +20,8 @@ use bevy_editor_runtime::processing::Processing;
 
 use crate::{ProjectRoot, project::PROJECT_ASSET_SOURCE, project_assets::RootPath};
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum Source {
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(in crate::ui) enum Source {
     Project,
     Embedded,
     Named(String),
@@ -46,15 +46,66 @@ impl Source {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum Folder {
+#[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(in crate::ui) enum Folder {
     #[default]
     Sources,
     Asset(Source, PathBuf),
 }
 
+impl From<RootPath> for Folder {
+    fn from(folder: RootPath) -> Self {
+        Self::Asset(Source::from_name(&folder.root), folder.path)
+    }
+}
+
+/// How a folder is written in a file: `project://models`.
+impl std::fmt::Display for Folder {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sources => Ok(()),
+            Self::Asset(source, path) => {
+                let path = crate::project_assets::asset_path(path);
+                write!(formatter, "{}://{path}", source.name())
+            }
+        }
+    }
+}
+
 impl Folder {
-    pub(super) fn name(&self) -> String {
+    /// Reads what `Display` writes.
+    pub(super) fn parse(text: &str) -> Self {
+        match text.split_once("://") {
+            Some((source, path)) => Self::Asset(Source::from_name(source), path.into()),
+            None => Self::Sources,
+        }
+    }
+
+    pub(super) fn project() -> Self {
+        Self::Asset(Source::Project, PathBuf::new())
+    }
+
+    pub(super) fn is_embedded(&self) -> bool {
+        matches!(self, Self::Asset(Source::Embedded, _))
+    }
+
+    /// Whether this is an asset folder itself, not a folder in one.
+    pub(super) fn is_root(&self) -> bool {
+        matches!(self, Self::Asset(_, path) if path.as_os_str().is_empty())
+    }
+
+    /// Whether another folder is this one, or is in it.
+    pub(super) fn contains(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Sources, _) => true,
+            (Self::Asset(source, path), Self::Asset(other, inside)) => {
+                source == other && inside.starts_with(path)
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::ui) fn name(&self) -> String {
         match self {
             Self::Sources => "Assets".into(),
             Self::Asset(source, path) => path.file_name().map_or_else(
@@ -65,7 +116,7 @@ impl Folder {
     }
 
     /// The place of a folder that can be changed: one that is not embedded in the editor.
-    pub(super) fn editable(&self) -> Option<RootPath> {
+    pub(in crate::ui) fn editable(&self) -> Option<RootPath> {
         match self {
             Self::Sources | Self::Asset(Source::Embedded, _) => None,
             Self::Asset(source, path) => Some(RootPath::new(source.name(), path.clone())),
@@ -161,6 +212,10 @@ impl Catalog {
     }
 }
 
+/// Set after the editor has changed files itself, to show them at once.
+#[derive(Resource, Default)]
+pub(in crate::ui) struct Rescan(pub bool);
+
 #[derive(Default)]
 pub(super) struct Scan {
     project_assets: BTreeMap<Source, PathBuf>,
@@ -188,6 +243,7 @@ pub(super) fn refresh_catalog(
     mut catalog: ResMut<Catalog>,
     mut thumbnails: ResMut<super::Thumbnails>,
     processing: Option<Res<Processing>>,
+    mut rescan: ResMut<Rescan>,
     mut commands: Commands,
 ) {
     for path in processing
@@ -265,6 +321,10 @@ pub(super) fn refresh_catalog(
         scan.task = None;
     }
     let now = Instant::now();
+    // A scan that runs already may have passed the folder before the change.
+    if scan.task.is_none() && std::mem::take(&mut rescan.bypass_change_detection().0) {
+        scan.next = None;
+    }
     if scan.task.is_none() && scan.next.is_none_or(|next| now >= next) {
         let project_assets = scan.project_assets.clone();
         let server = server.clone();
@@ -303,12 +363,9 @@ async fn build_catalog(
 ) -> (Catalog, Snapshots) {
     let mut snapshots = Snapshots::new();
     let mut catalog = Catalog::default();
-    let project = Folder::Asset(Source::Project, PathBuf::new());
+    let project = Folder::project();
     let embedded = Folder::Asset(Source::Embedded, PathBuf::new());
-    let mut sources = vec![
-        Entry::directory(project.clone()),
-        Entry::directory(embedded.clone()),
-    ];
+    let mut sources = vec![Entry::directory(project.clone())];
     if !project_assets.contains_key(&Source::Project) {
         catalog.0.insert(project, Err("No project is open"));
     }
@@ -326,6 +383,7 @@ async fn build_catalog(
         scan_project(&root, &source, &mut catalog, &mut snapshot, previous);
         snapshots.insert(source, snapshot);
     }
+    sources.push(Entry::directory(embedded.clone()));
     catalog.0.insert(Folder::Sources, Ok(sources));
     if let Some((previous, _)) = previous {
         catalog.0.extend(

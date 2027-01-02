@@ -17,7 +17,8 @@ use bevy::{
 
 use super::catalog::Catalog;
 
-pub(super) const TILE_THUMBNAIL: u32 = 40;
+/// The size of the pictures for small tiles. Large ones use the picture of the Inspector.
+const TILE_THUMBNAIL: u32 = 96;
 const INSPECTION_SOURCE: &str = "editor_inspection";
 
 pub(crate) fn register_asset_inspection_source(app: &mut App) {
@@ -199,6 +200,11 @@ impl Inspections<'_, '_> {
         })
     }
 
+    /// Whether the file is loaded, or cannot be.
+    pub(super) fn is_known(&self, path: &AssetPath<'static>) -> bool {
+        self.handles.contains_key(path) && !self.pending(path)
+    }
+
     pub(super) fn get(&mut self, path: &AssetPath<'static>) -> Option<&FileLabels> {
         // Inspect files when the browser lists them, and keep the result across view changes.
         let source = path.source().as_str()?;
@@ -221,7 +227,7 @@ pub(in crate::ui) fn inspection_request(source: &str, path: &Path) -> AssetPath<
         .with_source(INSPECTION_SOURCE)
 }
 
-fn short_type(name: &str) -> &str {
+pub(super) fn short_type(name: &str) -> &str {
     let base = name.split('<').next().unwrap_or(name);
     let start = base.rfind("::").map_or(0, |separator| separator + 2);
     &name[start..]

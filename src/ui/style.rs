@@ -42,6 +42,9 @@ pub mod colors {
     /// Selection outline, active tab marker.
     pub const ACCENT: Color = palette::ACCENT; // #206EC9
 
+    /// Selected entries of a panel that has the keys.
+    pub const SELECTED: Color = hex(0x2A5286);
+
     /// Names and icons of scene instances and their contents.
     pub const INSTANCE: Color = hex(0x7FB4F2);
     /// Something that is only in the instance, not in its file.
@@ -263,6 +266,7 @@ mod tests {
     #[test]
     fn texts_are_readable_on_all_surfaces() {
         let surfaces = [colors::WINDOW_BG, colors::PANE_BG, colors::ITEM_BG];
+        assert!(contrast(ink::DDD, colors::SELECTED) >= 4.5);
         let texts = [
             ink::E6,
             ink::DDD,

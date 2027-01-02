@@ -1,7 +1,12 @@
 //! Right-click menus made of the editor's commands.
 
 use bevy::{
-    ecs::system::SystemState, picking::events::PointerClick, prelude::*, ui::UiGlobalTransform,
+    ecs::system::SystemState,
+    feathers::{controls::FeathersMenuItem, display::caption},
+    picking::events::PointerClick,
+    prelude::*,
+    ui::{InteractionDisabled, UiGlobalTransform},
+    ui_widgets::Activate,
 };
 
 use crate::{
@@ -14,7 +19,7 @@ use super::{
     dock::DockRoot,
     hierarchy::RowEntity,
     title_bar::command_item,
-    widgets::{PopupMenu, show_popup_menu},
+    widgets::{PopupMenu, scroll_to_focused_item, show_popup_menu},
 };
 
 const ENTITY: &[&str] = &[
@@ -35,17 +40,30 @@ const ENTITY: &[&str] = &[
 const SCENE: &[&str] = &["bevy.add-entity", "bevy.paste", "bevy.select-all"];
 
 pub(super) const ASSET: &[&str] = &[
+    "bevy.show-asset-folder",
     "bevy.new-variant",
     "bevy.find-asset-uses",
     "bevy.rename-asset",
+    "bevy.duplicate-asset",
     "bevy.move-asset",
     "bevy.delete-asset",
-    "bevy.new-asset-folder",
 ];
 
+/// For a folder that new files go into, because it is open.
 pub(super) const ASSET_FOLDER: &[&str] = &[
     "bevy.new-asset-folder",
+    "bevy.new-asset",
+    "bevy.add-favorite",
     "bevy.rename-asset",
+    "bevy.duplicate-asset",
+    "bevy.move-asset",
+    "bevy.delete-asset",
+];
+
+pub(super) const ASSET_FOLDER_TILE: &[&str] = &[
+    "bevy.add-favorite",
+    "bevy.rename-asset",
+    "bevy.duplicate-asset",
     "bevy.move-asset",
     "bevy.delete-asset",
 ];
@@ -54,7 +72,7 @@ pub(super) const ASSET_FOLDER: &[&str] = &[
 pub(super) const ASSETS: &[&str] = &[
     "bevy.new-asset-folder",
     "bevy.new-asset",
-    "bevy.import",
+    "bevy.import-files",
     "bevy.import-folder",
     "bevy.report-assets",
 ];
@@ -87,12 +105,39 @@ pub(super) fn open(world: &mut World, position: Vec2, ids: &[&str], place: Optio
             )
         })
         .collect();
+    open_items(world, Rect::from_corners(position, position), items);
+}
+
+/// Opens a menu next to a part of the window.
+pub(super) fn open_items(world: &mut World, anchor: Rect, items: Vec<Box<dyn Scene>>) {
     let mut state: MenuState = SystemState::new(world);
     if let Ok((root, menus, mut commands)) = state.get_mut(world) {
-        let anchor = Rect::from_corners(position, position);
         show_popup_menu("Context Menu", anchor, *root, &menus, items, &mut commands);
     }
     state.apply(world);
+}
+
+/// An item that does something which is not a command of its own.
+pub(super) fn menu_item(
+    title: impl Into<String>,
+    enabled: bool,
+    run: impl Fn(&mut World) + Send + Sync + 'static,
+) -> Box<dyn Scene> {
+    let title = title.into();
+    let disabled = (!enabled).then_some(bsn! { InteractionDisabled });
+    let run = std::sync::Arc::new(run);
+    Box::new(bsn! {
+        @FeathersMenuItem {
+            @caption: bsn! { @caption(title) Pickable::IGNORE }
+        }
+        Node { flex_shrink: 0.0 }
+        @{disabled}
+        on(move |_: On<Activate>, mut commands: Commands| {
+            let run = run.clone();
+            commands.queue(move |world: &mut World| run(world));
+        })
+        on(scroll_to_focused_item)
+    })
 }
 
 /// The menu for the selection, or for the scene if nothing is selected.

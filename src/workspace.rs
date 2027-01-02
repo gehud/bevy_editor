@@ -16,6 +16,7 @@ use crate::{
     project::{ProjectResult, ProjectSettings, save_settings},
     scene_file::{SceneDocuments, restore_tabs},
     ui::{
+        AssetBrowserState, AssetsView,
         dock::{DockLayout, SavedDock},
         panels::Panels,
     },
@@ -67,6 +68,8 @@ struct WorkspaceFile {
     bindings: BTreeMap<String, String>,
     /// The size of the interface; 1 is the size of the display settings.
     ui_scale: f32,
+    /// The layout and the favorites of the Assets panel.
+    assets: AssetsView,
     #[serde(skip_serializing)]
     shortcuts: OldShortcuts,
 }
@@ -81,6 +84,7 @@ impl Default for WorkspaceFile {
             active: None,
             bindings: BTreeMap::new(),
             ui_scale: 1.0,
+            assets: Default::default(),
             shortcuts: OldShortcuts::default(),
         }
     }
@@ -124,6 +128,12 @@ pub(crate) fn project_key(root: &Path) -> String {
 }
 
 impl Workspace {
+    /// The layout and the favorites of the Assets panel, as they were saved.
+    pub fn assets_view(&self) -> AssetsView {
+        let saved = self.saved.as_ref();
+        saved.map_or_else(AssetsView::default, |file| file.assets.clone())
+    }
+
     pub fn load(root: Option<&ProjectRoot>) -> Self {
         let scope = root.map_or_else(|| "standalone".into(), |root| project_key(&root.0));
         let path = state_dir().join("workspaces").join(format!("{scope}.ron"));
@@ -236,6 +246,10 @@ pub(crate) fn save_now(world: &mut World) -> ProjectResult<()> {
         active: docs.current_path().map(Path::to_owned),
         bindings: workspace.bindings.clone(),
         ui_scale: workspace.ui_scale,
+        assets: world
+            .get_resource::<AssetBrowserState>()
+            .map(|browser| browser.view().clone())
+            .unwrap_or_default(),
         ..default()
     };
     for path in &workspace.failed_tabs {
@@ -344,6 +358,22 @@ fn reopening_workspace_restores_saved_health_edit_tabs_and_dock() {
     assert!(world.resource::<DockLayout>().leaf_of(console).is_none());
     assert_eq!(world.resource::<Workspace>().bindings["bevy.frame"], "KeyJ");
     assert_eq!(world.resource::<Workspace>().ui_scale, 1.25);
+
+    // The choices for the Assets panel are kept too, and older files have none.
+    assert_eq!(
+        world.resource::<Workspace>().assets_view(),
+        AssetsView::default()
+    );
+    let text = r#"(version: 1, assets: (layout: OneColumn, tile_size: 0.0, favorites: [
+        (name: "Props", folder: "project://props")]))"#;
+    fs::write(&path, text).unwrap();
+    let view = Workspace::load_file(path.clone()).assets_view();
+    assert_ne!(view, AssetsView::default());
+    world.insert_resource(AssetBrowserState::with_view(view.clone()));
+    world.remove_resource::<Workspace>();
+    world.insert_resource(Workspace::load_file(path.clone()));
+    save_now(world).unwrap();
+    assert_eq!(Workspace::load_file(path.clone()).assets_view(), view);
 
     // Keys from before commands had IDs.
     fs::write(

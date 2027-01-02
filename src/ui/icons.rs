@@ -23,6 +23,7 @@ icons! {
     BOX_MODEL = "box-model.svg";
     BOX_LARGE = "box-large.svg";
     CHEVRON_DOWN = "chevron-down.svg";
+    CHEVRON_LEFT = "chevron-left.svg";
     CHEVRON_RIGHT = "chevron-right.svg";
     CIRCLE_FILLED = "circle-filled.svg";
     CIRCLE_X = "circle-x.svg";
@@ -49,8 +50,10 @@ icons! {
     ROTATE_3D = "rotate-3d.svg";
     SCALE_3D = "scale-3d.svg";
     SEARCH = "search.svg";
+    SHAPES = "shapes.svg";
     SQUARE = "square.svg";
     SQUARES_OVERLAPPING = "squares-overlapping.svg";
+    STAR = "star.svg";
     TAB_CORNER = "tab-corner.svg";
     TRIANGLE_ALERT = "triangle-alert.svg";
     VIDEO = "video.svg";

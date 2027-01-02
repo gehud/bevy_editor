@@ -102,7 +102,7 @@ the code has an error, the Console shows it. Click the error to open the file.
    `Coin`.
 2. In the Inspector, set its scale to 0.6, 0.05, 0.6 and its rotation around X to 90. It stands upright
    now. Set its position to 3, 0.6, 2.
-3. Click **New Asset…** in the Assets panel, choose **StandardMaterial**, and name it `gold`. In the
+3. Click **+** in the Assets panel, choose **Material**, and type the name `gold`. In the
    Inspector, make its base color yellow, and set **Metallic** to 0.8 and **Perceptual Roughness** to 0.3.
 4. Drag the material from the Assets panel onto the coin.
 5. Select the coin again, press **Ctrl+Shift+E**, and add the component **Coin**.

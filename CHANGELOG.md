@@ -13,6 +13,8 @@ The first release. It needs Bevy 0.20 from the editor's fork.
 - A start screen that creates projects from templates, and `bevy_editor add` for existing games.
 - Editing of 3D, 2D and UI scenes, with undo, linked scenes and overrides.
 - Assets: import, materials, asset files for your own types, clips and animators.
+- An Assets panel with one or two columns, search by name and type, favorites, and tiles of any size.
+  Deleted files go to the trash of the system.
 - Play, pause, step and inspect the game in its own process.
 - Export of games for Linux, Windows and macOS.
 - Changed files from Git, and merging of scenes.

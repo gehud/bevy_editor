@@ -317,16 +317,53 @@ These are the ways an asset can get into a game:
 
 | Asset | Where it is | How to use it |
 | --- | --- | --- |
-| Imported | A file in the assets folder, with import settings in a `.meta` file next to it. | **Import** in the Assets panel |
+| Imported | A file in the assets folder, with import settings in a `.meta` file next to it. | **+ → Import Files…** in the Assets panel |
 | Processed | A file in the assets folder. The game loads what an [asset processor](#process-assets) makes from it. | A processor in the `.meta` file or for the file extension |
-| Made in the editor | A `.bsn`, `.mat`, `.clip` or `.animator` file, or a file of your own type | **New Asset…**, **File → Save** |
+| Made in the editor | A `.bsn`, `.mat`, `.clip` or `.animator` file, or a file of your own type | **+** in the Assets panel, **File → Save** |
 | Bundled, packed or embedded | Next to the exported program, in a pack, or in the program | The [store](#how-the-game-stores-its-assets) of the asset folder |
 | Embedded by code | In every build of the program | `embedded_asset!` and `embedded://` paths |
 
-The Assets panel shows the project's asset folders by their names in the project settings. Ctrl+click
-and Shift+click select several files and folders. Right-click them to create, rename, move or delete, or
-drag them onto another folder, also in another asset folder. New and imported files go to the open
-folder. Only `embedded`, with the assets that code embeds, is read-only.
+### The Assets panel
+
+The left column has the favorites and the asset folders, by their names in the project settings. The right
+column shows what is in the open folder. The menu of the panel's tab switches to **One Column**, a single
+tree with folders and files.
+
+- **Select and open:** One click selects, and a double click opens. Ctrl+click and Shift+click select
+  several files and folders. The round button on a model shows the assets in it.
+- **Create:** **+** creates a folder, a scene or another asset in the open folder, or imports files. Type
+  the name right away.
+- **Move:** Drag files and folders onto a folder, also in another asset folder.
+- **Make a scene:** Drag an object from the Scene Tree onto a folder. It becomes a linked scene there.
+- **Delete:** Deleted files go to the trash of the system. If there is none for the drive, the editor asks
+  before it deletes them permanently.
+- **Size:** The slider at the bottom sets the size of the tiles. At its left end, the folder is a list.
+
+The search looks in all asset folders. While you search, choose above the results where to look. `t:` and a
+type finds assets of that type, such as `crate t:Material`. With several types, it finds assets of any of
+them. The button next to the field lists the types, and the star saves the search as a favorite. To keep a
+folder as a favorite, drag it onto **Favorites**.
+
+`embedded` has the assets that code embeds, and is read-only. The eye button hides it.
+
+These keys work while the panel has the focus:
+
+| Action | Windows and Linux | macOS |
+| --- | --- | --- |
+| Open | Enter | Cmd+Down |
+| Rename | F2 | Enter |
+| Go to the parent folder | Backspace | Cmd+Up |
+| Delete | Delete | Cmd+Delete |
+| Delete without a question | Shift+Delete | |
+| Duplicate | Ctrl+D | Cmd+D |
+| Select all | Ctrl+A | Cmd+A |
+| Search | Ctrl+F | Cmd+F |
+| Show the selected asset in its folder | F | F |
+| Switch the column | Tab | Tab |
+| Move | Arrows, Home, End | Arrows, Home, End |
+| Show or hide the assets in a file | Alt+Right, Alt+Left | Option+Right, Option+Left |
+
+### Moved and renamed files
 
 When you move or rename files, the editor also changes what refers to them: scenes, asset files,
 glTF models, the startup scene, the imports of WESL shaders, and Rust code. It asks first if other files
@@ -394,8 +431,8 @@ it while the editor is closed. All other files are read from the assets folder, 
 
 ## Asset files
 
-**New Asset…** in the Assets panel lists the asset types that have a file format: your own, Bevy's
-`StandardMaterial` and `Shape`. Select a file to edit it in the Inspector. Every change is saved at once, and
+**+** in the Assets panel lists the asset types that have a file format: your own, Bevy's
+`StandardMaterial` as **Material**, and `Shape`. Select a file to edit it in the Inspector. Every change is saved at once, and
 undo works while the asset is shown.
 
 To add a type of your own, register it in the shared plugin with a file extension:

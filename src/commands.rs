@@ -63,17 +63,22 @@ impl Chord {
     /// The modifiers held now, with a key that was just pressed.
     pub fn pressed(keys: &ButtonInput<KeyCode>) -> Option<Self> {
         let key = *keys.get_just_pressed().find(|key| !is_modifier(**key))?;
+        Some(Self::with_held(keys, key))
+    }
+
+    /// A key with the modifiers held now.
+    pub fn with_held(keys: &ButtonInput<KeyCode>, key: KeyCode) -> Self {
         let command = if cfg!(target_os = "macos") {
             [KeyCode::SuperLeft, KeyCode::SuperRight]
         } else {
             [KeyCode::ControlLeft, KeyCode::ControlRight]
         };
-        Some(Self {
+        Self {
             command: keys.any_pressed(command),
             shift: keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
             alt: keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]),
             key,
-        })
+        }
     }
 
     /// The form stored in the workspace file, such as `Command+Shift+KeyS`.
@@ -183,7 +188,7 @@ pub(crate) fn register(extensions: &mut Extensions) {
     type Run = fn(&mut World);
     let command = Chord::command;
     let key = Chord::key;
-    let list: [(&str, &'static str, &str, Option<Chord>, Run); 81] = [
+    let list: [(&str, &'static str, &str, Option<Chord>, Run); 84] = [
         (
             "File",
             "bevy.new-scene",
@@ -690,16 +695,37 @@ pub(crate) fn register(extensions: &mut Extensions) {
         (
             "Project",
             "bevy.new-asset-folder",
-            "New Folder…",
+            "New Folder",
             None,
             ui::new_folder,
         ),
         (
             "Project",
             "bevy.rename-asset",
-            "Rename Selected Asset…",
+            "Rename Selected Asset",
             None,
             ui::rename_asset,
+        ),
+        (
+            "Project",
+            "bevy.duplicate-asset",
+            "Duplicate Selected Assets",
+            None,
+            ui::duplicate_assets,
+        ),
+        (
+            "Project",
+            "bevy.show-asset-folder",
+            "Show Asset in Its Folder",
+            None,
+            ui::show_asset_folder,
+        ),
+        (
+            "Project",
+            "bevy.add-favorite",
+            "Add Folder to Favorites",
+            None,
+            ui::add_favorite,
         ),
         (
             "Project",
@@ -786,19 +812,24 @@ pub(crate) fn dispatch(world: &mut World, mut pending: Local<Option<fn(&mut Worl
         return;
     }
     let workspace = world.resource::<Workspace>();
-    let Some(command) = world
+    let command = world
         .resource::<Extensions>()
         .commands
         .iter()
         .find(|command| command.chord(workspace) == Some(chord))
-        .cloned()
-    else {
-        return;
-    };
+        .cloned();
     let typing = world
         .resource::<InputFocus>()
         .get()
         .is_some_and(|entity| world.get::<EditableText>(entity).is_some());
+    // The selected files and folders are meant then, and not the selected objects.
+    let id = command.as_ref().map(|command| command.id);
+    if !typing && ui::press_assets_key(world, chord, id) {
+        return;
+    }
+    let Some(command) = command else {
+        return;
+    };
     if !typing {
         run(world, command.run);
     } else if command.while_typing {
@@ -877,6 +908,14 @@ mod tests {
             ("move", Chord::key(KeyCode::KeyW), false, |world| {
                 world.resource_mut::<Runs>().0.push("move");
             }),
+            (
+                "bevy.duplicate",
+                Chord::command(KeyCode::KeyD),
+                false,
+                |world| {
+                    world.resource_mut::<Runs>().0.push("duplicate");
+                },
+            ),
         ] {
             extensions.add_command(EditorCommand {
                 id,
@@ -925,6 +964,14 @@ mod tests {
         assert!(press(&mut app, &[KeyCode::KeyW]).is_empty());
         assert_eq!(press(&mut app, &[control, KeyCode::KeyS]), ["save"]);
         assert!(app.world().resource::<InputFocus>().get().is_none());
+
+        // The Assets panel has its own meaning for some keys.
+        assert_eq!(press(&mut app, &[control, KeyCode::KeyD]), ["duplicate"]);
+        let panel = ui::spawn_focused_assets_panel(app.world_mut());
+        assert!(press(&mut app, &[control, KeyCode::KeyD]).is_empty());
+        assert_eq!(press(&mut app, &[KeyCode::KeyW]), ["move"]);
+        app.world_mut().despawn(panel);
+        app.world_mut().resource_mut::<InputFocus>().clear();
 
         let mut workspace = app.world_mut().resource_mut::<Workspace>();
         workspace.bindings.insert("move".into(), "KeyT".into());

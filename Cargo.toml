@@ -21,6 +21,7 @@ rfd = "0.18"
 ron = "0.12"
 serde = "1"
 tempfile = "3"
+trash = "5.4.2"
 blake3 = "1"
 toml_edit = "0.25"
 zip = { version = "9", default-features = false, features = ["deflate"] }

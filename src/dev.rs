@@ -134,17 +134,27 @@ fn send_keys(world: &mut World, chord: crate::commands::Chord, state: bevy::inpu
         .iter()
         .filter_map(|(used, key)| used.then_some(*key))
         .chain([chord.key]);
+    // Letters can be typed into text fields.
+    let typed = |key_code: KeyCode| {
+        let name = format!("{key_code:?}");
+        let letter = name.strip_prefix("Key").filter(|_| !chord.command)?;
+        Some(letter.to_lowercase())
+    };
     for key_code in keys {
+        let text = typed(key_code);
         let input = KeyboardInput {
             key_code,
             logical_key: match key_code {
                 KeyCode::Enter => Key::Enter,
                 KeyCode::Escape => Key::Escape,
                 KeyCode::Tab => Key::Tab,
-                _ => Key::Unidentified(NativeKey::Unidentified),
+                _ => match &text {
+                    Some(text) => Key::Character(text.as_str().into()),
+                    None => Key::Unidentified(NativeKey::Unidentified),
+                },
             },
             state,
-            text: None,
+            text: text.map(Into::into),
             repeat: false,
             window,
         };

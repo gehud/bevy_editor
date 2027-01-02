@@ -8,13 +8,17 @@ use bevy::{
             FeathersMenuPopup, FeathersTextInput, FeathersTextInputContainer,
             text_input_placeholder,
         },
-        theme::InheritableThemeTextColor,
+        theme::{InheritableThemeTextColor, ThemeBackgroundColor},
+        tokens as feathers_tokens,
     },
+    input::keyboard::{Key, KeyboardInput},
     input_focus::{
-        FocusGained,
+        AutoFocus, FocusGained, FocusLost, FocusedInput, InputFocus,
         tab_navigation::{NavAction, TabIndex},
     },
+    picking::events::{PointerClick, PointerDragStart},
     prelude::*,
+    text::{EditableText, TextEdit},
     ui::UiGlobalTransform,
     ui_widgets::{
         Button, MenuAction, MenuEvent, MenuFocusState, ScrollArea, ScrollIntoView,
@@ -311,4 +315,175 @@ pub(super) fn caption(at: Vec2, value: String, color: Color) -> Box<dyn Scene> {
         Node { position_type: PositionType::Absolute, left: px(at.x), top: px(at.y) }
         Pickable::IGNORE
     })
+}
+
+/// The text field for a new name. It ends with a [`FieldRenamed`].
+#[derive(Component, Clone, Default)]
+pub(super) struct RenameField {
+    initial: String,
+    /// How many letters are selected at the start.
+    selected: usize,
+    done: bool,
+}
+
+/// The user is done with a [`rename_field`].
+#[derive(EntityEvent, Clone)]
+#[entity_event(propagate, auto_propagate)]
+pub(super) struct FieldRenamed {
+    entity: Entity,
+    /// `None` if the name stays as it was.
+    pub name: Option<String>,
+}
+
+/// A text field that starts with a name, of which the first letters are selected. Enter and a click
+/// elsewhere apply what is typed, and Escape does not.
+pub(super) fn rename_field(initial: String, selected: usize) -> impl Scene {
+    let field = RenameField {
+        initial,
+        selected,
+        done: false,
+    };
+    bsn! {
+        @FeathersTextInputContainer
+        Node {
+            height: px(18),
+            flex_grow: 1.0,
+            min_width: px(0),
+            padding: UiRect::horizontal(px(4)),
+            border_radius: BorderRadius::all(px(3)),
+        }
+        // The theme owns the container's background, so the darker color is set as a token.
+        ThemeBackgroundColor(feathers_tokens::WINDOW_BG)
+        Children [
+            @FeathersTextInput
+            field
+            AutoFocus
+            on(rename_keys)
+            on(rename_focus_lost)
+            on(keep_click)
+            on(keep_drag_start)
+        ]
+    }
+}
+
+/// Fills new rename fields with the current name.
+pub(super) fn init_rename_fields(
+    mut fields: Query<(&RenameField, &mut EditableText), Added<RenameField>>,
+) {
+    for (field, mut text) in &mut fields {
+        text.editor_mut().set_text(&field.initial);
+        if field.selected >= field.initial.chars().count() {
+            text.queue_edit(TextEdit::SelectAll);
+            continue;
+        }
+        text.queue_edit(TextEdit::TextStart(false));
+        for _ in 0..field.selected {
+            text.queue_edit(TextEdit::Right(true));
+        }
+    }
+}
+
+fn finish_rename(
+    entity: Entity,
+    apply: bool,
+    fields: &mut Query<(&mut RenameField, &EditableText)>,
+    focus: &mut InputFocus,
+    commands: &mut Commands,
+) {
+    let Ok((mut field, text)) = fields.get_mut(entity) else {
+        return;
+    };
+    // Enter and the focus loss it causes both end up here; only the first one counts.
+    if std::mem::replace(&mut field.done, true) {
+        return;
+    }
+    if focus.get() == Some(entity) {
+        focus.clear();
+    }
+    let typed = text.value().to_string();
+    let name = typed.trim();
+    let name = (apply && !name.is_empty() && name != field.initial).then(|| name.to_owned());
+    commands.trigger(FieldRenamed { entity, name });
+}
+
+fn rename_keys(
+    mut key: On<FocusedInput<KeyboardInput>>,
+    mut fields: Query<(&mut RenameField, &EditableText)>,
+    mut focus: ResMut<InputFocus>,
+    mut commands: Commands,
+) {
+    if !key.input.state.is_pressed() {
+        return;
+    }
+    let apply = match key.input.logical_key {
+        Key::Enter => true,
+        Key::Escape => false,
+        _ => return,
+    };
+    key.propagate(false);
+    let entity = key.focused_entity;
+    finish_rename(entity, apply, &mut fields, &mut focus, &mut commands);
+}
+
+fn rename_focus_lost(
+    lost: On<FocusLost>,
+    mut fields: Query<(&mut RenameField, &EditableText)>,
+    mut focus: ResMut<InputFocus>,
+    mut commands: Commands,
+) {
+    finish_rename(lost.entity, true, &mut fields, &mut focus, &mut commands);
+}
+
+/// Clicks in the field must not reach what it is in, which would change the selection.
+fn keep_click(mut click: On<PointerClick>) {
+    click.propagate(false);
+}
+
+/// Selecting text in the field must not drag what it is in.
+fn keep_drag_start(mut drag: On<PointerDragStart>) {
+    drag.propagate(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_name_reaches_what_the_field_is_in() {
+        #[derive(Resource, Default)]
+        struct Names(Vec<Option<String>>);
+
+        let mut world = World::new();
+        world.init_resource::<Names>();
+        world.init_resource::<InputFocus>();
+        let row = world
+            .spawn_empty()
+            .observe(|renamed: On<FieldRenamed>, mut names: ResMut<Names>| {
+                names.0.push(renamed.name.clone());
+            })
+            .id();
+        let container = world.spawn(ChildOf(row)).id();
+        let field = RenameField {
+            initial: "old".into(),
+            selected: 3,
+            done: false,
+        };
+        let text = EditableText::new("new");
+        let field = world.spawn((field, text, ChildOf(container))).id();
+        world.entity_mut(field).observe(rename_keys);
+        for _ in 0..2 {
+            let input = KeyboardInput {
+                key_code: KeyCode::Enter,
+                logical_key: Key::Enter,
+                state: bevy::input::ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            };
+            world.trigger(FocusedInput::new(field, input, Entity::PLACEHOLDER));
+            world.flush();
+        }
+        // The second time has no effect.
+        assert_eq!(world.resource::<Names>().0, [Some("new".to_owned())]);
+    }
 }
