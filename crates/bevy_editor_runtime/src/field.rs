@@ -8,6 +8,11 @@ use bevy::{
     reflect::{ReflectFromReflect, ReflectPath, ReflectRef, TypeRegistry},
 };
 
+/// Type data of enums whose variants start with other values than the defaults of their fields:
+/// the value with the variant at an index.
+#[derive(Clone)]
+pub struct ReflectVariantDefaults(pub fn(usize) -> Option<Box<dyn Reflect>>);
+
 /// A reflected lookup by the key itself, independent of the map's iteration order.
 #[derive(Clone)]
 pub struct MapKey {

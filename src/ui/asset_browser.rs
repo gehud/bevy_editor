@@ -18,7 +18,7 @@ use bevy::{
     text::EditableText,
     ui_widgets::{Activate, Button, ScrollArea},
 };
-use bevy_editor_runtime::material::is_material;
+use bevy_editor_runtime::{material::is_material, shape::is_shape};
 
 use self::catalog::{Entry, EntryKind, Folder, Source, refresh_catalog};
 pub(super) use self::inspection::AssetDetails;
@@ -1011,6 +1011,8 @@ fn thumbnail_slot(
         (scene.clone(), Subject::Model)
     } else if kind == TypeId::of::<StandardMaterial>() {
         (path.clone(), Subject::Material)
+    } else if kind == TypeId::of::<Mesh>() {
+        (path.clone(), Subject::Mesh)
     } else if kind == TypeId::of::<DynamicWorld>() {
         (path.clone(), Subject::Scene)
     } else {
@@ -1102,6 +1104,9 @@ fn asset_icon(entry: &Entry, large: bool) -> &'static str {
     }
     if is_material(Path::new(&entry.name)) {
         return icons::CIRCLE_FILLED;
+    }
+    if is_shape(Path::new(&entry.name)) {
+        return if large { icons::BOX_LARGE } else { icons::BOX };
     }
     match Path::new(&entry.name)
         .extension()

@@ -51,6 +51,8 @@ pub mod scene;
 #[doc(hidden)]
 pub mod session;
 #[doc(hidden)]
+pub mod shape;
+#[doc(hidden)]
 pub mod sprites;
 #[doc(hidden)]
 pub mod state_colors;

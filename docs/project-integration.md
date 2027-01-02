@@ -66,7 +66,7 @@ Split the project's registrations into three plugins. Plain functions that take 
 
 | Plugin | Role |
 | --- | --- |
-| **Shared** | Reflected components, custom asset loaders, embedded assets and stable procedural handles used in both modes. |
+| **Shared** | Reflected components, custom asset loaders and asset file types used in both modes. |
 | **Editor** | Editor extensions: dock panels, field editors, commands and viewport tools. Only added in editor mode. |
 | **Runtime** | Simulation, input and the game camera. Only added in runtime mode. |
 
@@ -384,8 +384,8 @@ it while the editor is closed. All other files are read from the assets folder, 
 
 ## Asset files
 
-**New Asset…** in the Assets panel lists the asset types that have a file format: your own and Bevy's
-`StandardMaterial`. Select a file to edit it in the Inspector. Every change is saved at once, and
+**New Asset…** in the Assets panel lists the asset types that have a file format: your own, Bevy's
+`StandardMaterial` and `Shape`. Select a file to edit it in the Inspector. Every change is saved at once, and
 undo works while the asset is shown.
 
 To add a type of your own, register it in the shared plugin with a file extension:
@@ -443,6 +443,30 @@ A file looks like this:
 
 Textures that hold numbers, such as normal maps, are loaded without sRGB conversion. If the same
 image was loaded for a color first, Bevy keeps that version until the program restarts.
+
+## Shapes
+
+A `.shape` file is a basic shape with its sizes in meters: a cuboid, sphere, plane, cylinder, capsule,
+cone or torus. It loads as a normal `Mesh`, so every `Mesh3d` can use it, and changes show in the
+viewports at once.
+
+```ron
+// bevy_editor_asset_version 1
+(
+    form: Cylinder(radius:0.6,height:0.8),
+)
+```
+
+Code loads it by its path, like any other asset:
+
+```rust
+let turret: Handle<Mesh> = server.load("project://meshes/turret.shape");
+```
+
+So simple meshes and materials need no fixed asset IDs in the code. For meshes that your code
+computes, write an asset loader that makes the mesh from a small file, and register it in the shared
+plugin. Scenes can also refer to an asset with a fixed ID (`uuid_handle!`) that the shared plugin adds
+at startup, but the editor cannot edit it.
 
 ## Scene files
 

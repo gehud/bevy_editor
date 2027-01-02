@@ -1,0 +1,4 @@
+// bevy_editor_asset_version 1
+(
+    form: Plane(size:(12.0,12.0)),
+)

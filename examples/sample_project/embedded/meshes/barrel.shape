@@ -1,0 +1,4 @@
+// bevy_editor_asset_version 1
+(
+    form: Cuboid(size:(0.2,0.2,1.4)),
+)

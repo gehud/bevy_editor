@@ -1,0 +1,4 @@
+// bevy_editor_asset_version 1
+(
+    form: Cylinder(radius:0.6,height:0.8),
+)

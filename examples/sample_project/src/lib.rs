@@ -20,7 +20,7 @@ impl Plugin for SampleRuntime {
             (scene::spin, scene::change_pace, scene::settle_dust),
         )
         .add_observer(scene::raise_dust)
-        .add_systems(Startup, spawn_camera)
+        .add_systems(Startup, (spawn_camera, scene::load_dust))
         .add_systems(Update, prefer_scene_cameras);
     }
 }

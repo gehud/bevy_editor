@@ -107,6 +107,9 @@ pub(super) fn register_extensions(app: &mut App) {
     .register_asset_preview::<StandardMaterial, _>(|server, path| {
         model_preview::model_node(model_preview::PreviewAsset::Material(server.load(path)))
     })
+    .register_asset_preview::<Mesh, _>(|server, path| {
+        model_preview::model_node(model_preview::PreviewAsset::Mesh(server.load(path)))
+    })
     .register_asset_preview::<bevy::audio::AudioSource, _>(|server, path| {
         audio_preview::content(server.load(path))
     })

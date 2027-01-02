@@ -1,4 +1,4 @@
-//! Render model and material previews on a layer isolated from the authored scene.
+//! Render model, mesh and material previews on a layer isolated from the authored scene.
 
 use bevy::{
     asset::RecursiveDependencyLoadState,
@@ -24,6 +24,7 @@ const PREVIEW_SIZE: u32 = 192;
 pub(super) enum PreviewAsset {
     Scene(Handle<WorldAsset>),
     Material(Handle<StandardMaterial>),
+    Mesh(Handle<Mesh>),
 }
 
 #[derive(Component, Clone)]
@@ -83,6 +84,13 @@ pub(in crate::ui) fn render_preview_models(
                 }
                 let mesh = sphere.get_or_insert_with(|| meshes.add(sphere_mesh()));
                 Stage::sphere(mesh.clone(), handle.clone())
+            }
+            PreviewAsset::Mesh(handle) => {
+                let stage = Stage::mesh(handle.clone(), &meshes, &bind_poses);
+                if stage.parts.is_empty() {
+                    continue;
+                }
+                stage
             }
             PreviewAsset::Scene(handle) => {
                 if !matches!(
@@ -189,6 +197,24 @@ impl Stage {
             }],
             points: points.into_iter().flat_map(|axis| [axis, -axis]).collect(),
         }
+    }
+
+    /// A mesh with a plain material.
+    pub fn mesh(
+        mesh: Handle<Mesh>,
+        meshes: &Assets<Mesh>,
+        bind_poses: &Assets<SkinnedMeshInverseBindposes>,
+    ) -> Self {
+        let mut stage = Self::default();
+        stage.add(
+            &Mesh3d(mesh),
+            &MeshMaterial3d(bevy_editor_runtime::primitives::MATERIAL),
+            GlobalTransform::IDENTITY,
+            Shape::default(),
+            meshes,
+            bind_poses,
+        );
+        stage
     }
 
     /// Adds a mesh, unless it is not loaded or misses the skeleton it is made for.

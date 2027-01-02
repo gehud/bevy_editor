@@ -64,6 +64,18 @@ impl AssetFileExt for App {
 
 /// Adds the file format for a type that is an asset already.
 pub(crate) fn register<T: FileAsset>(app: &mut App, file: AssetFile) {
+    let extensions = [file.extension];
+    register_format::<T>(app, file);
+    let registry = app.world().resource::<AppTypeRegistry>().clone();
+    app.register_asset_loader(AssetFileLoader::<T> {
+        registry,
+        extensions,
+        asset: PhantomData,
+    });
+}
+
+/// Adds the file format without a loader, for files that load as another type than `T`.
+pub(crate) fn register_format<T: FileAsset>(app: &mut App, file: AssetFile) {
     let extension = file.extension;
     assert!(
         !extension.starts_with('.')
@@ -92,11 +104,6 @@ pub(crate) fn register<T: FileAsset>(app: &mut App, file: AssetFile) {
             .expect("registered above")
             .insert(file);
     }
-    app.register_asset_loader(AssetFileLoader::<T> {
-        registry,
-        extensions: [extension],
-        asset: PhantomData,
-    });
 }
 
 /// The values of an open asset file. The editor edits them like a scene component.
@@ -114,13 +121,17 @@ type Finish = fn(&mut dyn Reflect);
 /// type.
 #[derive(Clone)]
 pub struct AssetFile {
+    /// The type of the values in the file.
     pub type_id: TypeId,
+    /// The type that the file loads as. It is another one for files that an asset is made from.
+    pub asset_type: TypeId,
     pub extension: &'static str,
     /// The component that holds the values while they are edited: an [`AssetDraft`].
     pub draft_type: TypeId,
     pub default: fn() -> Box<dyn Reflect>,
-    /// A copy of a loaded asset.
+    /// The values of a loaded asset, unless they can only be read from the file.
     pub copy: fn(&World, UntypedAssetId) -> Option<Box<dyn Reflect>>,
+    pub(crate) is_shown: fn(&Self, &World, UntypedAssetId, &dyn Reflect) -> bool,
     pub draft: fn(&World, Entity) -> Option<&dyn Reflect>,
     pub set_draft: fn(&mut World, Entity, Box<dyn Reflect>),
     pub(crate) write_draft: fn(&mut World, Entity, UntypedAssetId, Finish),
@@ -137,12 +148,18 @@ impl AssetFile {
     pub(crate) fn new<T: FileAsset>(extension: &'static str) -> Self {
         Self {
             type_id: TypeId::of::<T>(),
+            asset_type: TypeId::of::<T>(),
             extension,
             draft_type: TypeId::of::<AssetDraft<T>>(),
             default: || Box::new(T::default()),
             copy: |world, id| {
                 let asset = world.get_resource::<Assets<T>>()?.get(id.typed::<T>())?;
                 Some(Box::new(T::from_reflect(asset)?))
+            },
+            is_shown: |file, world, id, value| {
+                let registry = world.resource::<AppTypeRegistry>().read();
+                let encode = |value: &dyn Reflect| file.encode(&registry, value).ok();
+                (file.copy)(world, id).is_none_or(|shown| encode(shown.as_ref()) == encode(value))
             },
             draft: |world, entity| {
                 let draft = world.get::<AssetDraft<T>>(entity)?;
@@ -168,19 +185,7 @@ impl AssetFile {
                     *asset = value;
                 }
             },
-            watch: |id| {
-                let id = id.typed::<T>();
-                let mut cursor = MessageCursor::<AssetEvent<T>>::default();
-                Box::new(move |world| {
-                    world
-                        .get_resource::<Messages<AssetEvent<T>>>()
-                        .is_some_and(|events| {
-                            cursor
-                                .read(events)
-                                .fold(false, |found, event| found | event.is_modified(id))
-                        })
-                })
-            },
+            watch: watch::<T>,
             is_data_texture: None,
             version_header: VERSION_HEADER,
             finish: |_| {},
@@ -191,6 +196,11 @@ impl AssetFile {
     /// Puts the values of the draft into the asset.
     pub fn apply_draft(&self, world: &mut World, entity: Entity, id: UntypedAssetId) {
         (self.write_draft)(world, entity, id, self.finish);
+    }
+
+    /// Whether a loaded asset has these values. Also `true` if it is not loaded.
+    pub fn is_shown(&self, world: &World, id: UntypedAssetId, value: &dyn Reflect) -> bool {
+        (self.is_shown)(self, world, id, value)
     }
 
     /// The format of a file, by its name.
@@ -355,6 +365,20 @@ impl AssetFile {
     }
 }
 
+pub(crate) fn watch<T: Asset>(id: UntypedAssetId) -> Watch {
+    let id = id.typed::<T>();
+    let mut cursor = MessageCursor::<AssetEvent<T>>::default();
+    Box::new(move |world| {
+        world
+            .get_resource::<Messages<AssetEvent<T>>>()
+            .is_some_and(|events| {
+                cursor
+                    .read(events)
+                    .fold(false, |found, event| found | event.is_modified(id))
+            })
+    })
+}
+
 /// Sets a value to one that was read. The read value can be a dynamic one.
 fn replace(
     registry: &TypeRegistry,
@@ -442,6 +466,25 @@ impl LoadFromPath for FieldLoader<'_> {
     }
 }
 
+/// Reads the values of a file in an asset loader.
+pub(crate) async fn read<T: FileAsset>(
+    registry: &AppTypeRegistry,
+    reader: &mut dyn Reader,
+    context: &mut LoadContext<'_>,
+) -> Result<T, BevyError> {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await?;
+    let registry = registry.read();
+    let file = registry
+        .get_type_data::<AssetFile>(TypeId::of::<T>())
+        .ok_or("The asset type is not registered")?;
+    let asset = file.load(&registry, &bytes, context)?;
+    let asset = asset
+        .downcast::<T>()
+        .map_err(|_| "The file has another asset type")?;
+    Ok(*asset)
+}
+
 #[derive(TypePath)]
 #[type_path = "bevy_editor::asset_file"]
 struct AssetFileLoader<T: FileAsset> {
@@ -461,17 +504,7 @@ impl<T: FileAsset> AssetLoader for AssetFileLoader<T> {
         _: &(),
         context: &mut LoadContext<'_>,
     ) -> Result<T, BevyError> {
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).await?;
-        let registry = self.registry.read();
-        let file = registry
-            .get_type_data::<AssetFile>(TypeId::of::<T>())
-            .ok_or("The asset type is not registered")?;
-        let asset = file.load(&registry, &bytes, context)?;
-        let asset = asset
-            .downcast::<T>()
-            .map_err(|_| "The file has another asset type")?;
-        Ok(*asset)
+        read(&self.registry, reader, context).await
     }
 
     fn extensions(&self) -> &[&str] {

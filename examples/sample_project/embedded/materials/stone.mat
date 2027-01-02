@@ -1,0 +1,5 @@
+// bevy_editor_material_version 1
+(
+    base_color_texture: Some(Path("project://textures/stone-checker.png")),
+    perceptual_roughness: 0.85,
+)

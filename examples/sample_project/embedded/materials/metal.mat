@@ -1,0 +1,5 @@
+// bevy_editor_material_version 1
+(
+    base_color: Srgba((red:0.35,green:0.38,blue:0.42,alpha:1.0)),
+    perceptual_roughness: 0.7,
+)

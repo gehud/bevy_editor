@@ -45,7 +45,15 @@ pub(crate) fn open(
 ) -> Result<Entity, String> {
     close(world);
     let saved = fs::read(&file).map_err(|error| error.to_string())?;
-    let value = (kind.copy)(world, handle.id()).ok_or("The asset is not loaded")?;
+    let value = match (kind.copy)(world, handle.id()) {
+        Some(value) => value,
+        None if kind.asset_type == kind.type_id => return Err("The asset is not loaded".into()),
+        None => {
+            let server = world.resource::<AssetServer>();
+            let registry = world.resource::<AppTypeRegistry>().read();
+            kind.load(&registry, &saved, &mut &*server)?
+        }
+    };
     let set_draft = kind.set_draft;
     let open = OpenAsset {
         asset,
@@ -255,19 +263,17 @@ pub(crate) fn sync(
     let Ok(bytes) = fs::read(&open.file) else {
         return;
     };
-    let registry = world.resource::<AppTypeRegistry>().clone();
     if bytes == open.saved {
         // A reload of our own file, or the event of our own change. The first can bring back
         // values that were replaced since.
-        let shown = (kind.copy)(world, handle.id());
-        let encode = |value: &dyn Reflect| kind.encode(&registry.read(), value).ok();
-        let differs = shown
-            .is_some_and(|shown| encode(shown.as_ref()) != draft(world, entity).and_then(encode));
+        let differs =
+            draft(world, entity).is_some_and(|draft| !kind.is_shown(world, handle.id(), draft));
         if differs {
             apply(world, entity);
         }
         return;
     }
+    let registry = world.resource::<AppTypeRegistry>().clone();
     let server = world.resource::<AssetServer>().clone();
     let loaded = kind.load(&registry.read(), &bytes, &mut &server);
     if let Ok(value) = loaded {
@@ -411,6 +417,81 @@ mod tests {
         );
         close(world);
         assert!(!step(world, false));
+    }
+
+    #[test]
+    fn a_shape_is_edited_by_its_sizes_and_shown_as_a_mesh() {
+        use bevy::reflect::enums::Enum;
+        use bevy_editor_runtime::shape::{Form, Shape};
+
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("assets")).unwrap();
+        let file = folder.path().join("assets/post.shape");
+        let mut app = app(folder.path());
+        app.init_asset::<Mesh>();
+        bevy_editor_runtime::shape::register(&mut app);
+        let world = app.world_mut();
+        let kind = kind(world, "post.shape");
+        let post = Shape {
+            form: Form::Sphere { radius: 2.0 },
+        };
+        create(world, &kind, &file, &post).unwrap();
+        let handle = world.resource_mut::<Assets<Mesh>>().add(post.mesh());
+        let asset = AssetPath::from("post.shape").with_source(PROJECT_ASSET_SOURCE);
+        let draft_type = kind.draft_type;
+        // The sizes come from the file.
+        let draft = open(world, kind, asset, handle.clone().untyped(), file.clone()).unwrap();
+        let values = |app: &App| {
+            let draft = app.world().get::<AssetDraft<Shape>>(draft).unwrap();
+            draft.0.clone()
+        };
+        assert_eq!(values(&app), post);
+        app.update();
+        let field = |path: &str| SceneField {
+            entity: draft,
+            component: draft_type,
+            path: format!(".0.form{path}"),
+            map_keys: Vec::new(),
+        };
+        let shown = |app: &mut App, form: Form| {
+            app.update();
+            let meshes = app.world().resource::<Assets<Mesh>>();
+            assert!(*meshes.get(&handle).unwrap() == Shape { form }.mesh());
+        };
+
+        // Another form starts with usable sizes, not with zeros.
+        let index = Form::Cylinder {
+            radius: 0.0,
+            height: 0.0,
+        }
+        .variant_index();
+        field("").select_variant(app.world_mut(), Entity::PLACEHOLDER, &[], index);
+        let cylinder = |radius| Form::Cylinder {
+            radius,
+            height: 1.0,
+        };
+        shown(&mut app, cylinder(0.5));
+        field(".radius").edit(app.world_mut(), Entity::PLACEHOLDER, true, |target| {
+            *target.try_downcast_mut::<f32>().unwrap() = 0.25;
+        });
+        shown(&mut app, cylinder(0.25));
+        assert!(fs::read_to_string(&file).unwrap().contains("radius:0.25"));
+
+        // A late reload of an older state does not stay.
+        app.world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .insert(&handle, post.mesh())
+            .unwrap();
+        app.update();
+        app.update();
+        shown(&mut app, cylinder(0.25));
+
+        for _ in 0..2 {
+            step_history(app.world_mut(), false);
+        }
+        shown(&mut app, post.form.clone());
+        assert_eq!(values(&app), post);
+        assert!(fs::read_to_string(&file).unwrap().contains("radius:2.0"));
     }
 
     #[derive(Asset, Reflect, Default)]

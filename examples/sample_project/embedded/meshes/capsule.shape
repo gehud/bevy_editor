@@ -1,0 +1,4 @@
+// bevy_editor_asset_version 1
+(
+    form: Capsule(radius:0.35,height:0.8),
+)

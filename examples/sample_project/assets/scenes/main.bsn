@@ -41,8 +41,8 @@
       components: {
         "bevy_camera::visibility::Visibility": Inherited,
         "bevy_ecs::name::Name": "Ground",
-        "bevy_mesh::components::Mesh3d": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28005")),
-        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28003")),
+        "bevy_mesh::components::Mesh3d": (Path("sample_project://meshes/ground.shape")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Path("sample_project://materials/stone.mat")),
         "bevy_transform::components::transform::Transform": (
           translation: (0.0, 0.0, 0.0),
           rotation: (0.0, 0.0, 0.0, 1.0),
@@ -57,8 +57,8 @@
           8,
         ]),
         "bevy_ecs::name::Name": "Turret",
-        "bevy_mesh::components::Mesh3d": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28006")),
-        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28001")),
+        "bevy_mesh::components::Mesh3d": (Path("sample_project://meshes/turret.shape")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Path("sample_project://materials/metal.mat")),
         "bevy_transform::components::transform::Transform": (
           translation: (0.0, 0.4, 0.0),
           rotation: (0.0, 0.0, 0.0, 1.0),
@@ -77,8 +77,8 @@
       components: {
         "bevy_camera::visibility::Visibility": Inherited,
         "bevy_ecs::name::Name": "Red Knight",
-        "bevy_mesh::components::Mesh3d": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28008")),
-        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28002")),
+        "bevy_mesh::components::Mesh3d": (Path("sample_project://meshes/capsule.shape")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Path("sample_project://materials/red.mat")),
         "bevy_transform::components::transform::Transform": (
           translation: (-2.0, 0.75, 2.5),
           rotation: (0.0, 0.0, 0.0, 1.0),
@@ -104,8 +104,8 @@
       components: {
         "bevy_camera::visibility::Visibility": Inherited,
         "bevy_ecs::name::Name": "Blue Archer",
-        "bevy_mesh::components::Mesh3d": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28008")),
-        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28004")),
+        "bevy_mesh::components::Mesh3d": (Path("sample_project://meshes/capsule.shape")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Path("sample_project://materials/blue.mat")),
         "bevy_transform::components::transform::Transform": (
           translation: (2.0, 0.75, 2.5),
           rotation: (0.0, 0.0, 0.0, 1.0),
@@ -144,8 +144,8 @@
         "bevy_camera::visibility::Visibility": Inherited,
         "bevy_ecs::hierarchy::ChildOf": (4),
         "bevy_ecs::name::Name": "Barrel",
-        "bevy_mesh::components::Mesh3d": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28007")),
-        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Uuid("2efed1fc-3236-4e90-b612-4f2b3eb28001")),
+        "bevy_mesh::components::Mesh3d": (Path("sample_project://meshes/barrel.shape")),
+        "bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>": (Path("sample_project://materials/metal.mat")),
         "bevy_transform::components::transform::Transform": (
           translation: (0.0, 0.25, 0.8),
           rotation: (0.0, 0.0, 0.0, 1.0),

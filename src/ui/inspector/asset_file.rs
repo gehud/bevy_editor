@@ -75,7 +75,7 @@ pub(in crate::ui) fn sync_asset_fields(
             let server = world.resource::<AssetServer>();
             let handle = server
                 .load_builder()
-                .load_erased(kind.type_id, path.clone());
+                .load_erased(kind.asset_type, path.clone());
             *loading = Some(handle.clone());
             let loaded = server.is_loaded(&handle);
             let file = crate::scene_instance::scene_asset_file(world, &path);

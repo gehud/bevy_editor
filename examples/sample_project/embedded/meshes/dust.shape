@@ -1,0 +1,4 @@
+// bevy_editor_asset_version 1
+(
+    form: Sphere(radius:0.5),
+)

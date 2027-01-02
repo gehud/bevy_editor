@@ -40,6 +40,7 @@ pub fn register_scene_loader(app: &mut App) {
     app.init_asset_loader::<crate::loader::ScenePatchLoader>()
         .init_asset_loader::<crate::loader::EditorSceneLoader>();
     crate::material::register(app);
+    crate::shape::register(app);
     crate::model_materials::register(app);
     app.register_type::<crate::environment::SceneEnvironment>();
     // The color grading of every 3D camera has one, and Bevy cannot save it.

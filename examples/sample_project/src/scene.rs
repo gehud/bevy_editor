@@ -1,6 +1,6 @@
-//! The sample game's reflected components, procedural assets, and simulation.
+//! The sample game's reflected components, assets, and simulation.
 
-use bevy::{asset::uuid_handle, prelude::*};
+use bevy::prelude::*;
 use bevy_editor_runtime::{AnimatorPlayer, AssetFileExt, ClipEvent};
 
 /// Registration shared by the editor and the runtime.
@@ -13,8 +13,7 @@ impl Plugin for SampleShared {
             .register_type::<Unit>()
             .register_type::<Weapon>()
             .register_type::<Pace>()
-            .register_asset_file::<WeaponStats>("weapon")
-            .add_systems(Startup, register_procedural_assets);
+            .register_asset_file::<WeaponStats>("weapon");
     }
 }
 
@@ -134,10 +133,25 @@ pub(super) fn change_pace(time: Res<Time>, mut characters: Query<(&Pace, &mut An
 #[derive(Component)]
 pub(super) struct Dust;
 
+/// What dust looks like. Code names these files, so exported games contain them.
+#[derive(Resource)]
+pub(super) struct DustAssets {
+    mesh: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+}
+
+pub(super) fn load_dust(server: Res<AssetServer>, mut commands: Commands) {
+    commands.insert_resource(DustAssets {
+        mesh: server.load("sample_project://meshes/dust.shape"),
+        material: server.load("sample_project://materials/metal.mat"),
+    });
+}
+
 /// Footsteps are events in the animation clips of the character.
 pub(super) fn raise_dust(
     step: On<ClipEvent>,
     places: Query<&GlobalTransform>,
+    assets: Res<DustAssets>,
     mut commands: Commands,
 ) {
     // While two animations blend, only the steps of the stronger one count.
@@ -151,8 +165,8 @@ pub(super) fn raise_dust(
     let at = place.translation() + place.rotation() * Vec3::new(0.0, 0.05, along);
     commands.spawn((
         Dust,
-        Mesh3d(DUST_MESH),
-        MeshMaterial3d(METAL),
+        Mesh3d(assets.mesh.clone()),
+        MeshMaterial3d(assets.material.clone()),
         Transform::from_translation(at).with_scale(Vec3::splat(0.12)),
     ));
 }
@@ -177,78 +191,4 @@ pub(super) fn spin(time: Res<Time>, mut spinners: Query<(&Spinner, &mut Transfor
             transform.rotate_axis(axis, spinner.speed * time.delta_secs());
         }
     }
-}
-
-const METAL: Handle<StandardMaterial> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28001");
-const DUST_MESH: Handle<Mesh> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28009");
-
-/// UUID assets referenced by the saved startup scene.
-fn register_procedural_assets(
-    asset_server: Res<AssetServer>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    // These procedural assets are referenced by saved scenes, so give them stable handles.
-    let red: Handle<StandardMaterial> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28002");
-    let stone: Handle<StandardMaterial> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28003");
-    let blue: Handle<StandardMaterial> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28004");
-    for (handle, color) in [
-        (&METAL, Color::srgb(0.35, 0.38, 0.42)),
-        (&red, Color::srgb(0.8, 0.25, 0.2)),
-    ] {
-        materials
-            .insert(
-                handle.id(),
-                StandardMaterial {
-                    base_color: color,
-                    perceptual_roughness: 0.7,
-                    ..default()
-                },
-            )
-            .unwrap();
-    }
-    materials
-        .insert(
-            stone.id(),
-            StandardMaterial {
-                base_color_texture: Some(asset_server.load("project://textures/stone-checker.png")),
-                perceptual_roughness: 0.85,
-                ..default()
-            },
-        )
-        .unwrap();
-    materials
-        .insert(
-            blue.id(),
-            StandardMaterial {
-                base_color_texture: Some(
-                    asset_server.load("sample_project://textures/team-banner.png"),
-                ),
-                perceptual_roughness: 0.7,
-                ..default()
-            },
-        )
-        .unwrap();
-    let ground: Handle<Mesh> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28005");
-    let turret: Handle<Mesh> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28006");
-    let barrel: Handle<Mesh> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28007");
-    let capsule: Handle<Mesh> = uuid_handle!("2efed1fc-3236-4e90-b612-4f2b3eb28008");
-    meshes
-        .insert(
-            ground.id(),
-            Plane3d::default().mesh().size(12.0, 12.0).build(),
-        )
-        .unwrap();
-    meshes
-        .insert(turret.id(), Cylinder::new(0.6, 0.8).into())
-        .unwrap();
-    meshes
-        .insert(barrel.id(), Cuboid::new(0.2, 0.2, 1.4).into())
-        .unwrap();
-    meshes
-        .insert(capsule.id(), Capsule3d::new(0.35, 0.8).into())
-        .unwrap();
-    meshes
-        .insert(DUST_MESH.id(), Sphere::new(0.5).into())
-        .unwrap();
 }

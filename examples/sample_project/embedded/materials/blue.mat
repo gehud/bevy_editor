@@ -1,0 +1,5 @@
+// bevy_editor_material_version 1
+(
+    base_color_texture: Some(Path("sample_project://textures/team-banner.png")),
+    perceptual_roughness: 0.7,
+)

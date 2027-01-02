@@ -5,7 +5,7 @@ use bevy::{
     prelude::*,
     reflect::{
         ReflectMut, TypeRegistry,
-        enums::{DynamicEnum, DynamicVariant, VariantInfo},
+        enums::{DynamicEnum, DynamicVariant, EnumInfo, VariantInfo},
         list::List,
         serde::TypedReflectDeserializer,
         std_traits::ReflectDefault,
@@ -17,7 +17,7 @@ use bevy::{
 use serde::de::DeserializeSeed;
 
 pub(crate) use bevy_editor_runtime::field::{MapKey, clone_value, field_value};
-use bevy_editor_runtime::field::{read_field, same, write_field};
+use bevy_editor_runtime::field::{ReflectVariantDefaults, read_field, same, write_field};
 
 use crate::clip_preview::{before_edit, leave_pose, record_keys};
 
@@ -240,13 +240,9 @@ impl SceneField {
                 return;
             };
             let registry = world.resource::<AppTypeRegistry>().read();
-            let Some(variant) = enum_info.variant_at(index) else {
+            let Some(mut dynamic) = new_variant(enum_info, index, &registry) else {
                 return;
             };
-            let Some(payload) = variant_payload(variant, &registry) else {
-                return;
-            };
-            let mut dynamic = DynamicEnum::new_with_index(index, variant.name(), payload);
             dynamic.set_represented_type(Some(info));
             dynamic
         };
@@ -516,6 +512,21 @@ impl ListAction {
             }
         });
     }
+}
+
+/// The value that a field gets when the variant is chosen.
+fn new_variant(info: &EnumInfo, index: usize, registry: &TypeRegistry) -> Option<DynamicEnum> {
+    if let Some(ReflectVariantDefaults(default)) = registry.get_type_data(info.type_id()) {
+        return default(index)?
+            .reflect_ref()
+            .as_enum()
+            .ok()?
+            .to_dynamic_enum()
+            .ok();
+    }
+    let variant = info.variant_at(index)?;
+    let payload = variant_payload(variant, registry)?;
+    Some(DynamicEnum::new_with_index(index, variant.name(), payload))
 }
 
 pub(crate) fn variant_available(variant: &VariantInfo, registry: &TypeRegistry) -> bool {

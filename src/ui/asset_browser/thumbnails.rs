@@ -1,4 +1,4 @@
-//! Pictures of models, materials and scenes for the tiles of the Assets panel.
+//! Pictures of models, meshes, materials and scenes for the tiles of the Assets panel.
 //!
 //! Each is rendered once in the background, a few at a time, and again when its file changes.
 
@@ -26,6 +26,7 @@ const DEPTH: usize = 8;
 pub(super) enum Subject {
     #[default]
     Material,
+    Mesh,
     /// A scene in a glTF file.
     Model,
     /// A scene of the editor.
@@ -122,6 +123,7 @@ pub(super) fn update(
         let path = slot.path.clone();
         let handle = match slot.subject {
             Subject::Material => sources.server.load::<StandardMaterial>(path).untyped(),
+            Subject::Mesh => sources.server.load::<Mesh>(path).untyped(),
             Subject::Model => sources.server.load::<WorldAsset>(path).untyped(),
             Subject::Scene => sources.server.load::<DynamicWorld>(path).untyped(),
         };
@@ -215,6 +217,9 @@ fn stage(
         Subject::Material => {
             let mesh = sphere.get_or_insert_with(|| sources.meshes.add(sphere_mesh()));
             stage = Stage::sphere(mesh.clone(), handle.clone().typed());
+        }
+        Subject::Mesh => {
+            stage = Stage::mesh(handle.clone().typed(), &sources.meshes, &sources.bind_poses);
         }
         Subject::Model => {
             if let Some(model) = sources.models.get(&handle.clone().typed()) {
