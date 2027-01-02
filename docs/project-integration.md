@@ -549,7 +549,9 @@ the lines of code that you have to change yourself.
 
 ## Linked scenes
 
-Drag a scene file into a viewport to place a link to it. A link shows the contents of the file, and
+Drag a scene or a model file into a viewport to place a link to it. It shows at the pointer, on the surface
+or the ground below, and becomes part of the scene when you release the button. A model file stands for
+its default scene. To use another one, open the file in the Assets panel and drag that scene. A link shows the contents of the file, and
 follows its changes. Values that you edit inside a link belong to that link only. This works for glTF
 models and for links inside links too, where the outermost scene wins. Lists, maps and enums are
 overridden as a whole. Fields that refer to entities cannot be overridden.

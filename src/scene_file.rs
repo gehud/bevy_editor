@@ -88,6 +88,7 @@ impl Plugin for SceneFilePlugin {
                     crate::scene_instance::stop_recursive_instances
                         .before(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
                     (
+                        crate::scene_instance::mark_previews,
                         crate::scene_instance::remap_reloaded_instances,
                         crate::scene_instance::sync_overrides,
                         suspend_instance_children,
@@ -136,10 +137,16 @@ fn remove_inactive_lights(
     }
 }
 
+/// The cameras of the scene, and of a preview that is dragged into it.
+type GameCamera = (
+    With<Camera>,
+    Or<(SceneFilter, With<crate::scene_instance::InstanceMember>)>,
+);
+
 // Keep authored camera settings intact while excluding their views from the editor render graph.
 fn suppress_game_cameras(
     mut commands: Commands,
-    cameras: Extract<Query<&RenderEntity, (With<Camera>, SceneFilter)>>,
+    cameras: Extract<Query<&RenderEntity, GameCamera>>,
 ) {
     for &camera in &cameras {
         commands
@@ -1472,6 +1479,74 @@ mod tests {
 
     use super::*;
     use crate::{editing::EditorOnly, scene_edit::TransformPreview};
+
+    #[test]
+    fn a_dragged_scene_stays_out_of_the_edited_one() {
+        use crate::{
+            project::register_asset_source,
+            scene_instance::{InstanceMember, SceneAsset},
+        };
+        use bevy::world_serialization::WorldSerializationPlugin;
+        use std::time::{Duration, Instant};
+
+        let project = tempfile::tempdir().unwrap();
+        let assets = project.path().canonicalize().unwrap().join("assets");
+        fs::create_dir_all(&assets).unwrap();
+        let mut app = App::new();
+        register_asset_source(&mut app, project.path());
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+            SceneFilePlugin,
+        ))
+        .init_resource::<Selection>()
+        .insert_resource(ProjectRoot(project.path().into()));
+
+        let world = app.world_mut();
+        let parent = world.spawn(Transform::default()).id();
+        world.spawn((Transform::default(), ChildOf(parent)));
+        save_tab(world, &assets.join("inner.bsn")).unwrap();
+        FileAction::New.apply(world).unwrap();
+        let inner = SceneAsset::Dynamic("project://inner.bsn".into());
+        inner.instantiate(world, None, Vec3::ZERO).unwrap();
+        save_tab(world, &assets.join("outer.bsn")).unwrap();
+
+        // A scene cannot be in itself.
+        let outer = SceneAsset::Dynamic("project://outer.bsn".into());
+        let preview = outer.preview(world, Transform::default());
+        assert!(!world.entity(preview).contains::<DynamicWorldRoot>());
+        world.entity_mut(preview).despawn();
+
+        FileAction::New.apply(world).unwrap();
+        let preview = outer.preview(world, Transform::from_xyz(1.0, 2.0, 3.0));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let members = loop {
+            app.update();
+            let world = app.world_mut();
+            let in_scene = world
+                .query_filtered::<(), SceneFilter>()
+                .iter(world)
+                .count();
+            assert_eq!(in_scene, 0);
+            let mut children = world.query::<&Children>();
+            let children = children.query(world);
+            let members: Vec<_> = children.iter_descendants(preview).collect();
+            if members.len() == 3 {
+                break members;
+            }
+            assert!(Instant::now() < deadline, "the preview did not load");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let world = app.world_mut();
+        for member in members {
+            assert!(world.entity(member).contains::<InstanceMember>());
+        }
+        world.entity_mut(preview).despawn();
+
+        let model = SceneAsset::Model("project://models/fox.glb#Scene0".into());
+        assert_eq!(model.name(), "fox");
+    }
 
     #[test]
     fn linked_override_survives_source_edit_move_and_reopen() {

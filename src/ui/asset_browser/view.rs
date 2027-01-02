@@ -337,6 +337,9 @@ fn target(item: &Item) -> Box<dyn Scene> {
             } else if !item.is_label() && is_scene(path.path()) {
                 let scene = SceneAsset::Dynamic(path.clone());
                 Box::new(bsn! { asset scene })
+            } else if let Some(scene) = &item.scene {
+                let scene = SceneAsset::Model(scene.clone());
+                Box::new(bsn! { asset scene })
             } else if is_material(path.path()) || item.kind == Some("StandardMaterial") {
                 Box::new(bsn! { asset MaterialEntry })
             } else {

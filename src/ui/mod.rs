@@ -61,7 +61,10 @@ use bevy::{
         theme::{SemanticToken, ThemeProps, UiTheme},
     },
     input_focus::tab_navigation::TabGroup,
-    picking::events::PointerDragDrop,
+    picking::{
+        events::{PointerDragDrop, PointerState},
+        hover::HoverMap,
+    },
     prelude::*,
     ui::{UiGlobalTransform, widget::ViewportNode},
 };
@@ -129,7 +132,7 @@ pub mod tokens {
 }
 
 /// Where something dropped into a viewport goes: on the ground, or in the plane of a 2D view.
-fn drop_point(ray: Ray3d, flat: bool) -> Vec3 {
+pub(crate) fn drop_point(ray: Ray3d, flat: bool) -> Vec3 {
     if flat {
         return ray.origin.truncate().extend(0.0);
     }
@@ -184,9 +187,8 @@ fn drop_scene_asset(
     mut drop: On<PointerDragDrop>,
     sources: Query<&SceneAsset>,
     rows: Query<&hierarchy::RowEntity>,
-    viewports: Query<(&ViewportNode, &ComputedNode, &UiGlobalTransform)>,
-    cameras: Query<(&Camera, &GlobalTransform)>,
-    flat: Query<(), With<Camera2d>>,
+    viewports: Query<(), With<ViewportSlot>>,
+    mut picker: crate::scene_selection::MeshPicker,
     mut commands: Commands,
 ) {
     if drop.button != PointerButton::Primary {
@@ -198,20 +200,11 @@ fn drop_scene_asset(
     drop.propagate(false);
     let parent = rows.get(drop.entity).ok().map(|row| row.0);
     let mut position = Vec3::ZERO;
-    if let Ok((viewport, node, transform)) = viewports.get(drop.entity) {
-        let Some(ray) = crate::editor_camera::viewport_ray(
-            drop.pointer.position,
-            viewport,
-            node,
-            transform,
-            &cameras,
-        ) else {
+    if viewports.contains(drop.entity) {
+        let Some(place) = picker.place(drop.entity, drop.pointer.position) else {
             return;
         };
-        position = drop_point(
-            ray,
-            viewport.camera.is_some_and(|camera| flat.contains(camera)),
-        );
+        position = place;
     }
     let asset = asset.clone();
     commands.queue(move |world: &mut World| {
@@ -221,6 +214,67 @@ fn drop_scene_asset(
             world.resource_mut::<SceneTreeState>().expand(parent);
         }
     });
+}
+
+/// The entry of the Assets panel that the preview is for.
+#[derive(Component)]
+struct PreviewOf(Entity);
+
+/// Shows a scene at the pointer while it is dragged over a viewport.
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
+fn preview_dragged_scene(
+    pointers: Res<PointerState>,
+    hovered: Res<HoverMap>,
+    parents: Query<&ChildOf>,
+    viewports: Query<(), With<ViewportSlot>>,
+    sources: Query<&SceneAsset>,
+    mut picker: crate::scene_selection::MeshPicker,
+    mut previews: Query<(Entity, &PreviewOf, &mut Transform, &mut Visibility)>,
+    mut commands: Commands,
+) {
+    let drag = pointers
+        .pointer_buttons
+        .iter()
+        .filter(|((_, button), _)| *button == PointerButton::Primary)
+        .find_map(|((pointer, _), state)| {
+            state.dragging.iter().find_map(|(&source, drag)| {
+                let asset = sources.get(source).ok()?;
+                Some((pointer, source, asset, drag.latest_pos))
+            })
+        });
+    let place = drag.and_then(|(pointer, _, _, position)| {
+        // Icons and handles are children of the viewport.
+        let viewport = hovered
+            .get(pointer)?
+            .keys()
+            .flat_map(|&entity| std::iter::once(entity).chain(parents.iter_ancestors(entity)))
+            .find(|&entity| viewports.contains(entity))?;
+        picker.place(viewport, position)
+    });
+    for (preview, source, mut transform, mut visibility) in &mut previews {
+        if drag.is_none_or(|drag| drag.1 != source.0) {
+            commands.entity(preview).despawn();
+            continue;
+        }
+        // It stays loaded while the pointer is somewhere else.
+        visibility.set_if_neq(match place {
+            Some(_) => Visibility::Inherited,
+            None => Visibility::Hidden,
+        });
+        if let Some(place) = place {
+            transform.set_if_neq(Transform::from_translation(place));
+        }
+        return;
+    }
+    if let Some((_, source, asset, _)) = drag
+        && let Some(place) = place
+    {
+        let asset = asset.clone();
+        commands.queue(move |world: &mut World| {
+            let preview = asset.preview(world, Transform::from_translation(place));
+            world.entity_mut(preview).insert(PreviewOf(source));
+        });
+    }
 }
 
 /// Gives the material to the object under the pointer or the tree row.
@@ -311,6 +365,7 @@ impl Plugin for EditorUiPlugin {
                 scrollbars::ScrollbarsPlugin,
                 accessibility::AccessibilityPlugin,
             ))
+            .add_systems(Update, preview_dragged_scene)
             .init_resource::<accessibility::PanelToFocus>()
             .add_systems(Update, accessibility::focus_panel)
             .insert_resource(UiTheme(editor_theme()))

@@ -10,7 +10,7 @@ use bevy::{
     pbr::{MaterialPipeline, MaterialPipelineKey},
     picking::{
         events::{PointerClick, PointerDrag, PointerDragEnd, PointerDragStart},
-        mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings, RayCastVisibility},
+        mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings, RayCastVisibility, RayMeshHit},
     },
     prelude::*,
     render::render_resource::{
@@ -78,28 +78,46 @@ pub(crate) struct MeshPicker<'w, 's> {
 impl MeshPicker<'_, '_> {
     /// From front to back. `None` if this is not a viewport.
     pub(crate) fn hits(&mut self, viewport: Entity, position: Vec2) -> Option<Vec<Entity>> {
+        let (camera, ray) = self.ray(viewport, position)?;
+        if self.flat.is_flat(camera) {
+            let layers = self.layers.get(camera).cloned().unwrap_or_default();
+            return Some(self.flat.hits(ray.origin.truncate(), &layers));
+        }
+        let hits = self.cast(camera, ray);
+        Some(hits.iter().map(|&(entity, _)| entity).collect())
+    }
+
+    /// Where something dropped at this point goes: on the surface under it, or on the ground.
+    /// `None` if this is not a viewport.
+    pub(crate) fn place(&mut self, viewport: Entity, position: Vec2) -> Option<Vec3> {
+        let (camera, ray) = self.ray(viewport, position)?;
+        let flat = self.flat.is_flat(camera);
+        if !flat && let Some((_, hit)) = self.cast(camera, ray).first() {
+            return Some(hit.point);
+        }
+        Some(crate::ui::drop_point(ray, flat))
+    }
+
+    fn ray(&self, viewport: Entity, position: Vec2) -> Option<(Entity, Ray3d)> {
         let (viewport, node, transform) = self.viewports.get(viewport).ok()?;
         let ray = viewport_ray(position, viewport, node, transform, &self.cameras)?;
+        Some((viewport.camera?, ray))
+    }
+
+    fn cast(&mut self, camera: Entity, ray: Ray3d) -> &[(Entity, RayMeshHit)] {
         let default_layers = RenderLayers::default();
-        let camera_layers = viewport
-            .camera
-            .and_then(|camera| self.layers.get(camera).ok())
-            .unwrap_or(&default_layers);
-        if self.flat.is_flat(viewport.camera?) {
-            return Some(self.flat.hits(ray.origin.truncate(), camera_layers));
-        }
+        let camera_layers = self.layers.get(camera).unwrap_or(&default_layers);
         let filter = |entity| {
             self.meshes.contains(entity)
                 && camera_layers.intersects(self.layers.get(entity).unwrap_or(&default_layers))
         };
-        let hits = self.ray_cast.cast_ray(
+        self.ray_cast.cast_ray(
             ray,
             &MeshRayCastSettings::default()
                 .with_visibility(RayCastVisibility::Visible)
                 .never_early_exit()
                 .with_filter(&filter),
-        );
-        Some(hits.iter().map(|&(entity, _)| entity).collect())
+        )
     }
 
     /// The objects that a drag from this point can move. In 3D views, only handles move objects.

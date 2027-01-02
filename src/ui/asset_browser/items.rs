@@ -80,6 +80,8 @@ pub(super) struct Item {
     pub expanded: Option<bool>,
     /// The type of an asset, once the file is loaded.
     pub kind: Option<&'static str>,
+    /// The main scene of a model file, once the file is loaded.
+    pub scene: Option<AssetPath<'static>>,
     /// Shown dimmed, because it does not exist.
     pub missing: bool,
 }
@@ -92,6 +94,7 @@ impl Item {
             depth: 0,
             expanded: None,
             kind: None,
+            scene: None,
             missing: false,
         }
     }
@@ -160,6 +163,7 @@ pub(super) fn add_file(
     };
     let depth = item.depth + 1;
     item.kind = Some(details.root_type);
+    item.scene = details.preview_scene.clone();
     let expanded = open.contains(&path);
     item.expanded = (!details.labels.is_empty()).then_some(expanded);
     lines.push(Line::Item(item));

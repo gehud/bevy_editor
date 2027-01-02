@@ -193,6 +193,8 @@ Code: [project_assets.rs](src/project_assets.rs), [gltf.rs](src/project_assets/g
 
 - [x] Drag a saved scene or glTF scene into another scene. Scenes that would contain themselves
   are rejected.
+- [x] A scene or model file shows at the pointer while it is dragged over a viewport, and lands on the
+  surface below. A model file stands for its default scene.
 - [x] References, selection and undo history survive when the source reloads.
 - [x] Override simple values on one instance, then apply them to the source or revert them.
 - [x] Overrides whose field no longer exists are reported.

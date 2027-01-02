@@ -25,6 +25,7 @@ use bevy_editor_runtime::instance::{find_reloaded_entities, owning_instance, rem
 
 use crate::{
     ProjectRoot,
+    editing::EditorOnly,
     project::PROJECT_ASSET_SOURCE,
     scene_edit::SceneEdit,
     scene_file::{SceneDocuments, decode},
@@ -36,17 +37,76 @@ type Error = Box<dyn std::error::Error>;
 pub(crate) enum SceneAsset {
     Dynamic(AssetPath<'static>),
     World(AssetPath<'static>),
+    /// The main scene of a model file, named after the file.
+    Model(AssetPath<'static>),
+}
+
+/// Shows where a scene that is dragged into a viewport will go. It is a link like the one that a drop
+/// makes, but does not belong to the edited scene.
+#[derive(Component)]
+pub(crate) struct ScenePreview;
+
+/// Keeps what a preview has loaded out of the edited scene.
+pub(crate) fn mark_previews(
+    previews: Query<Entity, With<ScenePreview>>,
+    children: Query<&Children>,
+    marked: Query<(), With<EditorOnly>>,
+    mut commands: Commands,
+) {
+    for preview in &previews {
+        for entity in children.iter_descendants(preview) {
+            if !marked.contains(entity) {
+                commands.entity(entity).insert(EditorOnly);
+            }
+        }
+    }
 }
 
 impl SceneAsset {
     pub(crate) fn name(&self) -> &str {
         let path = match self {
             Self::Dynamic(path) | Self::World(path) => path,
+            Self::Model(path) => {
+                let name = path.path().file_stem().and_then(|name| name.to_str());
+                return name.unwrap_or("Model");
+            }
         };
         path.label()
             .or_else(|| path.path().file_name()?.to_str())
             .unwrap_or("Scene")
     }
+
+    /// Whether the scene can be in the edited one.
+    fn check(&self, world: &World) -> Result<(), Error> {
+        let Self::Dynamic(path) = self else {
+            return Ok(());
+        };
+        let document = world.resource::<SceneDocuments>().current_path();
+        validate_links(world, document, vec![path.clone()])
+    }
+
+    /// Spawns a preview, which stays empty if the scene cannot be placed.
+    pub(crate) fn preview(&self, world: &mut World, transform: Transform) -> Entity {
+        let fits = self.check(world).is_ok();
+        let server = world.resource::<AssetServer>().clone();
+        let mut preview = world.spawn((
+            Name::new("Scene Preview"),
+            ScenePreview,
+            EditorOnly,
+            transform,
+            Visibility::default(),
+        ));
+        if fits {
+            match self {
+                Self::Dynamic(path) => preview.insert(DynamicWorldRoot(server.load(path.clone()))),
+                Self::World(path) | Self::Model(path) => {
+                    preview.insert(WorldAssetRoot(server.load(path.clone())))
+                }
+            };
+        }
+        preview.id()
+    }
+
     pub(crate) fn instantiate(
         &self,
         world: &mut World,
@@ -61,13 +121,7 @@ impl SceneAsset {
                 return Err("Drop onto the instance root instead of its generated contents".into());
             }
         }
-        if let Self::Dynamic(path) = self {
-            validate_links(
-                world,
-                world.resource::<SceneDocuments>().current_path(),
-                vec![path.clone()],
-            )?;
-        }
+        self.check(world)?;
         let server = world.resource::<AssetServer>().clone();
         let name = Name::new(self.name().to_owned());
         let transform = Transform::from_translation(position);
@@ -79,7 +133,7 @@ impl SceneAsset {
                     (name, transform, DynamicWorldRoot(server.load(path.clone()))),
                 )?;
             }
-            Self::World(path) => {
+            Self::World(path) | Self::Model(path) => {
                 SceneEdit::spawn(
                     world,
                     parent,
