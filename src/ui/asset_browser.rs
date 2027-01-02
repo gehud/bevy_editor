@@ -108,6 +108,7 @@ pub(super) struct AssetBrowserPlugin;
 impl Plugin for AssetBrowserPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AssetBrowserState>()
+            .init_resource::<keys::LastClick>()
             .init_resource::<ShownItems>()
             .init_resource::<Catalog>()
             .init_resource::<Rescan>()

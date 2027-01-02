@@ -1,5 +1,7 @@
 //! Selecting and opening entries of the Assets panel, with the mouse and with the keyboard.
 
+use std::time::Duration;
+
 use bevy::{
     asset::AssetPath,
     input::{ButtonState, keyboard::KeyboardInput},
@@ -36,10 +38,31 @@ pub(in crate::ui) enum Select {
     Range,
 }
 
+/// Finds double-clicks. Bevy counts the clicks on an entity, but the first click on a folder can
+/// replace the entities of all entries.
+#[derive(Resource, Default)]
+pub(super) struct LastClick(Option<(Key, AssetColumn, Duration)>);
+
+impl LastClick {
+    /// Returns whether a click at this time is the second one of a pair.
+    fn is_double(&mut self, key: &Key, column: AssetColumn, now: Duration) -> bool {
+        const LONGEST: Duration = Duration::from_millis(500);
+        let double = self.0.take().is_some_and(|(last, place, time)| {
+            last == *key && place == column && now.saturating_sub(time) <= LONGEST
+        });
+        if !double {
+            self.0 = Some((key.clone(), column, now));
+        }
+        double
+    }
+}
+
 pub(super) fn click_item(
     mut click: On<PointerClick>,
     items: Query<&BrowserItem>,
     keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time<Real>>,
+    mut last: ResMut<LastClick>,
     mut commands: Commands,
 ) {
     let Ok(item) = items.get(click.entity) else {
@@ -47,14 +70,18 @@ pub(super) fn click_item(
     };
     click.propagate(false);
     let BrowserItem { key, column, .. } = item.clone();
-    let (button, count, position) = (click.button, click.count, click.pointer.position);
+    let (button, position) = (click.button, click.pointer.position);
     let how = selects(&keys);
+    let double = if button == PointerButton::Primary && how == Select::Only {
+        last.is_double(&key, column, time.elapsed())
+    } else {
+        last.0 = None;
+        false
+    };
     commands.queue(move |world: &mut World| {
         focus(world, column);
         match button {
-            PointerButton::Primary if count == 2 && how == Select::Only => {
-                open(world, column, &key)
-            }
+            PointerButton::Primary if double => open(world, column, &key),
             PointerButton::Primary => select(world, column, &key, how),
             PointerButton::Secondary => open_menu(world, column, &key, position),
             PointerButton::Middle => {}
@@ -633,6 +660,24 @@ pub(in crate::ui) fn target_folder(world: &World) -> Option<RootPath> {
 mod tests {
     use super::*;
     use KeyCode::*;
+
+    #[test]
+    fn clicks_count_in_pairs() {
+        let folder = |name: &str| Key::Folder(Folder::parse(name));
+        let (a, b) = (folder("project://a"), folder("project://b"));
+        let mut last = LastClick::default();
+        let mut click =
+            |key: &Key, column, time| last.is_double(key, column, Duration::from_millis(time));
+        assert!(!click(&a, AssetColumn::Tree, 0));
+        assert!(click(&a, AssetColumn::Tree, 200));
+        // Two more clicks are another pair.
+        assert!(!click(&a, AssetColumn::Tree, 300));
+        assert!(click(&a, AssetColumn::Tree, 400));
+        assert!(!click(&a, AssetColumn::Tree, 1000));
+        assert!(!click(&b, AssetColumn::Tree, 1100));
+        assert!(!click(&b, AssetColumn::Folder, 1200));
+        assert!(!click(&b, AssetColumn::Folder, 1800));
+    }
 
     #[test]
     fn keys_follow_the_system() {
