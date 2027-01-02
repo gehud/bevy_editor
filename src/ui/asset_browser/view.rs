@@ -101,7 +101,9 @@ impl View<'_> {
 
     /// The name, or the field that changes it.
     fn name(&self, item: &Item, shown: String, color: Color) -> Box<dyn Scene> {
-        if self.state.renaming.as_ref() == Some(&item.key) {
+        if (self.state.renaming.as_ref())
+            .is_some_and(|(key, column)| *key == item.key && *column == self.column)
+        {
             let selected = match &item.key {
                 Key::Asset(_) => stem(&item.name).chars().count(),
                 _ => item.name.chars().count(),

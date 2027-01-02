@@ -39,6 +39,7 @@ pub(crate) mod project_menu;
 mod project_settings;
 mod scale;
 mod scene_icons;
+mod scrollbars;
 mod shortcuts;
 pub(crate) mod start;
 mod status_bar;
@@ -307,6 +308,7 @@ impl Plugin for EditorUiPlugin {
         app.add_plugins((FeathersPlugins, bevy_ui_svg::SvgPlugin, dock::DockPlugin))
             .add_plugins((
                 asset_browser::AssetBrowserPlugin,
+                scrollbars::ScrollbarsPlugin,
                 accessibility::AccessibilityPlugin,
             ))
             .init_resource::<accessibility::PanelToFocus>()
@@ -421,6 +423,27 @@ fn editor_theme() -> ThemeProps {
         .token_assignments
         .insert(tokens::PLACEHOLDER, semantic.clone());
     theme.semantic_base.insert(semantic, style::ink::DADA);
+    for (token, name, color) in [
+        (
+            bevy::feathers::tokens::SCROLLBAR_BG,
+            "editor.scrollbar",
+            Color::NONE,
+        ),
+        (
+            bevy::feathers::tokens::SCROLLBAR_THUMB,
+            "editor.scrollbar.thumb",
+            colors::SCROLLBAR,
+        ),
+        (
+            bevy::feathers::tokens::SCROLLBAR_THUMB_HOVER,
+            "editor.scrollbar.hover",
+            style::ink::DIM,
+        ),
+    ] {
+        let semantic = SemanticToken::new_static(name);
+        theme.token_assignments.insert(token, semantic.clone());
+        theme.semantic_base.insert(semantic, color);
+    }
     theme
 }
 

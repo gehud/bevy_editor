@@ -325,9 +325,10 @@ These are the ways an asset can get into a game:
 
 ### The Assets panel
 
-The left column has the favorites and the asset folders, by their names in the project settings. The right
-column shows what is in the open folder. The menu of the panel's tab switches to **One Column**, a single
-tree with folders and files.
+The left column has the favorites, and a tree of the asset folders with their files. The folders have their
+names from the project settings. The right column shows what is in the folder that you select. Drag the line
+between the columns to make one of them wider. The menu of the panel's tab switches to **One Column**, which
+is only the tree.
 
 - **Select and open:** One click selects, and a double click opens. Ctrl+click and Shift+click select
   several files and folders. The round button on a model shows the assets in it.

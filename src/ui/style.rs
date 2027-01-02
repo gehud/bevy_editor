@@ -43,6 +43,7 @@ pub mod colors {
     pub const ACCENT: Color = palette::ACCENT; // #206EC9
 
     /// Selected entries of a panel that has the keys.
+    pub const SCROLLBAR: Color = hex(0x606066);
     pub const SELECTED: Color = hex(0x2A5286);
 
     /// Names and icons of scene instances and their contents.

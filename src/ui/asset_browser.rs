@@ -1,8 +1,7 @@
 //! The Assets panel: the folders and files of the project, and what the editor and plugins embed.
 //!
 //! - A click selects, and a double-click opens. Ctrl+click and Shift+click select more.
-//! - With two columns, the tree shows the folders, and the other column what is in the open one.
-//!   With one, the tree shows everything.
+//! - With two columns, the other one shows what is in the open folder.
 //! - A search covers all asset folders. `t:Material` finds assets of a type, also in other files.
 //! - The favorites above the tree are searches and folders.
 //! - Each column takes the keys as a whole, like the Scene Tree. See [`keys`].
@@ -25,9 +24,10 @@ use bevy::{
     asset::AssetPath,
     feathers::focus::FocusIndicator,
     input_focus::{InputFocus, tab_navigation::TabIndex},
-    picking::events::PointerState,
+    picking::{cursor::EntityCursor, events::PointerState},
     prelude::*,
     ui_widgets::{ScrollArea, ScrollIntoView},
+    window::SystemCursorIcon,
 };
 
 pub(super) use self::inspection::AssetDetails;
@@ -248,8 +248,8 @@ pub(crate) struct AssetBrowserState {
     write_search: bool,
     /// How many entries to show, for folders where the user asked for more.
     limits: BTreeMap<Folder, usize>,
-    /// The entry whose name is a text field.
-    renaming: Option<Key>,
+    /// The entry whose name is a text field, and where. Both columns can show it.
+    renaming: Option<(Key, AssetColumn)>,
     /// The entry to scroll to.
     reveal: Option<Key>,
 }
@@ -377,7 +377,7 @@ impl AssetBrowserState {
         let key = Key::Favorite(BUILT_IN.len() + self.view.favorites.len() - 1);
         self.reveal = Some(key.clone());
         if name_it {
-            self.renaming = Some(key);
+            self.renaming = Some((key, AssetColumn::Tree));
         }
     }
 
@@ -406,13 +406,13 @@ impl AssetBrowserState {
         }
     }
 
-    pub(super) fn start_renaming(&mut self, key: Key) {
-        self.renaming = Some(key);
+    pub(super) fn start_renaming(&mut self, key: Key, column: AssetColumn) {
+        self.renaming = Some((key, column));
     }
 
     /// Returns whether the entry was being renamed.
     pub(super) fn stop_renaming(&mut self, key: &Key) -> bool {
-        if self.renaming.as_ref() != Some(key) {
+        if !(self.renaming.as_ref()).is_some_and(|(other, _)| other == key) {
             return false;
         }
         self.renaming = None;
@@ -504,7 +504,7 @@ fn column_node(role: Role, name: &str) -> AccessibilityNode {
 }
 
 pub(super) fn asset_browser_content() -> impl Scene {
-    let tree = column_node(Role::Tree, "Folders");
+    let tree = column_node(Role::Tree, "Project");
     let folder = column_node(Role::ListBox, "Assets");
     bsn! {
         Node {
@@ -535,12 +535,22 @@ pub(super) fn asset_browser_content() -> impl Scene {
                     min_height: px(0),
                     flex_shrink: 0.0,
                     padding: UiRect::all(px(4)),
-                    border: UiRect::right(px(1)),
                     overflow: Overflow::scroll_y(),
                     flex_direction: FlexDirection::Column,
                     row_gap: px(1),
                 }
-                BorderColor::all(colors::PANEL_BORDER)
+                --
+                ColumnSplitter
+                EntityCursor::System(SystemCursorIcon::EwResize)
+                on(drag_splitter)
+                Node {
+                    width: px(5), flex_shrink: 0.0, justify_content: JustifyContent::Center,
+                }
+                Children [
+                    Node { width: px(1) }
+                    BackgroundColor(colors::PANEL_BORDER)
+                    Pickable::IGNORE
+                ]
                 --
                 FolderSide
                 Node {
@@ -585,6 +595,47 @@ const SIDE_PADDING: f32 = 6.0;
 #[derive(Component, Clone, Default)]
 struct FolderSide;
 
+/// The line between the columns, which can be dragged.
+#[derive(Component, Clone, Default)]
+struct ColumnSplitter;
+
+type SplitterOnly = (
+    With<ColumnSplitter>,
+    Without<FolderSide>,
+    Without<AssetColumn>,
+);
+
+fn drag_splitter(
+    mut drag: On<PointerDrag>,
+    parents: Query<&ChildOf>,
+    areas: Query<&ComputedNode>,
+    mut columns: Query<(&AssetColumn, &mut Node)>,
+    mut state: ResMut<AssetBrowserState>,
+) {
+    /// The smallest width of a column.
+    const SMALLEST: f32 = 80.0;
+    drag.propagate(false);
+    let Ok(area) = parents
+        .get(drag.entity)
+        .and_then(|parent| areas.get(parent.parent()))
+    else {
+        return;
+    };
+    let width = area.size().x * area.inverse_scale_factor;
+    if drag.button != PointerButton::Primary || width <= 0.0 {
+        return;
+    }
+    // This changes nothing in the columns, so they stay as they are.
+    let view = &mut state.bypass_change_detection().view;
+    let smallest = (SMALLEST / width).min(0.5);
+    view.tree_width = (view.tree_width + drag.delta.x / width).clamp(smallest, 1.0 - smallest);
+    for (column, mut node) in &mut columns {
+        if *column == AssetColumn::Tree {
+            node.width = view.tree_percent();
+        }
+    }
+}
+
 /// Sets the display of a node, and returns whether it is shown.
 fn display(node: &mut Mut<Node>, shown: bool) -> bool {
     let display = if shown { Display::Flex } else { Display::None };
@@ -603,6 +654,7 @@ fn sync_browser(
     (mut shown, rescan): (ResMut<ShownItems>, Res<Rescan>),
     bar: Single<Entity, With<PathBar>>,
     mut side: Single<&mut Node, (With<FolderSide>, Without<AssetColumn>)>,
+    mut splitter: Single<&mut Node, SplitterOnly>,
     mut columns: Query<(Entity, &AssetColumn, &mut Node, &mut ScrollPosition)>,
     mut previous: Local<Option<(Folder, Search)>>,
     mut commands: Commands,
@@ -635,6 +687,7 @@ fn sync_browser(
     let searching = !state.search.is_empty();
     let split = state.is_split();
     display(&mut side, split || searching);
+    display(&mut splitter, split);
 
     let crumbs = if searching {
         toolbar::scopes(&state, &catalog)
@@ -653,14 +706,13 @@ fn sync_browser(
         let (visible, lines, look) = match column {
             AssetColumn::Tree => {
                 let visible = split || !searching;
-                let (width, border) = if split {
-                    (percent(30), px(1))
+                let width = if split {
+                    state.view.tree_percent()
                 } else {
-                    (percent(100), px(0))
+                    percent(100)
                 };
                 if node.width != width {
                     node.width = width;
-                    node.border.right = border;
                 }
                 let lines = if visible {
                     items::tree(&state, &catalog, &mut inspections)
@@ -845,7 +897,7 @@ pub(super) fn show_new(world: &mut World, key: Key) {
     keys::select(world, column, &key, Select::Only);
     let mut state = world.resource_mut::<AssetBrowserState>();
     state.reveal = Some(key.clone());
-    state.renaming = Some(key);
+    state.renaming = Some((key, column));
 }
 
 pub(super) fn is_image(path: &AssetPath) -> bool {

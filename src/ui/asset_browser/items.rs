@@ -8,7 +8,7 @@ use bevy::{
 };
 
 use super::{
-    AssetBrowserState, Layout,
+    AssetBrowserState,
     catalog::{Catalog, Entry, EntryKind, Folder},
     inspection::{FileLabels, Inspections},
 };
@@ -168,7 +168,7 @@ pub(super) fn add_file(
     }
 }
 
-/// The left column: the favorites, and the folders. With one column, the files are here too.
+/// The left column: the favorites, and the folders with their files.
 pub(super) fn tree(
     state: &AssetBrowserState,
     catalog: &Catalog,
@@ -204,19 +204,14 @@ fn add_folder(
     inspections: &mut Inspections,
     lines: &mut Vec<Line>,
 ) {
-    let files = state.view.layout == Layout::OneColumn;
     let entries = match listing(catalog, folder) {
         Ok(entries) => entries,
         Err(message) => {
-            if files || *folder == Folder::Sources {
-                lines.push(Line::Message(message.into(), depth));
-            }
-            return;
+            return lines.push(Line::Message(message.into(), depth));
         }
     };
     let entries: Vec<_> = entries
         .iter()
-        .filter(|entry| files || entry.folder().is_some())
         .filter(|entry| {
             !(state.view.hide_embedded && entry.folder().is_some_and(Folder::is_embedded))
         })
@@ -230,9 +225,8 @@ fn add_folder(
             continue;
         };
         let full = match catalog.0.get(inner) {
-            Some(Ok(entries)) if files => !entries.is_empty(),
-            Some(Ok(entries)) => entries.iter().any(|entry| entry.folder().is_some()),
-            _ => files,
+            Some(Ok(entries)) => !entries.is_empty(),
+            _ => true,
         };
         let expanded = state.expanded.contains(inner);
         item.expanded = full.then_some(expanded);

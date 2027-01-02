@@ -509,9 +509,10 @@ pub(crate) fn rename_asset(world: &mut World) {
     if !listed.of(column).contains(&key) {
         show_in_panel(world, &key);
     }
+    let column = world.resource::<MarkedAssets>().column;
     world
         .resource_mut::<AssetBrowserState>()
-        .start_renaming(key);
+        .start_renaming(key, column);
 }
 
 /// Ends the renaming of an entry. Without a name, the user gave up.
@@ -1244,7 +1245,7 @@ mod tests {
         mark_folder(&mut app, "textures");
         let key = Key::Folder(folder());
         let mut browser = app.world_mut().resource_mut::<AssetBrowserState>();
-        browser.start_renaming(key);
+        browser.start_renaming(key, AssetColumn::Folder);
         type_name(&mut app, "images");
         answer_with(app.world_mut(), "Move");
         assert_eq!(marked(&app), ["images".into()]);

@@ -1,5 +1,6 @@
 //! Saved searches and folders above the tree, and the other choices that are kept for a project.
 
+use bevy::prelude::{Val, percent};
 use serde::{Deserialize, Serialize};
 
 use super::{catalog::Folder, search::Search};
@@ -92,6 +93,8 @@ pub(crate) struct AssetsView {
     pub(super) layout: Layout,
     /// The size of the pictures, or 0 for a list.
     pub(super) tile_size: f32,
+    /// The part of the panel that the left column takes.
+    pub(super) tree_width: f32,
     pub(super) hide_embedded: bool,
     /// Those of the user.
     pub(super) favorites: Vec<Favorite>,
@@ -102,6 +105,7 @@ impl Default for AssetsView {
         Self {
             layout: Layout::default(),
             tile_size: 64.0,
+            tree_width: 0.3,
             hide_embedded: false,
             favorites: Vec::new(),
         }
@@ -109,6 +113,11 @@ impl Default for AssetsView {
 }
 
 impl AssetsView {
+    /// How wide the left column is, in percent.
+    pub(super) fn tree_percent(&self) -> Val {
+        percent((self.tree_width.clamp(0.1, 0.9) * 1000.0).round() / 10.0)
+    }
+
     /// `None` for a list.
     pub(super) fn tile(&self) -> Option<f32> {
         // The file can be edited by hand.
@@ -143,6 +152,13 @@ mod tests {
         assert!(view.hide_embedded);
         assert_eq!(view.tile(), Some(64.0));
         assert_eq!(view.layout, Layout::TwoColumns);
+        assert_eq!(view.tree_percent(), percent(30));
+        // The file can be edited by hand, and both columns stay reachable.
+        let wide = AssetsView {
+            tree_width: 7.0,
+            ..AssetsView::default()
+        };
+        assert_eq!(wide.tree_percent(), percent(90));
 
         let mut view = AssetsView {
             tile_size: 0.0,

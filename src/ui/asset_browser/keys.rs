@@ -201,6 +201,15 @@ pub(in crate::ui) fn select(world: &mut World, column: AssetColumn, key: &Key, h
     }
     if let Key::Asset(path) = key {
         show_asset(world, path.clone());
+        // The right column follows, so that new files go to where the user is.
+        let folder = key.parent().filter(|_| column == AssetColumn::Tree);
+        let mut state = world.resource_mut::<AssetBrowserState>();
+        if let Some(folder) = folder
+            && state.is_split()
+            && state.folder != folder
+        {
+            state.show(folder);
+        }
         return;
     }
     // Folders and favorites have nothing to show in the Inspector.
@@ -415,7 +424,7 @@ pub(crate) fn press_assets_key(world: &mut World, chord: Chord, command: Option<
 pub(super) fn rename_favorite(world: &mut World, index: usize) {
     let mut state = world.resource_mut::<AssetBrowserState>();
     if state.own_favorite(index).is_some() {
-        state.renaming = Some(Key::Favorite(index));
+        state.renaming = Some((Key::Favorite(index), AssetColumn::Tree));
     }
 }
 
