@@ -37,8 +37,8 @@ pub(super) use self::{
     catalog::{Catalog, Folder, Rescan},
     favorites::Layout,
     items::Key,
-    keys::{Select, show_in_panel, target_folder},
-    thumbnails::Thumbnails,
+    keys::{Select, open_asset, show_in_panel, target_folder},
+    thumbnails::{Sources, Subject, Thumbnails, stage},
     view::stem,
 };
 use self::{

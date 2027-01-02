@@ -301,18 +301,20 @@ fn tab(look: Box<dyn Scene>, leaf: NodeId, index: usize, panel: PanelId) -> impl
     }
 }
 
-/// The grip opens pane options when the active pane provides them.
-fn grip(has_options: bool) -> impl Scene {
+/// The grip opens the options of the active pane, if it has any.
+fn grip(panel: &'static str) -> impl Scene {
+    let has_options = tab_menu::has_options(panel);
     let options = has_options.then(|| {
+        let button = tab_menu::OptionsButton(panel);
         bsn! {
-            Name::new("Assets View Options")
+            Name::new("View Options")
             Button
             TabIndex(0)
-            tab_menu::AssetsOptionsButton
+            button
             EntityCursor::System(SystemCursorIcon::Pointer)
             BackgroundColor(Color::NONE)
             HoverBackground { normal: Color::NONE, hover: colors::ITEM_BG_ACTIVE }
-            on(tab_menu::open_assets_options)
+            on(tab_menu::open_options)
         }
     });
     let pickable = if has_options {
@@ -381,7 +383,7 @@ fn tab_bar(
         .collect::<Vec<_>>();
     let grip = tabs
         .get(active)
-        .map(|panel| grip(panels.get(*panel).id == "assets"))
+        .map(|panel| grip(panels.get(*panel).id))
         .into_iter()
         .collect::<Vec<_>>();
     let scroll = ScrollPosition(Vec2::new(scroll_offset, 0.0));

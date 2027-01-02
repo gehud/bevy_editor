@@ -33,7 +33,7 @@ impl Plugin for EditorPlugin {
 
 Register everything while the plugin builds. IDs start with the name of the extension and stay the
 same between its versions, because the editor stores them for shortcuts and dock positions. If two
-registrations have the same ID or type, the first one wins.
+registrations have the same ID or type, the first one wins. Only previews can have several for a type.
 
 ## What an extension can add
 
@@ -45,12 +45,49 @@ registrations have the same ID or type, the first one wins.
 | `register_editor_panel` | A dock panel, opened with the **+** of a dock. |
 | `register_value_editor` | The controls of a type, wherever a value of it is shown: in components, asset files, lists and maps, also for several selected entities. |
 | `register_field_editor` | The whole content of a component in the Inspector, for a single selected entity. |
-| `register_asset_preview` | The preview of an asset type. |
+| `register_preview` | A preview at the bottom of the Inspector, for an asset type or for objects with a component. |
+| `register_asset_preview` | The same for an asset type, if a function that returns a scene is enough. |
 | `register_importer` | An importer for files that Bevy cannot load. It turns them into files of the project. |
 | `register_settings_page` | A section in **Project Settings**. |
 | `register_viewport_tool` | UI over the viewports. Use `viewport_ray` to find what is under the pointer. |
 
 To draw in the viewports, use Bevy's `Gizmos` in an ordinary system.
+
+## Previews
+
+The pane at the bottom of the Inspector shows the selected asset or object. Implement `InspectorPreview`
+to fill it. Only `content` is required:
+
+```rust
+struct WeaponPreview;
+
+impl InspectorPreview for WeaponPreview {
+    fn content(&self, world: &World, target: &PreviewTarget) -> Box<dyn Scene> {
+        let text = match target {
+            PreviewTarget::Asset(path) => format!("The file {path}"),
+            PreviewTarget::Entity(entity) => format!("The object {entity}"),
+            _ => String::new(),
+        };
+        Box::new(bsn! { Node {} Text::new(text) })
+    }
+}
+
+app.register_preview::<WeaponStats>(WeaponPreview) // an asset type
+    .register_preview::<Weapon>(WeaponPreview); // a component
+```
+
+| Method | Does |
+| --- | --- |
+| `content` | Makes the preview. It is centered, and can fill the pane. |
+| `controls` | Makes buttons for the title bar. |
+| `title` | The text in the title bar. The default is the name of the asset or the object. |
+| `info` | A line of text over the bottom of the preview. |
+| `is_available` | Whether there is something to show. |
+
+The content stays until another object is selected or the file is imported again, so systems and
+observers can animate it. Call `refresh_preview` to make it again. If a type has several previews, the
+user chooses one in the title bar. Those of extensions come before the editor's own.
+`examples/sample_project/src/editor.rs` has a preview that draws a chart.
 
 ## Change the scene
 
@@ -106,5 +143,5 @@ it means for extensions:
 - A new version of Bevy with breaking changes is also a breaking change of the editor.
 - What is replaced is deprecated first, for at least one version, except if Bevy forces the change.
 
-A test compiles an extension that uses the whole API: `tests/extension_api_0_1.rs`. It stays as it is until the
-next version that may break extensions.
+Tests compile extensions that use the whole API: `tests/extension_api_0_1.rs` and
+`tests/extension_previews.rs`. They stay as they are until the next version that may break extensions.

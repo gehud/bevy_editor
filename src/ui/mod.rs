@@ -94,8 +94,9 @@ pub(crate) use hierarchy::SceneTreeRows;
 pub(crate) use hierarchy::{
     delete_selection, rename_selection, select_all, toggle_selected_visibility,
 };
-pub use inspector::ValueEditorContext;
 pub(crate) use inspector::selected_file;
+pub use inspector::{InspectorPreview, PreviewTarget, ValueEditorContext, refresh_preview};
+pub(crate) use inspector::{InspectorState, InspectorView, SimplePreview};
 pub(crate) use inspector::{
     extract_scene, import_files, import_folder, new_asset, new_variant, pick_component,
     read_import_settings, show_asset, unpack_link,
@@ -369,12 +370,17 @@ impl Plugin for EditorUiPlugin {
             .init_resource::<accessibility::PanelToFocus>()
             .add_systems(Update, accessibility::focus_panel)
             .insert_resource(UiTheme(editor_theme()))
-            .add_systems(PreStartup, panels::restore_layout)
+            .add_systems(
+                PreStartup,
+                (panels::restore_layout, inspector::restore_view),
+            )
             .init_resource::<window_frame::WindowMaximized>()
             .init_resource::<hierarchy::SceneTreeState>()
             .init_resource::<console_panel::ConsoleView>()
             .init_resource::<live_panel::LiveView>()
             .init_resource::<inspector::InspectorState>()
+            .init_resource::<inspector::Target>()
+            .init_resource::<inspector::PreviewState>()
             .init_resource::<inspector::AssetSelection>()
             .init_resource::<inspector::ImportQueue>()
             .init_resource::<asset_files::MarkedAssets>()
@@ -437,12 +443,23 @@ impl Plugin for EditorUiPlugin {
                         (asset_files::finish, asset_files::finish_copies),
                         inspector::import_dropped_files,
                         inspector::finish_source_import,
-                        inspector::sync_import_settings,
+                        inspector::follow_target,
+                        (
+                            inspector::sync_import_settings,
+                            inspector::refresh_settings_buttons,
+                        )
+                            .chain(),
                         (asset_files::follow_selection, asset_files::show_marks).chain(),
                         (inspector::sync_asset_fields, crate::asset_file::sync).chain(),
-                        inspector::refresh_asset_preview,
-                        inspector::render_preview_models,
-                        inspector::sync_inspector,
+                        (
+                            inspector::refresh_asset_status,
+                            inspector::update_preview,
+                            inspector::render_preview_models,
+                            inspector::turn_preview_models,
+                            inspector::fit_images,
+                        )
+                            .chain(),
+                        (inspector::show_filter, inspector::sync_inspector).chain(),
                         inspector::refresh_inspector_fields,
                         inspector::update_custom_fields,
                         inspector::refresh_mixed_values,

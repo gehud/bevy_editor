@@ -420,7 +420,7 @@ it while the editor is closed. All other files are read from the assets folder, 
 
 - After changing the code of a processor, use **Project → Process Assets Again**. Bevy only notices changed
   files.
-- The editor has its own processor for textures. **Compress for graphics cards → Always** in the import
+- The editor has its own processor for textures. **Compression → Always** in the import
   settings uses it, so you also see the compressed texture in the editor.
 - The Inspector does not show the settings of other processors. Edit them in the `.meta` file.
 - Only one program can process the assets of a project. If the game already runs when you open the editor,
@@ -720,5 +720,7 @@ fn animate(mut players: Query<(&mut AnimatorPlayer, &Velocity)>, keys: Res<Butto
 
 ## Asset previews
 
-The Assets Inspector previews glTF materials on a lit sphere and auditions audio files supported by the
-project's Bevy loaders.
+The pane at the bottom of the Inspector shows images, models, meshes, scenes and materials, and plays
+audio files that the project's Bevy loaders support. Materials can be shown on a sphere, a cube or a
+plane. Your editor plugin can add previews for your own assets and components, see
+[Previews](extensions.md#previews).

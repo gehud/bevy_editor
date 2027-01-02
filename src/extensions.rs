@@ -36,7 +36,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 pub use crate::{
     editor_camera::viewport_ray,
-    ui::{ValueEditorContext, ViewportSlot},
+    ui::{InspectorPreview, PreviewTarget, ValueEditorContext, ViewportSlot, refresh_preview},
 };
 pub use scene::{
     delete_scene_entities, edit_scene_field, move_scene_entities, one_undo_step,
@@ -58,7 +58,7 @@ type ValueScene =
     Arc<dyn Fn(&ValueEditorContext, &dyn PartialReflect) -> Box<dyn Scene> + Send + Sync>;
 type SettingsScene = Arc<dyn Fn(&World) -> Box<dyn Scene> + Send + Sync>;
 type ImportFile = Arc<dyn Fn(&Path, &Path) -> Result<(), ImportError> + Send + Sync>;
-type PreviewScene = Arc<dyn Fn(&AssetServer, AssetPath<'static>) -> Box<dyn Scene> + Send + Sync>;
+type Previews = HashMap<TypeId, Vec<Arc<dyn InspectorPreview>>>;
 
 /// Why an importer failed.
 pub type ImportError = Box<dyn Error + Send + Sync>;
@@ -128,7 +128,8 @@ pub(crate) struct Extensions {
     pub(crate) panels: Vec<PanelRegistration>,
     pub(crate) commands: Vec<EditorCommand>,
     fields: HashMap<TypeId, FieldScene>,
-    previews: HashMap<TypeId, PreviewScene>,
+    previews: Previews,
+    built_in_previews: Previews,
     tools: Vec<(&'static str, ToolScene)>,
     values: HashMap<TypeId, ValueScene>,
     pub(crate) places: Vec<(CommandPlace, &'static str)>,
@@ -191,8 +192,19 @@ impl Extensions {
             })
     }
 
-    pub(crate) fn preview(&self, id: TypeId) -> Option<&PreviewScene> {
-        self.previews.get(&id)
+    /// The previews for a type of assets or components. Those of extensions come first.
+    pub(crate) fn previews(&self, id: TypeId) -> Vec<Arc<dyn InspectorPreview>> {
+        [&self.previews, &self.built_in_previews]
+            .into_iter()
+            .filter_map(|previews| previews.get(&id))
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn add_built_in_preview<T: 'static>(&mut self, preview: impl InspectorPreview) {
+        let previews = self.built_in_previews.entry(TypeId::of::<T>()).or_default();
+        previews.push(Arc::new(preview));
     }
 
     pub(crate) fn overlays(&self, viewport: u8) -> Vec<Box<dyn Scene>> {
@@ -228,9 +240,7 @@ impl FieldEditorContext {
         }
         let path = path.into();
         commands.queue(move |world: &mut World| {
-            if world.resource::<crate::editing::Selection>().entities() == [self.entity] {
-                edit_field(world, self.entity, self.component, path, value);
-            }
+            edit_field(world, self.entity, self.component, path, value);
         });
     }
 }
@@ -269,7 +279,7 @@ fn edit_field(
 
 /// Registers extensions. Call these methods while a plugin builds, before the editor starts.
 ///
-/// The first registration wins if two have the same ID or type. IDs stay the same between versions
+/// The first registration wins if two have the same ID or type, except for previews. IDs stay the same between versions
 /// of an extension, because the editor stores them, and start with the name of the extension.
 pub trait EditorAppExt {
     /// Adds a dock panel. The user opens it with the **+** of a dock, and the editor remembers
@@ -324,11 +334,18 @@ pub trait EditorAppExt {
         draw: impl Fn(ValueEditorContext, T) -> S + Send + Sync + 'static,
     ) -> &mut Self;
 
-    /// Shows assets of a type in the Inspector. The path includes the label, if there is one.
+    /// Shows assets of a type in the preview pane of the Inspector. The path includes the label, if
+    /// there is one. For more than a scene, see [`register_preview`].
+    ///
+    /// [`register_preview`]: EditorAppExt::register_preview
     fn register_asset_preview<A: Asset, S: Scene + 'static>(
         &mut self,
         draw: impl Fn(&AssetServer, AssetPath<'static>) -> S + Send + Sync + 'static,
     ) -> &mut Self;
+
+    /// Adds a preview for a type of assets, or for entities with a component, to the pane at the
+    /// bottom of the Inspector. If there are several for the same object, the user chooses one.
+    fn register_preview<T: 'static>(&mut self, preview: impl InspectorPreview) -> &mut Self;
 
     /// Imports files that Bevy cannot load. `extensions` are file extensions without the dot.
     ///
@@ -491,12 +508,16 @@ impl EditorAppExt for App {
         &mut self,
         draw: impl Fn(&AssetServer, AssetPath<'static>) -> S + Send + Sync + 'static,
     ) -> &mut Self {
-        registrations(self)
-            .previews
-            .entry(TypeId::of::<A>())
-            .or_insert_with(|| {
-                Arc::new(move |server, path| scene_or_message(|| Box::new(draw(server, path))))
-            });
+        let draw = move |server: &AssetServer, path| -> Box<dyn Scene> {
+            scene_or_message(|| Box::new(draw(server, path)))
+        };
+        self.register_preview::<A>(crate::ui::SimplePreview(draw))
+    }
+
+    fn register_preview<T: 'static>(&mut self, preview: impl InspectorPreview) -> &mut Self {
+        let mut extensions = registrations(self);
+        let previews = extensions.previews.entry(TypeId::of::<T>()).or_default();
+        previews.push(Arc::new(preview));
         self
     }
 

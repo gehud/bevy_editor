@@ -59,6 +59,10 @@ impl Plugin for AccessibilityPlugin {
 #[derive(Component, Clone, Default)]
 pub(super) struct KeyClicks;
 
+/// What screen readers call a control that has no text and no caption of its own.
+#[derive(Component, Clone, Default)]
+pub(super) struct ControlName(pub &'static str);
+
 /// Makes the buttons of the editor reachable with Tab, but not those of the edited scene.
 #[expect(clippy::type_complexity, reason = "a filter")]
 fn prepare_buttons(
@@ -297,6 +301,7 @@ fn name_controls(
     parents: Query<&ChildOf>,
     texts: Query<&Text>,
     icons: Query<&SvgIcon>,
+    names: Query<&ControlName>,
     mut frame: Local<u32>,
 ) {
     *frame += 1;
@@ -316,7 +321,9 @@ fn name_controls(
         if hidden {
             continue;
         }
-        let label = if captioned(node.role()) {
+        let label = if let Ok(name) = names.get(entity) {
+            Some(name.0.to_owned())
+        } else if captioned(node.role()) {
             caption(entity, &parents, &children, &texts)
         } else if node.role() == Role::Button || node.role() == Role::MenuItem {
             own_text(entity, &children, &texts).or_else(|| {
@@ -400,6 +407,8 @@ fn icon_name(path: &str) -> Option<String> {
         icons::EYE_OFF => "Show",
         icons::FUNNEL => "Filter",
         icons::GRIP_VERTICAL => "Options",
+        icons::LOCK => "Unlock",
+        icons::LOCK_OPEN => "Lock",
         icons::MAGNET => "Snapping",
         icons::MINUS => "Minimize",
         icons::MOVE_3D => "Move tool",

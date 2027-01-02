@@ -16,7 +16,7 @@ use crate::{
     project::{ProjectResult, ProjectSettings, save_settings},
     scene_file::{SceneDocuments, restore_tabs},
     ui::{
-        AssetBrowserState, AssetsView,
+        AssetBrowserState, AssetsView, InspectorState, InspectorView,
         dock::{DockLayout, SavedDock},
         panels::Panels,
     },
@@ -70,6 +70,7 @@ struct WorkspaceFile {
     ui_scale: f32,
     /// The layout and the favorites of the Assets panel.
     assets: AssetsView,
+    inspector: InspectorView,
     #[serde(skip_serializing)]
     shortcuts: OldShortcuts,
 }
@@ -85,6 +86,7 @@ impl Default for WorkspaceFile {
             bindings: BTreeMap::new(),
             ui_scale: 1.0,
             assets: Default::default(),
+            inspector: Default::default(),
             shortcuts: OldShortcuts::default(),
         }
     }
@@ -132,6 +134,12 @@ impl Workspace {
     pub fn assets_view(&self) -> AssetsView {
         let saved = self.saved.as_ref();
         saved.map_or_else(AssetsView::default, |file| file.assets.clone())
+    }
+
+    /// The mode and the preview pane of the Inspector, as they were saved.
+    pub fn inspector_view(&self) -> InspectorView {
+        let saved = self.saved.as_ref();
+        saved.map_or_else(InspectorView::default, |file| file.inspector.clone())
     }
 
     pub fn load(root: Option<&ProjectRoot>) -> Self {
@@ -249,6 +257,10 @@ pub(crate) fn save_now(world: &mut World) -> ProjectResult<()> {
         assets: world
             .get_resource::<AssetBrowserState>()
             .map(|browser| browser.view().clone())
+            .unwrap_or_default(),
+        inspector: world
+            .get_resource::<InspectorState>()
+            .map(|inspector| inspector.view.clone())
             .unwrap_or_default(),
         ..default()
     };
@@ -374,6 +386,20 @@ fn reopening_workspace_restores_saved_health_edit_tabs_and_dock() {
     world.insert_resource(Workspace::load_file(path.clone()));
     save_now(world).unwrap();
     assert_eq!(Workspace::load_file(path.clone()).assets_view(), view);
+
+    // So are the mode and the preview pane of the Inspector.
+    assert_eq!(
+        Workspace::load_file(path.clone()).inspector_view(),
+        InspectorView::default()
+    );
+    let text = "(version: 1, inspector: (debug: true, preview_height: 300.0))";
+    fs::write(&path, text).unwrap();
+    let view = Workspace::load_file(path.clone()).inspector_view();
+    assert_ne!(view, InspectorView::default());
+    world.insert_resource(InspectorState::with_view(view.clone()));
+    world.insert_resource(Workspace::load_file(path.clone()));
+    save_now(world).unwrap();
+    assert_eq!(Workspace::load_file(path.clone()).inspector_view(), view);
 
     // Keys from before commands had IDs.
     fs::write(

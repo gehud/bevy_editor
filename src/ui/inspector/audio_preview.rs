@@ -1,4 +1,4 @@
-//! Audition a selected audio asset, with playback owned by the preview UI.
+//! Plays the selected sound while its preview is shown.
 
 use bevy::{
     audio::{AudioPlayer, AudioSource, PlaybackSettings},
@@ -6,6 +6,7 @@ use bevy::{
     ui_widgets::Activate,
 };
 
+use super::preview::{InspectorPreview, PreviewTarget};
 use crate::{
     editing::EditorOnly,
     ui::{icons, widgets::wide_button},
@@ -17,13 +18,26 @@ pub(super) struct Audition(std::sync::Arc<Handle<AudioSource>>);
 #[derive(Component)]
 pub(super) struct AuditionOwner(Entity);
 
-pub(super) fn content(sound: Handle<AudioSource>) -> impl Scene {
+pub(super) struct AudioPreview;
+
+impl InspectorPreview for AudioPreview {
+    fn content(&self, world: &World, target: &PreviewTarget) -> Box<dyn Scene> {
+        match target {
+            PreviewTarget::Asset(path) => {
+                Box::new(content(world.resource::<AssetServer>().load(path.clone())))
+            }
+            PreviewTarget::Entity(_) => Box::new(bsn! { Node {} }),
+        }
+    }
+}
+
+fn content(sound: Handle<AudioSource>) -> impl Scene {
     let audition = Audition(std::sync::Arc::new(sound));
     bsn! {
-        Node { flex_direction: FlexDirection::Column, row_gap: px(4) }
+        Node { width: px(140), flex_direction: FlexDirection::Column, row_gap: px(4) }
         audition
         Children [
-            @wide_button(icons::PLAY, "Audition")
+            @wide_button(icons::PLAY, "Play")
             on(play)
             --
             @wide_button(icons::SQUARE, "Stop")

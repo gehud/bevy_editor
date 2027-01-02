@@ -25,25 +25,30 @@ use bevy::{
     input_focus::tab_navigation::TabIndex,
     prelude::*,
     tasks::{IoTaskPool, Task, futures::check_ready},
-    ui::{Checked, UiGlobalTransform},
+    ui::{Checked, InteractionDisabled, UiGlobalTransform},
     ui_widgets::{Activate, Button, ScrollArea, ValueChange},
     window::FileDragAndDrop,
 };
 
 use bevy_editor_runtime::{processing::Processing, texture::TextureSettings};
 
-use super::EntityInspector;
+use super::{
+    EntityInspector, captioned,
+    preview::{PreviewState, asset_name},
+    target::{Target, lock_button},
+};
 use crate::{
     editing::Selection,
     project::{PROJECT_ASSET_SOURCE, ProjectRoot, ProjectSettings},
     project_assets::{RootPath, Roots},
     ui::{
         asset_browser::{
-            AssetDetails, Key, inspection_request, reload_asset_inspection, show_new, target_folder,
+            AssetDetails, Key, inspection_request, open_asset, reload_asset_inspection, show_new,
+            target_folder,
         },
         asset_files::new_place,
         icons,
-        style::{colors, icon_sq, ink, label},
+        style::{HoverBackground, Weight, colors, icon_sq, ink, label, text},
         widgets::{PopupMenu, wide_button},
     },
 };
@@ -54,6 +59,15 @@ pub(in crate::ui) struct AssetSelection(Option<(AssetPath<'static>, Tick)>);
 impl AssetSelection {
     pub(in crate::ui) fn path(&self) -> Option<&AssetPath<'static>> {
         self.0.as_ref().map(|(path, _)| path)
+    }
+
+    /// Whether the entity selection changed since the asset was selected.
+    pub(super) fn is_over(&self, entities: Tick) -> bool {
+        self.0.as_ref().is_some_and(|(_, tick)| *tick != entities)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0 = None;
     }
 
     /// Shows an asset until the entity selection changes from what it was at `entities`.
@@ -200,101 +214,84 @@ struct SettingsStatus;
 
 #[derive(Component)]
 pub(in crate::ui) struct PreviewRequest {
-    path: AssetPath<'static>,
-    details: Handle<AssetDetails>,
+    pub(super) path: AssetPath<'static>,
+    pub(super) details: Handle<AssetDetails>,
 }
 
+/// The line below the name of the asset.
 #[derive(Component, Clone, Default)]
-pub(in crate::ui) struct PreviewBody;
+pub(in crate::ui) struct StatusLine;
 
+/// Holds what can be done with an asset of this type.
+#[derive(Component, Clone, Default)]
+pub(in crate::ui) struct AssetActions;
+
+/// Describes the shown asset in its header, and offers to copy it.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system")]
-pub(in crate::ui) fn refresh_asset_preview(
+pub(in crate::ui) fn refresh_asset_status(
     server: Res<AssetServer>,
     details: Option<Res<Assets<AssetDetails>>>,
     request: Query<&PreviewRequest>,
-    body: Query<Entity, With<PreviewBody>>,
-    mut shown: Local<Option<(Entity, AssetPath<'static>, String)>>,
-    extensions: Res<crate::extensions::Extensions>,
+    mut lines: Query<&mut Text, With<StatusLine>>,
+    actions: Query<(Entity, Option<&Children>), With<AssetActions>>,
     (registry, settings): (Res<AppTypeRegistry>, Option<Res<ProjectSettings>>),
     mut events: MessageReader<AssetEvent<AssetDetails>>,
+    mut preview: ResMut<PreviewState>,
     mut commands: Commands,
 ) {
-    let (Ok(request), Ok(body), Some(details)) = (request.single(), body.single(), details) else {
-        *shown = None;
+    let (Ok(request), Ok(mut line), Some(details)) =
+        (request.single(), lines.single_mut(), details)
+    else {
         return;
     };
+    let file = request.path.path().file_name();
+    let file = file.map_or_else(String::new, |file| file.to_string_lossy().into_owned());
     let result = details.get(&request.details).map(|details| &details.0);
-    let data = result.and_then(|result| result.as_ref().ok());
-    let description = match server.get_load_state(request.details.id()) {
-        Some(LoadState::Failed(error)) => format!("Import failed: {error}"),
-        _ => match result {
-            Some(Ok(data)) => {
-                if let Some(size) = data.dimensions {
-                    format!("{} × {}", size.x, size.y)
-                } else if let Some(label) = request.path.label() {
-                    match data.labels.iter().find(|(name, _, _)| name == label) {
-                        Some((_, kind, _)) => format!("{label} · {kind}"),
-                        None => format!("Import did not produce {label}"),
-                    }
-                } else {
-                    format!("{} · {} subassets", data.root_type, data.labels.len())
-                }
-            }
-            Some(Err(error)) => format!("Import failed: {error}"),
-            None => "Importing…".into(),
+    let description = match (server.get_load_state(request.details.id()), result) {
+        (Some(LoadState::Failed(error)), _) => format!("Import failed: {error}"),
+        (_, Some(Err(error))) => format!("Import failed: {error}"),
+        (_, None) => "Importing…".into(),
+        (_, Some(Ok(data))) => match request.path.label() {
+            Some(label) => match data.labels.iter().find(|(name, _, _)| name == label) {
+                Some((_, kind, _)) => format!("{kind} · in {file}"),
+                None => format!("Import did not produce {label}"),
+            },
+            None if data.labels.is_empty() => data.root_type.to_owned(),
+            None => format!("{} · {} assets inside", data.root_type, data.labels.len()),
         },
     };
-    let modified = events
+    if line.0 != description {
+        line.0 = description;
+    }
+    if events
         .read()
-        .any(|event| event.is_modified(request.details.id()));
-    let current = (body, request.path.clone(), description.clone());
-    if !modified && shown.as_ref() == Some(&current) {
-        return;
-    }
-    *shown = Some(current);
-    let mut children: Vec<Box<dyn Scene>> = vec![Box::new(wrapped_label(description, ink::DIM))];
-    if let Some(data) = data
-        && let (Some(image), Some(size)) = (&data.thumbnail, data.dimensions)
+        .any(|event| event.is_modified(request.details.id()))
     {
-        let texture = image.clone();
-        let scale = (192.0 / size.max_element() as f32).min(1.0);
-        let width = px(size.x as f32 * scale);
-        let ratio = size.x as f32 / size.y as f32;
-        children.push(Box::new(bsn! {
-            ImageNode { image: {texture} }
-            Node { width, max_width: percent(100), aspect_ratio: {Some(ratio)}, flex_shrink: 0.0 }
-        }));
+        preview.refresh = true;
     }
-    if let Some(data) = data {
-        let preview = if let Some(label) = request.path.label() {
-            data.labels
-                .iter()
-                .find(|(name, _, _)| name == label)
-                .map(|(_, _, kind)| (*kind, request.path.clone()))
-        } else if let Some(path) = &data.preview_scene {
-            Some((std::any::TypeId::of::<WorldAsset>(), path.clone()))
-        } else {
-            Some((data.root_type_id, request.path.clone()))
-        };
-        if let Some((kind, path)) = &preview
-            && let Some(draw) = extensions.preview(*kind)
-        {
-            children.push(draw(&server, path.clone()));
-        }
-        if let Some((kind, path)) = preview
+    let Ok((actions, children)) = actions.single() else {
+        return;
+    };
+    let subject = result.and_then(|result| result.as_ref().ok()?.subject(&request.path));
+    let can_copy = subject.is_some_and(|(kind, path)| {
+        path == request.path
             && super::asset_file::can_copy(&registry.read(), settings.as_deref(), kind, &path)
-        {
-            children.push(Box::new(bsn! {
-                @wide_button(icons::PLUS, "New Asset from This…")
-                TabIndex(0)
-                on(super::asset_file::copy_asset)
-            }));
-        }
+    });
+    if can_copy && children.is_none() {
+        commands
+            .entity(actions)
+            .insert(Node::default())
+            .apply_scene(bsn! {
+                Node { padding: UiRect::axes(px(10), px(8)), flex_shrink: 0.0 }
+                Children [
+                    @wide_button(icons::PLUS, "New Asset from This…")
+                    TabIndex(0)
+                    on(super::asset_file::copy_asset)
+                ]
+            });
+    } else if !can_copy && children.is_some() {
+        commands.entity(actions).despawn_related::<Children>();
     }
-    commands
-        .entity(body)
-        .despawn_related::<Children>()
-        .apply_scene(bsn! { Children [ {children} ] });
 }
 
 pub(super) fn content() -> impl Scene {
@@ -304,10 +301,9 @@ pub(super) fn content() -> impl Scene {
         Node {
             display: Display::None,
             flex_grow: 1.0,
+            flex_basis: px(0),
             flex_direction: FlexDirection::Column,
             min_height: px(0),
-            padding: UiRect::all(px(8)),
-            row_gap: px(8),
             overflow: Overflow::scroll_y(),
         }
     }
@@ -316,6 +312,15 @@ pub(super) fn content() -> impl Scene {
 enum LoaderSettings {
     Image(ImageImport),
     Gltf(GltfLoaderSettings),
+}
+
+impl LoaderSettings {
+    fn serialize(&self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Image(image) => image.serialize(),
+            Self::Gltf(settings) => serialize::<GltfLoader>(settings),
+        }
+    }
 }
 
 struct ImageImport {
@@ -376,6 +381,8 @@ struct Draft {
     file: PathBuf,
     original: Option<Vec<u8>>,
     settings: LoaderSettings,
+    /// The settings as they were read or stored.
+    stored: Vec<u8>,
 }
 
 impl Draft {
@@ -394,7 +401,7 @@ impl Draft {
         let image = match extension {
             "gltf" | "glb" => false,
             ext if ImageLoader::SUPPORTED_FILE_EXTENSIONS.contains(&ext) => true,
-            _ => return Err("No import settings are available for this file type.".into()),
+            _ => return Err(NO_SETTINGS.into()),
         };
         let roots = Roots::read(project, settings).map_err(|err| err.to_string())?;
         let root = (roots.folder(&place.root)).map_err(|err| err.to_string())?;
@@ -416,15 +423,19 @@ impl Draft {
         Ok(Self {
             file,
             original,
+            stored: settings.serialize()?,
             settings,
         })
     }
 
+    fn is_changed(&self) -> bool {
+        self.settings
+            .serialize()
+            .map_or(true, |settings| settings != self.stored)
+    }
+
     fn save(&mut self) -> Result<(), String> {
-        let bytes = match &self.settings {
-            LoaderSettings::Image(image) => image.serialize(),
-            LoaderSettings::Gltf(settings) => serialize::<GltfLoader>(settings),
-        }?;
+        let bytes = self.settings.serialize()?;
         let directory = self.file.parent().ok_or("Missing metadata directory.")?;
         let mut temp = tempfile::NamedTempFile::new_in(directory).map_err(|err| err.to_string())?;
         temp.write_all(&bytes).map_err(|err| err.to_string())?;
@@ -438,10 +449,14 @@ impl Draft {
             temp.persist_noclobber(&self.file)
         }
         .map_err(|err| err.to_string())?;
+        self.stored.clone_from(&bytes);
         self.original = Some(bytes);
         Ok(())
     }
 }
+
+/// Most files have none, which needs no message.
+const NO_SETTINGS: &str = "No import settings are available for this file type.";
 
 fn read_sidecar(file: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::symlink_metadata(file) {
@@ -497,15 +512,14 @@ pub(crate) fn serialize<L: AssetLoader>(settings: &L::Settings) -> Result<Vec<u8
 }
 
 #[derive(Component)]
-struct ImportDraft {
+pub(in crate::ui) struct ImportDraft {
     path: AssetPath<'static>,
     data: Draft,
 }
 
 #[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 pub(in crate::ui) fn sync_import_settings(
-    mut assets: ResMut<AssetSelection>,
-    entities: Res<Selection>,
+    target: Res<Target>,
     project: Option<Res<ProjectRoot>>,
     settings: Option<Res<ProjectSettings>>,
     mut entity_view: Single<&mut Node, (With<EntityInspector>, Without<ImportBody>)>,
@@ -515,23 +529,11 @@ pub(in crate::ui) fn sync_import_settings(
     mut shown: Local<Option<(AssetPath<'static>, PathBuf)>>,
     mut commands: Commands,
 ) {
-    if assets
-        .0
-        .as_ref()
-        .is_some_and(|(_, tick)| *tick != entities.last_changed())
-    {
-        assets.0 = None;
-    }
-    let next = assets.0.as_ref().map(|(path, _)| {
-        (
-            path.clone(),
-            project
-                .as_deref()
-                .map(|root| root.0.clone())
-                .unwrap_or_default(),
-        )
+    let next = target.asset.as_ref().map(|path| {
+        let project = project.as_deref().map(|root| root.0.clone());
+        (path.clone(), project.unwrap_or_default())
     });
-    if *shown == next && !assets.is_changed() {
+    if *shown == next && !target.is_changed() {
         return;
     }
     let active = next.is_some();
@@ -544,8 +546,13 @@ pub(in crate::ui) fn sync_import_settings(
         .remove::<ImportDraft>()
         .remove::<PreviewRequest>();
     if let Some((path, _)) = &next {
-        let heading = path.to_string();
-        let mut scenes: Vec<Box<dyn Scene>> = vec![Box::new(wrapped_label(heading, ink::E6))];
+        let mut scenes: Vec<Box<dyn Scene>> = Vec::new();
+        let editable = super::asset_file::editable(&registry.read(), settings.as_deref(), path);
+        // Those that the Inspector edits open in no other program.
+        let opens = path.label().is_none()
+            && editable.is_none()
+            && RootPath::of(path, settings.as_deref()).is_some();
+        scenes.push(Box::new(header(path, opens, target.locked)));
         if let Some(source) = path.source().as_str()
             && server.get_source("editor_inspection").is_ok()
         {
@@ -553,29 +560,21 @@ pub(in crate::ui) fn sync_import_settings(
                 path: path.clone(),
                 details: server.load(inspection_request(source, path.path())),
             });
-            scenes.insert(
-                1,
-                Box::new(bsn! {
-                    PreviewBody
-                    Node { flex_direction: FlexDirection::Column, row_gap: px(4) }
-                }),
-            );
+            scenes.push(Box::new(bsn! { AssetActions Node { flex_shrink: 0.0 } }));
         }
-        if RootPath::of(path, settings.as_deref()).is_some() {
-            scenes.extend(crate::ui::asset_files::buttons());
-        }
-        if super::asset_file::editable(&registry.read(), settings.as_deref(), path).is_some() {
+        if editable.is_some() {
             scenes.push(Box::new(super::asset_file::content(path)));
         }
         match Draft::read(project.as_deref(), settings.as_deref(), path) {
             Ok(draft) => {
-                scenes.push(Box::new(label("Import Settings", ink::E6)));
+                scenes.push(Box::new(section("Import Settings")));
+                let mut rows: Vec<Box<dyn Scene>> = Vec::new();
                 let options = match &draft.settings {
                     LoaderSettings::Image(image) => vec![
                         (OptionField::Srgb, "sRGB", image.loader.is_srgb),
                         (
                             OptionField::ExpandGrayscale,
-                            "Expand grayscale to RGBA",
+                            "Grayscale to RGBA",
                             image.loader.expand_grayscale,
                         ),
                     ],
@@ -593,42 +592,181 @@ pub(in crate::ui) fn sync_import_settings(
                         ),
                     ],
                 };
-                scenes.extend(options.into_iter().map(|(field, caption, checked)| {
-                    Box::new(option_row(field, caption, checked)) as Box<dyn Scene>
-                }));
+                rows.extend(
+                    options
+                        .into_iter()
+                        .map(|(field, caption, checked)| option_row(field, caption, checked)),
+                );
                 if let LoaderSettings::Image(image) = &draft.settings {
-                    scenes.extend(ImageField::ALL.map(|field| {
-                        Box::new(image_row(field, field.name(image))) as Box<dyn Scene>
-                    }));
+                    rows.extend(ImageField::ALL.map(|field| image_row(field, field.name(image))));
                 }
+                rows.push(Box::new(bsn! {
+                    Node { column_gap: px(6), justify_content: JustifyContent::FlexEnd, padding: UiRect::top(px(6)) }
+                    Children [
+                        @settings_button("Revert")
+                        on(revert_settings)
+                        --
+                        @settings_button("Apply")
+                        on(apply_settings)
+                    ]
+                }));
+                rows.push(Box::new(
+                    bsn! { @wrapped_label("", ink::DIM) SettingsStatus },
+                ));
                 scenes.push(Box::new(bsn! {
-                    @wide_button(icons::FILE, "Apply Import Settings")
-                    TabIndex(0)
-                    on(apply_settings)
+                    Node {
+                        flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0,
+                        padding: UiRect::axes(px(10), px(8)),
+                    }
+                    Children [ {rows} ]
                 }));
                 container.insert(ImportDraft {
                     path: path.clone(),
                     data: draft,
                 });
             }
-            Err(_)
-                if super::asset_file::editable(&registry.read(), settings.as_deref(), path)
-                    .is_some() => {}
-            Err(message) => scenes.push(Box::new(wrapped_label(message, ink::DIM))),
+            Err(message) if editable.is_some() || message == NO_SETTINGS => {}
+            Err(message) => scenes.push(Box::new(bsn! {
+                Node {
+                    padding: UiRect::axes(px(10), px(8)), flex_shrink: 0.0,
+                    flex_direction: FlexDirection::Column,
+                }
+                Children [ @wrapped_label(message, ink::DIM) ]
+            })),
         }
-        scenes.push(Box::new(
-            bsn! { @wrapped_label("", ink::DIM) SettingsStatus },
-        ));
         container.apply_scene(bsn! { Children [ {scenes} ] });
     }
     *shown = next;
+}
+
+/// The icon, the name and the type of the asset.
+fn header(path: &AssetPath<'static>, opens: bool, locked: bool) -> impl Scene {
+    let extension = path.path().extension().and_then(|ext| ext.to_str());
+    let (icon, color) = match extension.unwrap_or_default() {
+        _ if path.label().is_some() => (icons::BOX, ink::C4C4),
+        "gltf" | "glb" => (icons::BOX_MODEL, colors::INSTANCE),
+        "bsn" => (icons::BOX_FILLED, colors::INSTANCE),
+        ext if ImageLoader::SUPPORTED_FILE_EXTENSIONS.contains(&ext) => {
+            (icons::FILE_IMAGE, ink::C4C4)
+        }
+        _ => (icons::FILE, ink::C4C4),
+    };
+    let open = opens.then(|| {
+        bsn! {
+            @button("Open")
+            on(|_: On<Activate>, mut commands: Commands| {
+                commands.queue(|world: &mut World| {
+                    if let Some(path) = world.resource::<Target>().asset.clone() {
+                        open_asset(world, &path);
+                    }
+                });
+            })
+        }
+    });
+    bsn! {
+        Node {
+            padding: UiRect { left: px(10), right: px(6), top: px(8), bottom: px(9) },
+            column_gap: px(8), align_items: AlignItems::Center, flex_shrink: 0.0,
+        }
+        Children [
+            @icon_sq(icon, 22.0, color)
+            --
+            Node {
+                flex_direction: FlexDirection::Column, row_gap: px(2), flex_grow: 1.0,
+                flex_basis: px(0), min_width: px(0),
+            }
+            Children [
+                @text(asset_name(path), 13.0, Weight::SemiBold, ink::E6)
+                TextLayout { linebreak: LineBreak::WordOrCharacter }
+                --
+                @text("", 11.0, Weight::Regular, ink::DIM)
+                TextLayout { linebreak: LineBreak::WordOrCharacter }
+                StatusLine
+            ]
+            --
+            @{open}
+            --
+            @lock_button(locked)
+        ]
+    }
+}
+
+/// The title above settings, in the style of a component.
+fn section(title: &'static str) -> impl Scene {
+    bsn! {
+        Node {
+            height: px(26), width: percent(100), flex_shrink: 0.0, border: UiRect::top(px(1)),
+            padding: UiRect::horizontal(px(10)), align_items: AlignItems::Center,
+        }
+        BackgroundColor(colors::ITEM_BG)
+        BorderColor::all(colors::WINDOW_BG)
+        Children [ @text(title, 12.0, Weight::SemiBold, ink::E6) ]
+    }
+}
+
+fn button(title: &'static str) -> impl Scene {
+    bsn! {
+        Button
+        TabIndex(0)
+        Node {
+            height: px(22), padding: UiRect::horizontal(px(12)), flex_shrink: 0.0,
+            align_items: AlignItems::Center, border_radius: BorderRadius::all(px(4)),
+        }
+        BackgroundColor(colors::ITEM_BG)
+        HoverBackground { normal: colors::ITEM_BG, hover: colors::ITEM_BG_ACTIVE }
+        Children [ @label(title, ink::E6) Pickable::IGNORE ]
+    }
+}
+
+/// Only works while there are changes.
+#[derive(Component, Clone, Default)]
+pub(in crate::ui) struct SettingsButton;
+
+fn settings_button(title: &'static str) -> impl Scene {
+    bsn! { @button(title) SettingsButton InteractionDisabled }
+}
+
+pub(in crate::ui) fn refresh_settings_buttons(
+    drafts: Query<Ref<ImportDraft>>,
+    buttons: Query<(Entity, &Children, Ref<SettingsButton>)>,
+    mut texts: Query<&mut TextColor>,
+    mut commands: Commands,
+) {
+    let Ok(draft) = drafts.single() else {
+        return;
+    };
+    for (button, children, added) in &buttons {
+        if !draft.is_changed() && !added.is_added() {
+            continue;
+        }
+        let changed = draft.data.is_changed();
+        if changed {
+            commands.entity(button).remove::<InteractionDisabled>();
+        } else {
+            commands.entity(button).insert(InteractionDisabled);
+        }
+        for child in children {
+            if let Ok(mut text) = texts.get_mut(*child) {
+                text.0 = if changed {
+                    ink::E6
+                } else {
+                    ink::DIM.with_alpha(0.5)
+                };
+            }
+        }
+    }
+}
+
+fn revert_settings(_: On<Activate>, mut target: ResMut<Target>) {
+    // Reads them again.
+    target.set_changed();
 }
 
 pub(super) fn wrapped_label(value: impl Into<String>, color: Color) -> impl Scene {
     bsn! {
         @label(value, color)
         TextLayout { linebreak: LineBreak::WordOrCharacter }
-        Node { flex_shrink: 0.0, min_width: px(0) }
+        Node { flex_shrink: 0.0, min_width: px(0), width: percent(100) }
     }
 }
 
@@ -641,20 +779,16 @@ enum OptionField {
     Animations,
 }
 
-fn option_row(field: OptionField, caption: &'static str, checked: bool) -> impl Scene {
+fn option_row(field: OptionField, caption: &'static str, checked: bool) -> Box<dyn Scene> {
     let checked = checked.then_some(bsn! { Checked });
-    bsn! {
-        Node { column_gap: px(6), align_items: AlignItems::Center }
-        Children [
-            @FeathersCheckbox
-            TabIndex(0)
-            field
-            @{checked}
-            on(change_option)
-            --
-            @label(caption, ink::D1D1)
-        ]
-    }
+    let checkbox = bsn! {
+        @FeathersCheckbox
+        TabIndex(0)
+        field
+        @{checked}
+        on(change_option)
+    };
+    captioned(Some(caption.to_owned().into()), Box::new(checkbox))
 }
 
 /// How a texture is stored, and how a material reads it.
@@ -745,37 +879,34 @@ fn find_name<T: PartialEq>(choices: &[(&'static str, T)], value: T) -> &'static 
         .map_or("Custom", |(name, _)| name)
 }
 
-fn image_row(field: ImageField, current: &'static str) -> impl Scene {
+fn image_row(field: ImageField, current: &'static str) -> Box<dyn Scene> {
     let caption = match field {
         ImageField::Filter => "Filter",
-        ImageField::Wrap => "Outside the image",
-        ImageField::Anisotropy => "Sharpness at flat angles",
-        ImageField::Compression => "Compress for graphics cards",
+        ImageField::Wrap => "Wrap mode",
+        ImageField::Anisotropy => "Anisotropy",
+        ImageField::Compression => "Compression",
     };
-    bsn! {
-        Node { flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 }
+    let button = bsn! {
+        Button
+        TabIndex(0)
+        field
+        Node {
+            height: px(22),
+            width: percent(100),
+            padding: UiRect::horizontal(px(5)),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween,
+            border_radius: BorderRadius::all(px(3)),
+        }
+        BackgroundColor(colors::ITEM_BG)
+        on(open_image_choices)
         Children [
-            @label(caption, ink::D1D1)
+            @text(current, 11.0, Weight::Regular, ink::DCDC) Pickable::IGNORE
             --
-            Button
-            TabIndex(0)
-            field
-            Node {
-                height: px(22),
-                padding: UiRect::horizontal(px(5)),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::SpaceBetween,
-                border_radius: BorderRadius::all(px(3)),
-            }
-            BackgroundColor(colors::ITEM_BG)
-            on(open_image_choices)
-            Children [
-                @label(current, ink::E6) Pickable::IGNORE
-                --
-                @icon_sq(icons::CHEVRON_DOWN, 12.0, ink::C4C4) Pickable::IGNORE
-            ]
+            @icon_sq(icons::CHEVRON_DOWN, 12.0, ink::C4C4) Pickable::IGNORE
         ]
-    }
+    };
+    captioned(Some(caption.to_owned().into()), Box::new(button))
 }
 
 #[derive(Component, Clone, Copy)]
@@ -804,7 +935,8 @@ fn open_image_choices(
             }) as Box<dyn Scene>
         })
         .collect();
-    super::show_component_menu(node, transform, *root, &menus, items, "", &mut commands);
+    let anchor = super::anchor(node, transform);
+    super::show_component_menu(anchor, *root, &menus, items, "", &mut commands);
 }
 
 fn choose_image_option(
@@ -864,19 +996,18 @@ fn change_option(
 
 fn apply_settings(
     _: On<Activate>,
-    assets: Res<AssetSelection>,
-    entities: Res<Selection>,
+    target: Res<Target>,
     mut drafts: Query<&mut ImportDraft>,
     mut status: Query<&mut Text, With<SettingsStatus>>,
     server: Res<AssetServer>,
     processing: Option<Res<Processing>>,
 ) {
-    let (Some((path, tick)), Ok(mut draft), Ok(mut status)) =
-        (&assets.0, drafts.single_mut(), status.single_mut())
+    let (Some(path), Ok(mut draft), Ok(mut status)) =
+        (&target.asset, drafts.single_mut(), status.single_mut())
     else {
         return;
     };
-    if *tick != entities.last_changed() || path != &draft.path {
+    if path != &draft.path {
         return;
     }
     status.0 = match draft.data.save() {
@@ -1031,11 +1162,20 @@ mod tests {
         ))
         .init_resource::<Selection>()
         .init_resource::<AssetSelection>()
+        .init_resource::<Target>()
         .init_asset::<Font>()
         .init_asset::<bevy_ui_svg::Svg>()
         .insert_resource(root)
-        .add_systems(Update, sync_import_settings);
-        let entity = app.world_mut().spawn_empty().id();
+        .add_systems(
+            Update,
+            (
+                crate::ui::inspector::follow_target,
+                sync_import_settings,
+                refresh_settings_buttons,
+            )
+                .chain(),
+        );
+        let entity = app.world_mut().spawn(Transform::IDENTITY).id();
         let entity_view = app
             .world_mut()
             .spawn((EntityInspector, Node::default()))
@@ -1060,32 +1200,53 @@ mod tests {
         );
         assert!(world.get::<ImportDraft>(asset_view).is_some());
 
+        app.update();
+        let button = |app: &mut App, title: &str| {
+            let world = app.world_mut();
+            let mut buttons = world.query_filtered::<(Entity, &Children), With<SettingsButton>>();
+            let (button, _) = buttons
+                .iter(world)
+                .find(|(_, children)| world.get::<Text>(children[0]).unwrap().0 == title)
+                .unwrap();
+            (
+                button,
+                !world.entity(button).contains::<InteractionDisabled>(),
+            )
+        };
+        let change = |app: &mut App| {
+            let world = app.world_mut();
+            let mut fields = world.query::<(Entity, &OptionField)>();
+            let (source, _) = fields
+                .iter(world)
+                .find(|(_, field)| matches!(field, OptionField::Srgb))
+                .unwrap();
+            world.trigger(ValueChange {
+                source,
+                value: false,
+                is_final: true,
+            });
+            app.update();
+        };
+        assert!(!button(&mut app, "Apply").1);
+        change(&mut app);
+        let (revert, enabled) = button(&mut app, "Revert");
+        assert!(enabled);
+        app.world_mut().trigger(Activate { entity: revert });
+        app.update();
+        app.update();
+        assert!(!button(&mut app, "Revert").1);
+        let draft = app.world().get::<ImportDraft>(asset_view).unwrap();
+        assert!(
+            matches!(&draft.data.settings, LoaderSettings::Image(image) if image.loader.is_srgb)
+        );
+
+        change(&mut app);
+        let (apply, enabled) = button(&mut app, "Apply");
+        assert!(enabled);
+        app.world_mut().trigger(Activate { entity: apply });
+        app.update();
+        assert!(!button(&mut app, "Apply").1);
         let world = app.world_mut();
-        let field = world
-            .query::<(Entity, &OptionField)>()
-            .iter(world)
-            .find_map(|(entity, field)| matches!(field, OptionField::Srgb).then_some(entity))
-            .unwrap();
-        world.trigger(ValueChange {
-            source: field,
-            value: false,
-            is_final: true,
-        });
-        let mut apply = world.query::<(Entity, &Children)>();
-        let button = apply
-            .iter(world)
-            .find_map(|(entity, children)| {
-                children
-                    .iter()
-                    .any(|child| {
-                        world
-                            .get::<Text>(child)
-                            .is_some_and(|text| text.0 == "Apply Import Settings")
-                    })
-                    .then_some(entity)
-            })
-            .unwrap();
-        world.trigger(Activate { entity: button });
         let file = world
             .resource::<ProjectRoot>()
             .0

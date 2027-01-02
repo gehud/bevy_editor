@@ -11,6 +11,7 @@ use bevy::{
 use crate::ui::{
     asset_browser::{AssetBrowserState, Layout},
     context_menu::menu_item,
+    inspector::{self, InspectorState, Target},
     panels::Panels,
     widgets::{PopupMenu, scroll_to_focused_item, show_popup_menu},
 };
@@ -26,8 +27,13 @@ struct CloseTab(PanelId);
 #[derive(Component, Clone)]
 pub(super) struct AddTabButton(pub NodeId);
 
+/// Opens the options of the panel with this ID.
 #[derive(Component, Clone, Default)]
-pub(super) struct AssetsOptionsButton;
+pub(super) struct OptionsButton(pub &'static str);
+
+pub(super) fn has_options(panel: &str) -> bool {
+    matches!(panel, "assets" | "inspector")
+}
 
 #[derive(Component, Clone)]
 struct AddTab {
@@ -115,38 +121,43 @@ pub(super) fn open_add(
     show_popup_menu("Dock Tab Menu", anchor, *root, &menus, items, &mut commands);
 }
 
-pub(super) fn open_assets_options(
+pub(super) fn open_options(
     activate: On<Activate>,
-    buttons: Query<(&ComputedNode, &UiGlobalTransform), With<AssetsOptionsButton>>,
+    buttons: Query<(&OptionsButton, &ComputedNode, &UiGlobalTransform)>,
     root: Single<(Entity, &ComputedNode, &UiGlobalTransform), With<DockRoot>>,
     menus: Query<Entity, With<PopupMenu>>,
     browser: Res<AssetBrowserState>,
+    (target, inspector): (Res<Target>, Res<InspectorState>),
     mut commands: Commands,
 ) {
-    let Ok((node, transform)) = buttons.get(activate.entity) else {
+    let Ok((OptionsButton(panel), node, transform)) = buttons.get(activate.entity) else {
         return;
     };
-    let items = [
-        (Layout::OneColumn, "One Column"),
-        (Layout::TwoColumns, "Two Columns"),
-    ]
-    .into_iter()
-    .map(|(layout, title)| {
-        let mark = if browser.layout() == layout {
-            "✓  "
-        } else {
-            "    "
-        };
-        menu_item(format!("{mark}{title}"), true, move |world| {
-            world.resource_mut::<AssetBrowserState>().set_layout(layout);
-        })
-    })
-    .collect();
+    let items = if *panel == "inspector" {
+        inspector::options(&target, &inspector)
+    } else {
+        layouts(browser.layout())
+    };
     let anchor = Rect::from_center_size(
         transform.translation * node.inverse_scale_factor,
         node.size() * node.inverse_scale_factor,
     );
     show_popup_menu("Dock Tab Menu", anchor, *root, &menus, items, &mut commands);
+}
+
+fn layouts(current: Layout) -> Vec<Box<dyn Scene>> {
+    [
+        (Layout::OneColumn, "One Column"),
+        (Layout::TwoColumns, "Two Columns"),
+    ]
+    .into_iter()
+    .map(|(layout, title)| {
+        let mark = if current == layout { "✓  " } else { "    " };
+        menu_item(format!("{mark}{title}"), true, move |world| {
+            world.resource_mut::<AssetBrowserState>().set_layout(layout);
+        })
+    })
+    .collect()
 }
 
 fn close_tab(activate: On<Activate>, items: Query<&CloseTab>, mut layout: ResMut<DockLayout>) {

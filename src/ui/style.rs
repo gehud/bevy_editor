@@ -59,8 +59,6 @@ pub mod colors {
     pub const PANEL_BORDER: Color = hex(0x303030);
     /// Inputs and component cards.
     pub const ITEM_BORDER: Color = palette::WARM_GRAY_1; // #414142
-    /// Tree guide lines.
-    pub const TREE_GUIDE: Color = hex(0x414141);
     /// Thin separators inside toolbars.
     pub const DIVIDER: Color = hexa(0xFFFFFF, 26);
     /// Border of the active document tab.
@@ -82,7 +80,6 @@ pub mod ink {
     pub const DADA: Color = hex(0xDADADA);
     pub const DBDB: Color = hex(0xDBDBDB);
     pub const DCDC: Color = hex(0xDCDCDC);
-    pub const D1D1: Color = hex(0xD1D1D1);
     pub const C8C8: Color = hex(0xC8C8C8);
     pub const C4C4: Color = hex(0xC4C4C4);
     pub const C2C2: Color = hex(0xC2C2C2);

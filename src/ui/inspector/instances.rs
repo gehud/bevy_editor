@@ -102,6 +102,17 @@ impl InstanceView {
         view
     }
 
+    /// The icon of a link, for the header.
+    pub(super) fn icon(&self) -> Option<(&'static str, Color)> {
+        self.file.as_ref().filter(|_| self.member.is_none())?;
+        let icon = if self.opens {
+            icons::BOX_FILLED
+        } else {
+            icons::BOX_MODEL
+        };
+        Some((icon, colors::INSTANCE))
+    }
+
     pub(super) fn controls(&self) -> Vec<Box<dyn Scene>> {
         let mut controls: Vec<Box<dyn Scene>> = Vec::new();
         if let (Some(link), Some(file)) = (self.link, &self.file) {
@@ -153,10 +164,8 @@ impl InstanceView {
             controls.push(Box::new(bsn! {
                 Node {
                     width: percent(100), flex_shrink: 0.0, flex_direction: FlexDirection::Column,
-                    row_gap: px(6), padding: UiRect::axes(px(8), px(7)),
-                    border: UiRect::all(px(1)), border_radius: BorderRadius::all(px(5)),
+                    row_gap: px(6),
                 }
-                BorderColor::all(colors::ITEM_BORDER)
                 Children [
                     Node { column_gap: px(6), align_items: AlignItems::Center, overflow: Overflow::clip() }
                     Children [

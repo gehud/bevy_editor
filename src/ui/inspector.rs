@@ -1,6 +1,6 @@
-//! The Inspector's component cards and selection-aware panel layout.
+//! The Inspector: the sections of the components, or a file, and a preview below.
 //!
-//! The cards are rebuilt only when the shown entity, its set of components, a card's collapsed
+//! The sections are rebuilt only when the shown entity, its set of components, a section's collapsed
 //! state, filter or reflected field layout changes. Each field widget carries a [`FieldBinding`] (component type plus
 //! reflection path); every frame [`refresh_inspector_fields`] copies the world's values into the
 //! widgets (except the one being typed into), and edits are written back through reflection.
@@ -8,9 +8,9 @@
 //! - Numbers, `bool`s, `String`s, `Vec2`/`Vec3`/`Vec4` and `Quat`s (as Euler angles in degrees)
 //!   are editable. Structs and tuple structs nest, and enum variants can be chosen when their
 //!   fields have registered defaults. Supported collections and typed asset handles are editable.
-//! - `Name` is edited as text.
-//! - Click a card header to collapse it (remembered per component type).
-//! - The filter field hides cards whose name doesn't contain its text.
+//! - `Name` is edited as text in the header.
+//! - Click the header of a section to collapse it (remembered per component type).
+//! - What is shown is the [`Target`], which can be locked while the selection changes.
 
 use std::{any::TypeId, sync::Arc};
 
@@ -63,9 +63,11 @@ use crate::{
 };
 
 use super::{
+    accessibility::ControlName,
     asset_browser::{Catalog, Inspections, compatible_assets},
+    context_menu::menu_item,
     dock::DockRoot,
-    style::{Badge, Weight, badged_icon, colors, icon_sq, ink, text},
+    style::{Badge, HoverBackground, Weight, badged_icon, colors, icon, icon_sq, ink, text},
     widgets::{PopupMenu, filter_bar, scroll_to_focused_item, show_popup_menu, wide_button},
 };
 
@@ -76,12 +78,23 @@ const MAX_TEXT: usize = 80;
 
 mod asset_file;
 mod audio_preview;
+mod image_preview;
 mod import;
 mod instances;
 mod model_preview;
+mod preview;
+mod target;
 mod value_editor;
+pub(super) use image_preview::fit_images;
 use instances::InstanceView;
-pub(super) use model_preview::{Shape, Stage, render_preview_models, sphere_mesh};
+pub(super) use model_preview::{
+    Shape, Stage, render_preview_models, sphere_mesh, turn_preview_models,
+};
+pub(crate) use preview::SimplePreview;
+pub use preview::{InspectorPreview, PreviewTarget, refresh_preview};
+pub(super) use preview::{PreviewState, update as update_preview};
+pub(crate) use target::InspectorView;
+pub(super) use target::{Target, follow as follow_target};
 
 pub use value_editor::ValueEditorContext;
 pub(super) use value_editor::update as update_custom_fields;
@@ -93,8 +106,8 @@ pub(super) use asset_file::{
 pub(crate) use import::selected_file;
 pub(super) use import::{
     AssetSelection, AssetTarget, ImportQueue, asset_roots, create_scene_asset,
-    finish_source_import, import_dropped_files, place_for_new_files, refresh_asset_preview,
-    replace_shown_asset, sync_import_settings,
+    finish_source_import, import_dropped_files, place_for_new_files, refresh_asset_status,
+    refresh_settings_buttons, replace_shown_asset, sync_import_settings,
 };
 pub(crate) use import::{
     import_files, import_folder, read_settings as read_import_settings, show_asset,
@@ -103,19 +116,11 @@ pub(super) use instances::make_scene;
 pub(crate) use instances::{extract_scene, new_variant, open_link, unpack_link};
 
 pub(super) fn register_extensions(app: &mut App) {
-    app.register_asset_preview::<WorldAsset, _>(|server, path| {
-        model_preview::model_node(model_preview::PreviewAsset::Scene(server.load(path)))
-    })
-    .register_asset_preview::<StandardMaterial, _>(|server, path| {
-        model_preview::model_node(model_preview::PreviewAsset::Material(server.load(path)))
-    })
-    .register_asset_preview::<Mesh, _>(|server, path| {
-        model_preview::model_node(model_preview::PreviewAsset::Mesh(server.load(path)))
-    })
-    .register_asset_preview::<bevy::audio::AudioSource, _>(|server, path| {
-        audio_preview::content(server.load(path))
-    })
-    .add_systems(
+    model_preview::register(app);
+    let extensions = &mut app.world_mut().resource_mut::<Extensions>();
+    extensions.add_built_in_preview::<Image>(image_preview::ImagePreview);
+    extensions.add_built_in_preview::<bevy::audio::AudioSource>(audio_preview::AudioPreview);
+    app.add_systems(
         PostUpdate,
         audio_preview::cleanup.after(bevy::ui::UiSystems::Layout),
     )
@@ -148,7 +153,7 @@ pub(super) fn register_extensions(app: &mut App) {
                 vector_field(Some(caption.to_owned().into()), axes, false)
             })
             .collect::<Vec<_>>();
-        bsn! { Node { flex_direction: FlexDirection::Column } Children [ {rows} ] }
+        bsn! { Node { flex_direction: FlexDirection::Column, row_gap: px(3) } Children [ {rows} ] }
     });
 }
 
@@ -164,6 +169,8 @@ pub(super) fn inspector_content() -> impl Scene {
             @entity_content()
             --
             @import::content()
+            --
+            @preview::pane()
         ]
     }
 }
@@ -171,44 +178,93 @@ pub(super) fn inspector_content() -> impl Scene {
 #[derive(Component, Clone, Default)]
 pub(super) struct EntityInspector;
 
-/// Filter, "Add Component" and the component cards.
+/// The header, the sections of the components and "Add Component".
 fn entity_content() -> impl Scene {
     bsn! {
         EntityInspector
         Node {
             flex_grow: 1.0,
+            flex_basis: px(0),
             min_height: px(0),
             flex_direction: FlexDirection::Column,
-            row_gap: px(8),
-            padding: UiRect::all(px(6)),
         }
         Children [
-            Node { flex_direction: FlexDirection::Column, row_gap: px(6), width: percent(100) }
+            FilterRow
+            Node { display: Display::None, flex_shrink: 0.0, width: percent(100), padding: UiRect::all(px(6)) }
             Children [
                 @filter_bar()
                 InspectorFilter
-                --
-                @wide_button(icons::PACKAGE_PLUS, "Add Component")
-                AddComponentButton
-                on(open_add_component)
             ]
             --
             Node {
                 flex_direction: FlexDirection::Column,
-                row_gap: px(6),
                 width: percent(100),
                 flex_grow: 1.0,
+                flex_basis: px(0),
                 min_height: px(0),
                 overflow: Overflow::scroll_y(),
             }
             ScrollArea
             InspectorBody
         ]
-        BackgroundColor(colors::PANE_BG)
     }
 }
 
-/// The container the cards are rebuilt into.
+/// The filter field is only there while it is turned on in the options of the panel.
+#[derive(Component, Clone, Default)]
+pub(super) struct FilterRow;
+
+pub(super) fn show_filter(state: Res<InspectorState>, mut rows: Query<&mut Node, With<FilterRow>>) {
+    let display = match state.view.filter {
+        true => Display::Flex,
+        false => Display::None,
+    };
+    for mut row in &mut rows {
+        if row.display != display {
+            row.display = display;
+        }
+    }
+}
+
+pub(super) fn restore_view(
+    workspace: Option<Res<crate::workspace::Workspace>>,
+    mut state: ResMut<InspectorState>,
+) {
+    if let Some(workspace) = workspace {
+        state.view = workspace.inspector_view();
+    }
+}
+
+/// The options of the panel, in the menu of its grip.
+pub(super) fn options(target: &Target, state: &InspectorState) -> Vec<Box<dyn Scene>> {
+    fn change(world: &mut World, change: impl Fn(&mut InspectorView)) {
+        change(&mut world.resource_mut::<InspectorState>().view);
+    }
+    let marked = |mark, title: &str| format!("{}{title}", if mark { "✓  " } else { "    " });
+    let view = &state.view;
+    vec![
+        menu_item(marked(!view.debug, "Normal"), true, |world| {
+            change(world, |view| view.debug = false);
+        }),
+        menu_item(marked(view.debug, "Debug"), true, |world| {
+            change(world, |view| view.debug = true);
+        }),
+        menu_item(marked(target.locked, "Lock"), true, target::toggle_lock),
+        menu_item(marked(view.filter, "Filter Components"), true, |world| {
+            change(world, |view| view.filter ^= true);
+        }),
+        menu_item(marked(false, "Collapse All"), true, |world| {
+            let mut sections = world.query::<&CardToggle>();
+            let sections: Vec<_> = sections.iter(world).map(|section| section.0).collect();
+            (world.resource_mut::<InspectorState>().collapsed).extend(sections);
+        }),
+        menu_item(marked(false, "Expand All"), true, |world| {
+            world.resource_mut::<InspectorState>().collapsed.clear();
+        }),
+    ]
+}
+
+/// The container the sections are rebuilt into.
 #[derive(Component, Clone, Default)]
 pub(super) struct InspectorBody;
 
@@ -216,24 +272,34 @@ pub(super) struct InspectorBody;
 #[derive(Component, Clone, Default)]
 pub(super) struct InspectorFilter;
 
-/// Component card state.
 #[derive(Resource, Default)]
-pub struct InspectorState {
-    /// Component types whose cards are collapsed.
+pub(crate) struct InspectorState {
+    /// Component types whose sections are collapsed.
     collapsed: HashSet<TypeId>,
     /// The filter text, trimmed and lowercased.
     filter: String,
+    pub(crate) view: InspectorView,
 }
 
-/// What the cards were last built from.
+#[cfg(test)]
+impl InspectorState {
+    pub(crate) fn with_view(view: InspectorView) -> Self {
+        Self { view, ..default() }
+    }
+}
+
+/// What the sections were last built from.
 #[derive(PartialEq, Default)]
 pub(super) struct Shown {
     entity: Option<Entity>,
-    /// The listed components and whether each card is collapsed.
+    /// The listed components and whether each section is collapsed.
     cards: Vec<(ComponentId, bool)>,
     field_shapes: Vec<FieldShape>,
     instance: InstanceView,
-    selection: Vec<Entity>,
+    target: Target,
+    has_visibility: bool,
+    /// The types of the listed components.
+    kinds: Vec<TypeId>,
 }
 
 #[derive(PartialEq)]
@@ -307,7 +373,7 @@ pub(super) fn read_inspector_filter(
     }
 }
 
-/// A component's card title: its short type name.
+/// The title of a component's section: its short type name.
 fn card_title(info: &ComponentInfo, registry: &TypeRegistry) -> String {
     info.type_id()
         .and_then(|type_id| registry.get(type_id))
@@ -321,26 +387,51 @@ fn card_title(info: &ComponentInfo, registry: &TypeRegistry) -> String {
         .unwrap_or_else(|| info.name().shortname().to_string())
 }
 
-/// Rebuilds the cards when the shown entity or its components change.
+/// The components that Normal mode leaves out, because the engine keeps them up to date.
+fn computed_components() -> HashSet<TypeId> {
+    use bevy::{
+        camera::{primitives::*, visibility::*},
+        light::*,
+    };
+    crate::scene_file::derived_components()
+        .chain([
+            // The Scene Tree shows these.
+            TypeId::of::<ChildOf>(),
+            TypeId::of::<Children>(),
+            TypeId::of::<Cascades>(),
+            TypeId::of::<CascadesFrusta>(),
+            TypeId::of::<CubemapFrusta>(),
+            TypeId::of::<CascadesVisibleEntities>(),
+            TypeId::of::<CubemapVisibleEntities>(),
+            TypeId::of::<VisibleMeshEntities>(),
+            TypeId::of::<bevy::render::sync_world::SyncToRenderWorld>(),
+        ])
+        .collect()
+}
+
+/// Rebuilds the sections when the shown entity or its components change.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 pub(super) fn sync_inspector(
     mut commands: Commands,
     body: Single<Entity, With<InspectorBody>>,
-    selection: Res<Selection>,
+    target: Res<Target>,
     entities: Query<EntityRef, crate::editing::SceneFilter>,
     components: &Components,
     registry: Res<AppTypeRegistry>,
     state: Res<InspectorState>,
     extensions: Res<Extensions>,
-    mut last: Local<Option<Shown>>,
+    (mut last, mut computed): (Local<Option<Shown>>, Local<Option<HashSet<TypeId>>>),
 ) {
     let registry = registry.read();
-    let entity = selection.primary().and_then(|e| entities.get(e).ok());
+    let computed = computed.get_or_insert_with(computed_components);
+    let view = &state.view;
+    let filter = if view.filter { &*state.filter } else { "" };
+    let entity = target.primary().and_then(|e| entities.get(e).ok());
 
     let mut cards: Vec<(ComponentId, &ComponentInfo, String)> = Vec::new();
     if let Some(entity) = entity {
         for &id in entity.archetype().components() {
-            if selection.entities().iter().any(|&entity| {
+            if target.entities.iter().any(|&entity| {
                 !entities
                     .get(entity)
                     .is_ok_and(|entity| entity.contains_id(id))
@@ -358,8 +449,11 @@ pub(super) fn sync_inspector(
                     TypeId::of::<InstanceMember>(),
                     TypeId::of::<InstanceOverrides>(),
                     TypeId::of::<OverrideProblems>(),
+                    // The header shows it.
+                    TypeId::of::<Name>(),
                 ]
                 .contains(&id)
+                    || !view.debug && computed.contains(&id)
             }) {
                 continue;
             }
@@ -382,17 +476,12 @@ pub(super) fn sync_inspector(
                 continue;
             }
             let title = card_title(info, &registry);
-            if title.to_lowercase().contains(&state.filter) {
+            if title.to_lowercase().contains(filter) {
                 cards.push((id, info, title));
             }
         }
-        // `Name` and `Transform` come first, as in other editors; the rest keep their order.
-        let rank = |info: &ComponentInfo| match info.type_id() {
-            Some(t) if t == TypeId::of::<Name>() => 0,
-            Some(t) if t == TypeId::of::<Transform>() => 1,
-            _ => 2,
-        };
-        cards.sort_by_key(|(_, info, _)| rank(info));
+        // `Transform` comes first, as in other editors; the rest keep their order.
+        cards.sort_by_key(|(_, info, _)| info.type_id() != Some(TypeId::of::<Transform>()));
     }
     let is_collapsed =
         |info: &ComponentInfo| info.type_id().is_some_and(|t| state.collapsed.contains(&t));
@@ -414,7 +503,12 @@ pub(super) fn sync_inspector(
     let shown = Shown {
         instance,
         field_shapes,
-        selection: selection.entities().to_vec(),
+        target: target.clone(),
+        kinds: cards
+            .iter()
+            .filter_map(|(_, info, _)| info.type_id())
+            .collect(),
+        has_visibility: entity.is_some_and(|entity| entity.contains::<Visibility>()),
         entity: entity.map(|e| e.id()),
         cards: cards
             .iter()
@@ -425,26 +519,38 @@ pub(super) fn sync_inspector(
         return;
     }
 
-    let mut scenes = shown.instance.controls();
-    let cards: Vec<Box<dyn Scene>> = match entity {
-        None => vec![Box::new(note("Nothing selected"))],
-        Some(_) if cards.is_empty() => vec![Box::new(note("No matching components"))],
-        Some(entity) => cards
-            .into_iter()
-            .map(|(_, info, title)| {
+    let mut scenes: Vec<Box<dyn Scene>> = Vec::new();
+    match entity {
+        None => scenes.push(Box::new(note("Nothing selected"))),
+        Some(entity) => {
+            scenes.push(header(entity, &shown));
+            if cards.is_empty() && !filter.is_empty() {
+                scenes.push(Box::new(note("No matching components")));
+            }
+            scenes.extend(cards.into_iter().map(|(_, info, title)| {
                 card(
                     entity,
                     info,
                     title,
                     is_collapsed(info),
                     &registry,
-                    (selection.entities(), &shown.instance.own),
+                    (&target.entities, &shown.instance.own),
                     &extensions,
                 )
-            })
-            .collect(),
-    };
-    scenes.extend(cards);
+            }));
+            let member = entity.get::<InstanceMember>();
+            if member.is_none_or(|member| member.owner.is_some()) {
+                scenes.push(Box::new(bsn! {
+                    Node { width: percent(100), padding: UiRect::axes(px(8), px(12)), justify_content: JustifyContent::Center, flex_shrink: 0.0 }
+                    Children [
+                        @wide_button(icons::PACKAGE_PLUS, "Add Component")
+                        Node { max_width: px(230) }
+                        on(open_add_component)
+                    ]
+                }));
+            }
+        }
+    }
     commands
         .entity(*body)
         .despawn_related::<Children>()
@@ -452,16 +558,105 @@ pub(super) fn sync_inspector(
     *last = Some(shown);
 }
 
-/// A dim one-line message in place of the cards.
-fn note(message: &'static str) -> impl Scene {
+/// The name of the object, whether it is shown, and the file that it is linked to.
+fn header(entity: EntityRef, shown: &Shown) -> Box<dyn Scene> {
+    let instance = &shown.instance;
+    let member = entity.get::<InstanceMember>();
+    let editable = member.is_none_or(|member| member.owner.is_some());
+    let bind = |component, kind| {
+        let mut binding = FieldBinding::new(entity.id(), component, String::new(), kind);
+        let peers = shown.target.entities.iter().copied();
+        binding
+            .peers
+            .extend(peers.filter(|&other| other != entity.id()));
+        binding
+    };
+    let (icon, color) = instance.icon().unwrap_or_else(|| {
+        let mut kinds = shown
+            .kinds
+            .iter()
+            .filter_map(|id| component_icon(Some(*id)));
+        (kinds.next().unwrap_or(icons::BOX), ink::C4C4)
+    });
+    let visible = shown.has_visibility.then(|| {
+        let binding = bind(TypeId::of::<Visibility>(), FieldKind::Shown);
+        let checkbox = bsn! {
+            @FeathersCheckbox
+            binding
+            ControlName("Visible")
+            on(bool_changed)
+        };
+        disabled_unless(editable, checkbox)
+    });
+    let name = text_field(None, bind(TypeId::of::<Name>(), FieldKind::Name), editable);
+    let renamed = (instance.own.iter())
+        .any(|target| target.component == Name::type_path())
+        .then(|| mark(0.0));
+    let linked = instance.controls();
+    Box::new(bsn! {
+        Node {
+            width: percent(100), flex_shrink: 0.0, flex_direction: FlexDirection::Column,
+            row_gap: px(7), padding: UiRect { left: px(10), right: px(6), top: px(8), bottom: px(9) },
+        }
+        Children [
+            Node { column_gap: px(7), align_items: AlignItems::Center }
+            Children [
+                @icon_sq(icon, 18.0, color) Pickable::IGNORE
+                --
+                @{visible}
+                --
+                Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0) }
+                Children [ @{name} ]
+                --
+                @target::lock_button(shown.target.locked)
+            ]
+            --
+            {linked}
+            --
+            @{renamed}
+        ]
+    })
+}
+
+/// Marks what the instance overrides, at the left edge.
+fn mark(left: f32) -> impl Scene {
     bsn! {
-        @text(message, 12.0, Weight::Regular, ink::DIM)
-        Node { margin: UiRect::axes(px(6), px(4)) }
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(left), top: px(0), bottom: px(0), width: px(2),
+        }
+        BackgroundColor(colors::INSTANCE)
+        Pickable::IGNORE
     }
 }
 
-#[derive(Component, Default, Clone)]
-struct AddComponentButton;
+/// The icon of an object or a section. Most components have none of their own.
+fn component_icon(component: Option<TypeId>) -> Option<&'static str> {
+    let is = |types: &[TypeId]| component.is_some_and(|id| types.contains(&id));
+    if is(&[TypeId::of::<Camera>()]) {
+        Some(icons::VIDEO)
+    } else if is(&[
+        TypeId::of::<PointLight>(),
+        TypeId::of::<SpotLight>(),
+        TypeId::of::<DirectionalLight>(),
+    ]) {
+        Some(icons::LIGHTBULB)
+    } else if is(&[TypeId::of::<Sprite>(), TypeId::of::<ImageNode>()]) {
+        Some(icons::FILE_IMAGE)
+    } else if is(&[TypeId::of::<Mesh3d>(), TypeId::of::<Mesh2d>()]) {
+        Some(icons::SHAPES)
+    } else {
+        None
+    }
+}
+
+/// A dim one-line message in place of the sections.
+fn note(message: &'static str) -> impl Scene {
+    bsn! {
+        @text(message, 12.0, Weight::Regular, ink::DIM)
+        Node { margin: UiRect::axes(px(10), px(8)), flex_shrink: 0.0 }
+    }
+}
 
 #[derive(Component, Clone)]
 struct ComponentMenuItem {
@@ -536,14 +731,20 @@ type PopupRoot<'w, 's> =
     Single<'w, 's, (Entity, &'static ComputedNode, &'static UiGlobalTransform), With<DockRoot>>;
 
 fn open_add_component(_: On<Activate>, mut commands: Commands) {
-    commands.queue(pick_component);
+    commands.queue(|world: &mut World| {
+        let entities = world.resource::<Target>().entities.clone();
+        add_component_to(world, &entities);
+    });
 }
 
 /// Lets the user choose a component to add to every selected entity that lacks it.
 pub(crate) fn pick_component(world: &mut World) {
-    let targets: Vec<_> = world
-        .resource::<Selection>()
-        .entities()
+    let entities = world.resource::<Selection>().entities().to_vec();
+    add_component_to(world, &entities);
+}
+
+fn add_component_to(world: &mut World, entities: &[Entity]) {
+    let targets: Vec<_> = entities
         .iter()
         .copied()
         .filter(|&entity| {
@@ -589,89 +790,126 @@ pub(crate) fn pick_component(world: &mut World) {
     });
 }
 
-#[expect(clippy::too_many_arguments, reason = "a Bevy observer")]
 fn open_card_actions(
     event: On<Activate>,
     buttons: Query<(&CardActions, &ComputedNode, &UiGlobalTransform)>,
-    root: PopupRoot,
-    menus: Query<Entity, With<PopupMenu>>,
-    (selection, copied): (Res<Selection>, Option<Res<CopiedComponent>>),
-    entities: Query<EntityRef, SceneFilter>,
-    components: &Components,
-    registry: Res<AppTypeRegistry>,
-    mut commands: Commands,
+    menu: CardMenu,
 ) {
-    let Ok((&CardActions { entity, type_id }, node, transform)) = buttons.get(event.entity) else {
-        return;
-    };
-    let registry = registry.read();
-    let mut items = Vec::new();
-    let targets: Arc<[Entity]> = if selection.contains(entity) {
-        selection.entities().into()
-    } else {
-        [entity].into()
-    };
-    let mut add = |entities: &Arc<[Entity]>, action, title: String| {
-        items.push(component_menu_item(
-            ComponentMenuItem {
-                entities: entities.clone(),
-                type_id,
-                action,
-            },
-            title,
-        ));
-    };
-    add(
-        &[entity].into(),
-        MenuAction::CopyValues,
-        "Copy Values".into(),
-    );
-    if copied.is_some_and(|copied| copied.type_id == type_id) {
-        add(&targets, MenuAction::PasteValues, "Paste Values".into());
+    if let Ok((actions, node, transform)) = buttons.get(event.entity) {
+        menu.open(*actions, anchor(node, transform));
     }
-    if let Some(registration) = registry.get(type_id) {
-        for (action, title) in [
-            (ComponentAction::Reset, "Reset"),
-            (ComponentAction::Remove, "Remove"),
-        ] {
-            if targets.iter().any(|&target| {
-                entities
-                    .get(target)
-                    .is_ok_and(|target| action.available(target, components, registration))
-            }) {
-                add(&targets, MenuAction::Change(action), title.to_owned());
+}
+
+/// A right click on the header of a section opens its menu too.
+fn open_card_menu(mut click: On<PointerClick>, headers: Query<&CardActions>, menu: CardMenu) {
+    if click.button == PointerButton::Secondary
+        && let Ok(actions) = headers.get(click.entity)
+    {
+        click.propagate(false);
+        let cursor = click.pointer.position;
+        menu.open(*actions, Rect::from_corners(cursor, cursor));
+    }
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct CardMenu<'w, 's> {
+    root: PopupRoot<'w, 's>,
+    menus: Query<'w, 's, Entity, With<PopupMenu>>,
+    target: Res<'w, Target>,
+    copied: Option<Res<'w, CopiedComponent>>,
+    entities: Query<'w, 's, EntityRef<'static>, SceneFilter>,
+    components: &'w Components,
+    registry: Res<'w, AppTypeRegistry>,
+    commands: Commands<'w, 's>,
+}
+
+impl CardMenu<'_, '_> {
+    fn open(self, CardActions { entity, type_id }: CardActions, anchor: Rect) {
+        let Self {
+            root,
+            menus,
+            target,
+            copied,
+            entities,
+            components,
+            registry,
+            mut commands,
+        } = self;
+        let registry = registry.read();
+        let mut items = Vec::new();
+        let targets: Arc<[Entity]> = if target.entities.contains(&entity) {
+            target.entities.as_slice().into()
+        } else {
+            [entity].into()
+        };
+        let mut add = |entities: &Arc<[Entity]>, action, title: String| {
+            items.push(component_menu_item(
+                ComponentMenuItem {
+                    entities: entities.clone(),
+                    type_id,
+                    action,
+                },
+                title,
+            ));
+        };
+        add(
+            &[entity].into(),
+            MenuAction::CopyValues,
+            "Copy Values".into(),
+        );
+        if copied.is_some_and(|copied| copied.type_id == type_id) {
+            add(&targets, MenuAction::PasteValues, "Paste Values".into());
+        }
+        if let Some(registration) = registry.get(type_id) {
+            for (action, title) in [
+                (ComponentAction::Reset, "Reset"),
+                (ComponentAction::Remove, "Remove"),
+            ] {
+                if targets.iter().any(|&target| {
+                    entities
+                        .get(target)
+                        .is_ok_and(|target| action.available(target, components, registration))
+                }) {
+                    add(&targets, MenuAction::Change(action), title.to_owned());
+                }
             }
         }
-    }
-    if targets.len() == 1
-        && let Ok(target) = entities.get(entity)
-        && let Some(registration) = registry.get(type_id)
-    {
-        let name = registration.type_info().type_path();
-        let mut own = InstanceView::read(target, &entities).own;
-        own.retain(|target| target.component == name);
-        if let Some(owner) = target
-            .get::<InstanceMember>()
-            .and_then(|member| member.owner)
-            && !own.is_empty()
+        if targets.len() == 1
+            && let Ok(target) = entities.get(entity)
+            && let Some(registration) = registry.get(type_id)
         {
-            items.extend(InstanceView::menu_items(owner, own));
+            let name = registration.type_info().type_path();
+            let mut own = InstanceView::read(target, &entities).own;
+            own.retain(|target| target.component == name);
+            if let Some(owner) = target
+                .get::<InstanceMember>()
+                .and_then(|member| member.owner)
+                && !own.is_empty()
+            {
+                items.extend(InstanceView::menu_items(owner, own));
+            }
         }
+        show_component_menu(
+            anchor,
+            *root,
+            &menus,
+            items,
+            "No component actions available",
+            &mut commands,
+        );
     }
-    show_component_menu(
-        node,
-        transform,
-        *root,
-        &menus,
-        items,
-        "No component actions available",
-        &mut commands,
-    );
+}
+
+/// The place of a button, for a menu below it.
+fn anchor(node: &ComputedNode, transform: &UiGlobalTransform) -> Rect {
+    Rect::from_center_size(
+        transform.translation * node.inverse_scale_factor,
+        node.size() * node.inverse_scale_factor,
+    )
 }
 
 fn show_component_menu(
-    node: &ComputedNode,
-    transform: &UiGlobalTransform,
+    anchor: Rect,
     root: (Entity, &ComputedNode, &UiGlobalTransform),
     menus: &Query<Entity, With<PopupMenu>>,
     mut items: Vec<Box<dyn Scene>>,
@@ -684,16 +922,12 @@ fn show_component_menu(
             InteractionDisabled
         }));
     }
-    let anchor = Rect::from_center_size(
-        transform.translation * node.inverse_scale_factor,
-        node.size() * node.inverse_scale_factor,
-    );
     show_popup_menu("Component Menu", anchor, root, menus, items, commands);
 }
 
-// --- Cards ------------------------------------------------------------------------------------
+// --- Sections ------------------------------------------------------------------------------------
 
-/// Identifies the component type a card header collapses.
+/// Identifies the component type that the header of a section collapses.
 #[derive(Component, Clone, Copy)]
 struct CardToggle(TypeId);
 
@@ -703,7 +937,7 @@ impl Default for CardToggle {
     }
 }
 
-/// One component's card: a header (click to collapse) and its fields.
+/// One component's section: a header (click to collapse) and its fields.
 fn card(
     entity: EntityRef,
     info: &ComponentInfo,
@@ -757,16 +991,6 @@ fn card(
                 value.as_partial_reflect(),
             )]
         }
-        Some((t, _)) if t == TypeId::of::<Name>() => {
-            let mut binding = FieldBinding::new(entity.id(), t, String::new(), FieldKind::Name);
-            binding.peers.extend(
-                selection
-                    .iter()
-                    .copied()
-                    .filter(|&other| other != entity.id()),
-            );
-            vec![text_field(None, binding, editable)]
-        }
         Some((t, value)) => {
             let cx = FieldCx {
                 entity: entity.id(),
@@ -778,6 +1002,7 @@ fn card(
                 extensions,
                 selection,
                 map_keys: Vec::new(),
+                indent: 0,
             };
             struct_fields(value.as_partial_reflect(), "", &cx, 0)
         }
@@ -802,7 +1027,7 @@ fn card(
     let kind_icon = if is_transform {
         icons::MOVE_3D_SMALL
     } else {
-        icons::BOX
+        component_icon(type_id).unwrap_or(icons::BOX)
     };
     let chevron = if collapsed {
         icons::CHEVRON_RIGHT
@@ -810,23 +1035,27 @@ fn card(
         icons::CHEVRON_DOWN
     };
     let toggle = CardToggle(type_id.unwrap_or(TypeId::of::<()>()));
-    let actions: Box<dyn Scene> = if let Some(type_id) =
-        type_id.filter(|_| member.is_none_or(|member| member.owner.is_some()))
-    {
-        let target = CardActions {
+    let target = type_id
+        .filter(|_| editable || member.is_none())
+        .map(|type_id| CardActions {
             entity: entity.id(),
             type_id,
-        };
-        Box::new(bsn! {
+        });
+    let menu = target.map(|target| bsn! { target on(open_card_menu) });
+    let actions = target.map(|target| {
+        bsn! {
             Button
-            Node { width: px(18), height: px(18), align_items: AlignItems::Center, justify_content: JustifyContent::Center }
+            Node {
+                width: px(20), height: px(20), align_items: AlignItems::Center, flex_shrink: 0.0,
+                justify_content: JustifyContent::Center, border_radius: BorderRadius::all(px(3)),
+            }
+            BackgroundColor(Color::NONE)
+            HoverBackground { normal: Color::NONE, hover: colors::ITEM_BG_ACTIVE }
             target
             on(open_card_actions)
             Children [ @icon_sq(icons::ELLIPSIS, 15.0, ink::C4C4) Pickable::IGNORE ]
-        })
-    } else {
-        Box::new(bsn! { @icon_sq(icons::ELLIPSIS, 15.0, ink::DIM) Pickable::IGNORE })
-    };
+        }
+    });
 
     let badge = added.then_some(Badge::Added);
     let mut children: Vec<Box<dyn Scene>> = vec![Box::new(bsn! {
@@ -834,26 +1063,25 @@ fn card(
         Node {
             height: px(26),
             width: percent(100),
-            padding: UiRect::horizontal(px(8)),
+            padding: UiRect { left: px(8), right: px(6) },
+            column_gap: px(6),
             align_items: AlignItems::Center,
-            justify_content: JustifyContent::SpaceBetween,
-            border_radius: BorderRadius::top(px(5)),
         }
         BackgroundColor(colors::ITEM_BG)
         toggle
+        @{menu}
         crate::ui::accessibility::KeyClicks
         on(toggle_card)
         Children [
-            @icon_sq(chevron, 15.0, ink::C4C4)
+            @icon_sq(chevron, 13.0, ink::C4C4)
             Pickable::IGNORE
             --
-            Node { column_gap: px(5), align_items: AlignItems::Center, min_width: px(0) }
+            @badged_icon(kind_icon, 14.0, ink::C4C4, badge)
+            --
+            Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), overflow: Overflow::clip() }
             Pickable::IGNORE
             Children [
-                @badged_icon(kind_icon, 13.0, ink::C4C4, badge)
-                --
-                @text(title, 12.0, Weight::Medium, ink::DCDC)
-                TextShadow { offset: Vec2::new(0.0, 1.0), color: Color::srgba(0.0, 0.0, 0.0, 0.2) }
+                @text(title, 12.0, Weight::SemiBold, ink::E6)
                 Pickable::IGNORE
             ]
             --
@@ -865,8 +1093,8 @@ fn card(
             Node {
                 width: percent(100),
                 flex_direction: FlexDirection::Column,
-                row_gap: px(4),
-                padding: UiRect { left: px(7), right: px(7), top: px(5), bottom: px(7) },
+                row_gap: px(3),
+                padding: UiRect { left: px(PADDING), right: px(8), top: px(6), bottom: px(8) },
             }
             Children [ {fields} ]
         }));
@@ -886,22 +1114,15 @@ fn card(
             width: percent(100),
             flex_shrink: 0.0,
             flex_direction: FlexDirection::Column,
-            overflow: Overflow::clip(),
-            border: UiRect::all(px(1)),
-            border_radius: BorderRadius::all(px(5)),
+            border: UiRect::top(px(1)),
         }
-        BackgroundColor(colors::PANE_BG)
-        BorderColor { top: colors::ITEM_BORDER, bottom: colors::ITEM_BORDER, left: colors::ITEM_BORDER, right: colors::ITEM_BORDER }
-        BoxShadow(vec![ShadowStyle {
-            color: Color::srgba(0.0, 0.0, 0.0, 0.88),
-            x_offset: px(0),
-            y_offset: px(0),
-            spread_radius: px(0),
-            blur_radius: px(1),
-        }])
+        BorderColor::all(colors::WINDOW_BG)
         Children [ {children} ]
     })
 }
+
+/// The space at the left of the fields of a section.
+const PADDING: f32 = 14.0;
 
 fn toggle_card(
     mut click: On<PointerClick>,
@@ -911,8 +1132,11 @@ fn toggle_card(
     let Ok(CardToggle(type_id)) = toggles.get(click.entity) else {
         return;
     };
+    if click.button != PointerButton::Primary {
+        return;
+    }
     click.propagate(false);
-    if click.button == PointerButton::Primary && !state.collapsed.remove(type_id) {
+    if !state.collapsed.remove(type_id) {
         state.collapsed.insert(*type_id);
     }
 }
@@ -920,6 +1144,7 @@ fn toggle_card(
 // --- Fields -----------------------------------------------------------------------------------
 
 /// What fields are built for.
+#[derive(Clone)]
 struct FieldCx<'a> {
     entity: Entity,
     component: TypeId,
@@ -931,6 +1156,19 @@ struct FieldCx<'a> {
     extensions: &'a Extensions,
     selection: &'a [Entity],
     map_keys: Vec<MapKey>,
+    /// How many groups the fields are in.
+    indent: u8,
+}
+
+impl FieldCx<'_> {
+    /// For the members of a group. Without a caption of its own, they are not moved to the right.
+    fn inside(&self, caption: Option<&Caption>) -> Self {
+        let indent = self.indent + u8::from(caption.is_some());
+        Self {
+            indent,
+            ..self.clone()
+        }
+    }
 }
 
 /// The entities whose fields the Inspector can show: those of the scene and the open asset file.
@@ -982,6 +1220,8 @@ enum FieldKind {
     Text,
     /// The `Name` component.
     Name,
+    /// Whether a `Visibility` is not `Hidden`.
+    Shown,
     /// One axis of the translation (`part` 0), Euler rotation in degrees (1) or scale (2) of a
     /// `GlobalTransform`.
     GlobalPart {
@@ -1351,23 +1591,21 @@ fn field(
     depth: usize,
 ) -> Box<dyn Scene> {
     let overridden = cx.map_keys.is_empty() && cx.overrides.iter().any(|field| meets(field, &path));
-    let caption = caption.map(|text| Caption { text, overridden });
+    let caption = caption.map(|text| Caption {
+        text,
+        overridden,
+        indent: cx.indent,
+    });
     let content = field_widget(caption, value, path, cx, depth);
     if !overridden {
         return content;
     }
     Box::new(bsn! {
-        Node { flex_direction: FlexDirection::Column, width: percent(100) }
+        Node { flex_direction: FlexDirection::Column, width: percent(100), flex_shrink: 0.0 }
         Children [
             @{content}
             --
-            // At the left edge of the card, or of the group.
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(-7), top: px(0), bottom: px(0), width: px(2),
-            }
-            BackgroundColor(colors::INSTANCE)
-            Pickable::IGNORE
+            @mark(-PADDING)
         ]
     })
 }
@@ -1386,6 +1624,7 @@ struct Caption {
     text: String,
     /// The instance has another value than the file.
     overridden: bool,
+    indent: u8,
 }
 
 impl From<String> for Caption {
@@ -1393,6 +1632,7 @@ impl From<String> for Caption {
         Self {
             text,
             overridden: false,
+            indent: 0,
         }
     }
 }
@@ -1436,7 +1676,11 @@ fn field_widget(
         return value_editor::field(caption, id, bind(path, FieldKind::Custom), editable);
     }
     if editable && let Some(asset) = AssetField::read(value, cx.registry) {
-        return choice_field(caption, bind(path, FieldKind::Asset), asset.label());
+        return choice_field(
+            caption,
+            bind(path, FieldKind::Asset),
+            short_asset(&asset.label()).to_owned(),
+        );
     }
 
     if let Some(color) = read_color(value) {
@@ -1485,6 +1729,7 @@ fn field_widget(
         return text_field(caption, bind(path, FieldKind::Text), editable);
     }
 
+    let inner = cx.inside(caption.as_ref());
     match value.reflect_ref() {
         ReflectRef::Enum(variant) => {
             let picker = if editable {
@@ -1496,7 +1741,7 @@ fn field_widget(
             } else {
                 read_only_field(None, bind(path.clone(), FieldKind::ReadOnly))
             };
-            let mut fields = vec![picker];
+            let mut fields = Vec::new();
             if depth < MAX_DEPTH {
                 fields.extend(variant.iter_fields().enumerate().map(|(index, member)| {
                     let name = member
@@ -1506,52 +1751,47 @@ fn field_widget(
                         Some(self::caption(&name)),
                         member.value(),
                         format!("{path}.{name}"),
-                        cx,
+                        &inner,
                         depth + 1,
                     )
                 }));
             }
-            return field_group(caption, fields);
+            return field_group(caption, Some(picker), fields);
         }
         ReflectRef::List(list) if depth < MAX_DEPTH => {
             let binding = bind(path.clone(), FieldKind::ReadOnly);
-            let mut fields = vec![read_only_field(None, binding.clone())];
             let can_edit = editable
                 && cx.selection.len() == 1
                 && value.reflect_partial_eq(value) == Some(true);
+            let mut head = read_only_field(None, binding.clone());
+            let mut fields: Vec<Box<dyn Scene>> = Vec::new();
             if can_edit {
-                let action = ListAction::Append;
-                let control = list_control(&binding, action, list.len());
+                let control = list_control(&binding, ListAction::Append, list.len());
                 let has_default = list_item_default(list, cx.registry).is_some();
-                let disabled = (!has_default).then_some(bsn! { InteractionDisabled });
-                fields.push(Box::new(bsn! {
-                    @wide_button(icons::PLUS, "Add Item")
-                    control
-                    @{disabled}
-                    on(edit_list)
-                }));
+                let add = bsn! { @small_button(icons::PLUS, "Add item") control on(edit_list) };
+                head = with_buttons(head, vec![disabled_unless(has_default, add)]);
                 if !has_default {
-                    fields.push(Box::new(bsn! {
-                        @text("No default for item type", 11.0, Weight::Regular, ink::DIM)
-                    }));
+                    fields.push(Box::new(hint("No default for item type")));
                 }
             }
             for (index, item) in list.iter().enumerate() {
-                fields.push(collection_item(index, item, &path, cx, depth));
+                let mut item = collection_item(index, item, &path, &inner, depth);
                 if can_edit {
                     let control = list_control(&binding, ListAction::Remove(index), list.len());
-                    fields.push(Box::new(bsn! {
-                        @wide_button(icons::MINUS, "Remove Item")
+                    let remove = bsn! {
+                        @small_button(icons::MINUS, "Remove item")
                         control
                         on(edit_list)
-                    }));
+                    };
+                    item = with_buttons(item, vec![Box::new(remove)]);
                 }
+                fields.push(item);
             }
-            return field_group(caption, fields);
+            return field_group(caption, Some(head), fields);
         }
         ReflectRef::Map(_) | ReflectRef::Set(_) if editable && cx.selection.len() == 1 => {
             let binding = bind(path.clone(), FieldKind::ReadOnly);
-            let mut fields = vec![read_only_field(None, binding.clone())];
+            let mut fields: Vec<Box<dyn Scene>> = Vec::new();
             if let Some((key, member)) = entry_types(value)
                 && cx.registry.get(key).is_some()
                 && member.is_none_or(|ty| {
@@ -1567,7 +1807,7 @@ fn field_widget(
                     (false, false) => "Type member as RON and press Enter",
                 };
                 let key = bind(path.clone(), FieldKind::CollectionKey);
-                fields.push(Box::new(bsn! {
+                let input = bsn! {
                     @FeathersTextInputContainer
                     Node { height: px(22), width: percent(100), flex_grow: 0.0 }
                     Children [
@@ -1576,28 +1816,32 @@ fn field_widget(
                         key
                         on(text_keys)
                     ]
-                }));
+                };
+                let caption = Caption {
+                    text: "New".into(),
+                    overridden: false,
+                    indent: inner.indent,
+                };
+                fields.push(captioned(Some(caption), Box::new(input)));
             }
-            let picker = EntryPicker(binding);
+            let picker = EntryPicker(binding.clone());
             let add_picker = picker.clone();
             let has_defaults = entry_defaults(value, cx.registry).is_some();
-            let disabled = (!has_defaults).then_some(bsn! { InteractionDisabled });
-            fields.push(Box::new(bsn! {
-                @wide_button(icons::PLUS, "Add Default Entry")
-                add_picker
-                @{disabled}
-                on(insert_default_entry)
-            }));
-            if !has_defaults {
-                fields.push(Box::new(bsn! {
-                    @text("Entry type lacks a default", 11.0, Weight::Regular, ink::DIM)
-                }));
-            }
-            fields.push(Box::new(bsn! {
-                @wide_button(icons::MINUS, "Remove Entry")
+            let remove = bsn! {
+                @small_button(icons::MINUS, "Remove entry")
                 picker
                 on(open_entry_choices)
-            }));
+            };
+            let add = bsn! {
+                @small_button(icons::PLUS, "Add default entry")
+                add_picker
+                on(insert_default_entry)
+            };
+            let buttons = vec![Box::new(remove) as _, disabled_unless(has_defaults, add)];
+            let head = with_buttons(read_only_field(None, binding), buttons);
+            if !has_defaults {
+                fields.push(Box::new(hint("Entry type lacks a default")));
+            }
             if depth < MAX_DEPTH
                 && let ReflectRef::Map(map) = value.reflect_ref()
             {
@@ -1606,9 +1850,8 @@ fn field_widget(
                     let title = format!("{key:?}");
                     if let Some(key) = editable_map_key(key, &path, cx.registry) {
                         let mut entry = FieldCx {
-                            map_keys: cx.map_keys.clone(),
                             overrides: Vec::new(),
-                            ..*cx
+                            ..inner.clone()
                         };
                         entry.map_keys.push(key);
                         entries.push((
@@ -1620,21 +1863,14 @@ fn field_widget(
                 entries.sort_by(|a, b| a.0.cmp(&b.0));
                 fields.extend(entries.into_iter().map(|(_, scene)| scene));
             }
-            return field_group(caption, fields);
+            return field_group(caption, Some(head), fields);
         }
 
         ReflectRef::Array(array) if depth < MAX_DEPTH => {
-            let mut fields = vec![read_only_field(
-                None,
-                bind(path.clone(), FieldKind::ReadOnly),
-            )];
-            fields.extend(
-                array
-                    .iter()
-                    .enumerate()
-                    .map(|(i, item)| collection_item(i, item, &path, cx, depth)),
-            );
-            return field_group(caption, fields);
+            let head = read_only_field(None, bind(path.clone(), FieldKind::ReadOnly));
+            let items = array.iter().enumerate();
+            let items = items.map(|(i, item)| collection_item(i, item, &path, &inner, depth));
+            return field_group(caption, Some(head), items.collect());
         }
         _ => {}
     }
@@ -1651,8 +1887,8 @@ fn field_widget(
         {
             return field_widget(caption, inner, format!("{path}.0"), cx, depth + 1);
         }
-        let members = struct_fields(value, &path, cx, depth + 1);
-        return field_group(caption, members);
+        let members = struct_fields(value, &path, &inner, depth + 1);
+        return field_group(caption, None, members);
     }
     let reason = match value.reflect_ref() {
         ReflectRef::Map(_) | ReflectRef::Set(_) => "Collection editing unavailable",
@@ -1737,52 +1973,95 @@ fn collection_item(
     )
 }
 
-fn field_group(caption: Option<Caption>, members: Vec<Box<dyn Scene>>) -> Box<dyn Scene> {
-    captioned(
-        caption,
-        Box::new(bsn! {
-            Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: px(4),
-                width: percent(100),
-                padding: UiRect::left(px(8)),
-                border: UiRect::left(px(1)),
-            }
-            BorderColor::all(colors::TREE_GUIDE)
-            Children [ {members} ]
-        }),
-    )
+/// Members below their caption. `head` is at the right of the caption.
+fn field_group(
+    caption: Option<Caption>,
+    head: Option<Box<dyn Scene>>,
+    mut members: Vec<Box<dyn Scene>>,
+) -> Box<dyn Scene> {
+    if caption.is_some() || head.is_some() {
+        let head = head.unwrap_or_else(|| Box::new(bsn! { Node {} }));
+        members.insert(0, captioned(caption, head));
+    }
+    Box::new(bsn! {
+        Node { flex_direction: FlexDirection::Column, row_gap: px(3), width: percent(100), flex_shrink: 0.0 }
+        Children [ {members} ]
+    })
 }
 
-/// Small caption above a field.
-fn field_caption(caption: Caption) -> impl Scene {
+/// A dim remark between the fields.
+fn hint(message: &'static str) -> impl Scene {
+    bsn! {
+        @text(message, 11.0, Weight::Regular, ink::DIM)
+        TextLayout { linebreak: LineBreak::WordBoundary }
+    }
+}
+
+/// A button of the size of an icon, at the right of a field. Screen readers read its name.
+fn small_button(path: &'static str, name: &'static str) -> impl Scene {
+    // The file with the minus has the height of the line only.
+    let size = match path {
+        icons::MINUS => Vec2::new(9.0, 1.0),
+        _ => Vec2::splat(18.0),
+    };
+    bsn! {
+        Button
+        ControlName(name)
+        Node {
+            width: px(20), height: px(22), flex_shrink: 0.0, align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center, border_radius: BorderRadius::all(px(3)),
+        }
+        BackgroundColor(Color::NONE)
+        HoverBackground { normal: Color::NONE, hover: colors::ITEM_BG_ACTIVE }
+        Children [ @icon(path, size.x, size.y, ink::C4C4) Pickable::IGNORE ]
+    }
+}
+
+fn with_buttons(content: Box<dyn Scene>, buttons: Vec<Box<dyn Scene>>) -> Box<dyn Scene> {
+    Box::new(bsn! {
+        Node { width: percent(100), column_gap: px(2), flex_shrink: 0.0 }
+        Children [
+            Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), flex_direction: FlexDirection::Column }
+            Children [ @{content} ]
+            --
+            {buttons}
+        ]
+    })
+}
+
+/// The part of the width that captions take.
+const CAPTION_WIDTH: f32 = 34.0;
+
+/// `content` at the right of an optional caption.
+fn captioned(caption: Option<Caption>, content: Box<dyn Scene>) -> Box<dyn Scene> {
+    let Some(caption) = caption else {
+        return content;
+    };
     let (weight, color) = if caption.overridden {
         (Weight::Bold, ink::F2F2)
     } else {
-        (Weight::Regular, ink::D1D1.with_alpha(0.8))
+        (Weight::Regular, ink::C8C8)
     };
-    bsn! {
-        Node { padding: UiRect::vertical(px(3)) }
+    let indent = f32::from(caption.indent) * 12.0;
+    Box::new(bsn! {
+        Node { width: percent(100), column_gap: px(6), flex_shrink: 0.0 }
         Children [
-            @text(caption.text, 10.0, weight, color)
-            TextShadow { offset: Vec2::new(0.0, 1.0), color: ink::SHADOW }
-        ]
-    }
-}
-
-/// `content` under an optional caption.
-fn captioned(caption: Option<Caption>, content: Box<dyn Scene>) -> Box<dyn Scene> {
-    match caption {
-        None => content,
-        Some(caption) => Box::new(bsn! {
-            Node { flex_direction: FlexDirection::Column, row_gap: px(2), width: percent(100) }
+            Node {
+                width: percent(CAPTION_WIDTH), min_height: px(22), flex_shrink: 0.0,
+                padding: UiRect::left(px(indent)), align_items: AlignItems::Center,
+            }
             Children [
-                @field_caption(caption)
-                --
-                @{content}
+                @text(caption.text, 11.0, weight, color)
+                TextLayout { linebreak: LineBreak::WordOrCharacter }
             ]
-        }),
-    }
+            --
+            Node {
+                flex_grow: 1.0, flex_basis: px(0), min_width: px(0), min_height: px(22),
+                flex_direction: FlexDirection::Column, justify_content: JustifyContent::Center,
+            }
+            Children [ @{content} ]
+        ]
+    })
 }
 
 /// Adds [`InteractionDisabled`] to `scene` unless `editable`.
@@ -1919,7 +2198,7 @@ fn vector_field(
         caption,
         with_mixed_values(
             Box::new(bsn! {
-                Node { width: percent(100), column_gap: px(8), padding: UiRect::left(px(1)) }
+                Node { width: percent(100), column_gap: px(4) }
                 Children [ {inputs} ]
             }),
             mixed,
@@ -1929,12 +2208,6 @@ fn vector_field(
 
 fn bool_field(caption: Option<Caption>, binding: FieldBinding, editable: bool) -> Box<dyn Scene> {
     let mixed = vec![binding.clone()];
-    let caption = caption.unwrap_or_else(|| String::new().into());
-    let weight = if caption.overridden {
-        Weight::Bold
-    } else {
-        Weight::Regular
-    };
     let checkbox = disabled_unless(
         editable,
         bsn! {
@@ -1943,25 +2216,17 @@ fn bool_field(caption: Option<Caption>, binding: FieldBinding, editable: bool) -
             on(bool_changed)
         },
     );
-    with_mixed_values(
-        Box::new(bsn! {
-            Node { column_gap: px(6), align_items: AlignItems::Center, padding: UiRect::vertical(px(2)) }
-            Children [
-                @{checkbox}
-                --
-                @text(caption.text, 11.0, weight, ink::D1D1)
-            ]
-        }),
-        mixed,
-    )
+    captioned(caption, with_mixed_values(checkbox, mixed))
 }
 
 fn text_field(caption: Option<Caption>, binding: FieldBinding, editable: bool) -> Box<dyn Scene> {
     let mixed = vec![binding.clone()];
+    let name = (binding.kind == FieldKind::Name).then_some(bsn! { ControlName("Name") });
     let input = disabled_unless(
         editable,
         bsn! {
             @FeathersTextInput
+            @{name}
             binding
             on(text_keys)
             on(text_focus_lost)
@@ -2009,6 +2274,7 @@ fn choice_field(
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::SpaceBetween,
                     border_radius: BorderRadius::all(px(3)),
+                    overflow: Overflow::clip(),
                 }
                 BackgroundColor(colors::ITEM_BG)
                 binding
@@ -2018,10 +2284,17 @@ fn choice_field(
                 on(drop_on_field)
                 Children [
                     @text(current, 11.0, Weight::Regular, ink::DCDC)
+                    Node { min_width: px(0) }
                     Pickable::IGNORE
                     --
-                    @icon_sq(icons::CHEVRON_DOWN, 12.0, ink::C4C4)
+                    // Covers the end of a long text.
+                    Node {
+                        position_type: PositionType::Absolute, right: px(0), top: px(0), bottom: px(0),
+                        width: px(18), align_items: AlignItems::Center,
+                    }
+                    BackgroundColor(colors::ITEM_BG)
                     Pickable::IGNORE
+                    Children [ @icon_sq(icons::CHEVRON_DOWN, 12.0, ink::C4C4) Pickable::IGNORE ]
                 ]
             }),
             mixed,
@@ -2089,8 +2362,7 @@ fn open_enum_choices(
         })
         .collect();
     show_component_menu(
-        node,
-        transform,
+        anchor(node, transform),
         *root,
         &menus,
         items,
@@ -2130,6 +2402,13 @@ impl AssetField {
             None => "None".into(),
         }
     }
+}
+
+/// The file name and the label of an asset.
+fn short_asset(path: &str) -> &str {
+    let file = path.split('#').next().unwrap_or(path);
+    path.get(file.rfind('/').map_or(0, |slash| slash + 1)..)
+        .unwrap_or(path)
 }
 
 #[derive(Component, Clone)]
@@ -2436,8 +2715,7 @@ fn open_entry_choices(
         })
         .collect();
     show_component_menu(
-        node,
-        transform,
+        anchor(node, transform),
         *root,
         &menus,
         items,
@@ -2483,9 +2761,15 @@ fn read_only_field(caption: Option<Caption>, binding: FieldBinding) -> Box<dyn S
     captioned(
         caption,
         Box::new(bsn! {
-            @text("", 11.0, Weight::Regular, ink::C2C2)
-            Node { padding: UiRect::left(px(2)) }
-            binding
+            Node {
+                width: percent(100), min_height: px(22), align_items: AlignItems::Center,
+                overflow: Overflow::clip(),
+            }
+            Children [
+                @text("", 11.0, Weight::Regular, ink::C2C2)
+                Node { padding: UiRect::left(px(2)) }
+                binding
+            ]
         }),
     )
 }
@@ -2501,14 +2785,18 @@ enum FieldValue {
     Color(Color),
 }
 
+fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
 /// Short text for a value that can't be edited.
 fn describe(value: &dyn PartialReflect) -> String {
     let mut text = match value.reflect_ref() {
         ReflectRef::Enum(e) if e.field_len() == 0 => e.variant_name().to_owned(),
-        ReflectRef::List(list) => format!("{} items", list.len()),
-        ReflectRef::Array(array) => format!("{} items", array.len()),
-        ReflectRef::Map(map) => format!("{} entries", map.len()),
-        ReflectRef::Set(set) => format!("{} items", set.len()),
+        ReflectRef::List(list) => counted(list.len(), "item", "items"),
+        ReflectRef::Array(array) => counted(array.len(), "item", "items"),
+        ReflectRef::Map(map) => counted(map.len(), "entry", "entries"),
+        ReflectRef::Set(set) => counted(set.len(), "item", "items"),
         _ => format!("{value:?}"),
     };
     if text.chars().count() > MAX_TEXT {
@@ -2531,6 +2819,10 @@ fn read_value(
     match binding.kind {
         FieldKind::Name => {
             return Some(FieldValue::Text(entity.get::<Name>()?.as_str().to_owned()));
+        }
+        FieldKind::Shown => {
+            let shown = *entity.get::<Visibility>()? != Visibility::Hidden;
+            return Some(FieldValue::Bool(shown));
         }
         FieldKind::GlobalPart { part, axis } => {
             let transform = entity.get::<GlobalTransform>()?.compute_transform();
@@ -2583,7 +2875,7 @@ fn read_value(
         }),
         FieldKind::Asset => FieldValue::Text(AssetField::read(value, registry)?.label()),
         FieldKind::ReadOnly => FieldValue::Text(describe(value)),
-        FieldKind::Name | FieldKind::GlobalPart { .. } => unreachable!(),
+        FieldKind::Name | FieldKind::Shown | FieldKind::GlobalPart { .. } => unreachable!(),
     })
 }
 
@@ -2654,7 +2946,10 @@ pub(super) fn refresh_inspector_fields(
                     commands.entity(field).insert(ColorInputValue(value));
                 }
             }
-            FieldValue::Text(value) => {
+            FieldValue::Text(mut value) => {
+                if binding.kind == FieldKind::Asset {
+                    value = short_asset(&value).to_owned();
+                }
                 if let Ok(mut input) = widgets.p1().get_mut(field) {
                     if input.value() != value.as_str() {
                         input.editor_mut().set_text(&value);
@@ -2719,7 +3014,7 @@ pub(super) fn cancel_lost_field_preview(
     preview: Option<Res<FieldPreview>>,
     canceled: Option<Res<CanceledScrub>>,
     fields: Query<&FieldBinding>,
-    selection: Res<Selection>,
+    target: Res<Target>,
     open_assets: Query<(), With<OpenAsset>>,
     mut commands: Commands,
 ) {
@@ -2730,7 +3025,7 @@ pub(super) fn cancel_lost_field_preview(
             || lost_focus
             || keys.just_pressed(KeyCode::Escape)
             || !fields.get(preview.source).is_ok_and(|field| {
-                Some(field.entity) == selection.primary() || open_assets.contains(field.entity)
+                Some(field.entity) == target.primary() || open_assets.contains(field.entity)
             })
     });
     if cancel {
@@ -2828,6 +3123,13 @@ fn bool_changed(
     write_field(&mut commands, binding, change.source, true, move |target| {
         if let Some(v) = target.try_downcast_mut::<bool>() {
             *v = value;
+        } else if let Some(visibility) = target.try_downcast_mut::<Visibility>()
+            && value == (*visibility == Visibility::Hidden)
+        {
+            *visibility = match value {
+                true => Visibility::Inherited,
+                false => Visibility::Hidden,
+            };
         }
     });
     if value {
@@ -2854,6 +3156,15 @@ fn commit_text(
                 .collect();
             let entity = binding.entity;
             commands.queue(move |world: &mut World| {
+                let targets: Vec<Entity> = targets;
+                // Leaving the field without typing anything must not name objects without a name.
+                let same = |&entity: &Entity| match world.get::<Name>(entity) {
+                    Some(name) => name.as_str() == text,
+                    None => text.is_empty(),
+                };
+                if targets.iter().all(same) {
+                    return;
+                }
                 if world.get::<InstanceMember>(entity).is_some() {
                     SceneField {
                         entity,
@@ -2933,6 +3244,44 @@ mod tests {
             .init_resource::<SceneDocuments>()
             .init_resource::<Selection>();
         app
+    }
+
+    #[test]
+    fn asset_fields_show_the_file_name_and_the_label() {
+        assert_eq!(
+            short_asset("project://a/fox.glb#Mesh0/Primitive0"),
+            "fox.glb#Mesh0/Primitive0"
+        );
+        assert_eq!(short_asset("None"), "None");
+    }
+
+    #[test]
+    fn the_checkbox_of_the_header_hides_the_selection_with_undo() {
+        let mut app = app();
+        app.register_type::<Visibility>();
+        let world = app.world_mut();
+        let values = [Visibility::Visible, Visibility::Inherited];
+        let objects = values.map(|value| world.spawn((Transform::IDENTITY, value)).id());
+        let mut binding = FieldBinding::new(
+            objects[0],
+            TypeId::of::<Visibility>(),
+            String::new(),
+            FieldKind::Shown,
+        );
+        binding.peers.push(objects[1]);
+        assert!(read(world, &binding) == Some(FieldValue::Bool(true)));
+        let checkbox = world.spawn(binding.clone()).observe(bool_changed).id();
+        world.trigger(ValueChange {
+            source: checkbox,
+            value: false,
+            is_final: true,
+        });
+        world.flush();
+        let shown = |world: &World| objects.map(|e| *world.get::<Visibility>(e).unwrap());
+        assert_eq!(shown(world), [Visibility::Hidden; 2]);
+        assert!(read(world, &binding) == Some(FieldValue::Bool(false)));
+        step_history(world, false);
+        assert_eq!(shown(world), values);
     }
 
     fn read(world: &mut World, binding: &FieldBinding) -> Option<FieldValue> {

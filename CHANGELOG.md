@@ -16,6 +16,8 @@ The first release. It needs Bevy 0.20 from the editor's fork.
 - Assets: import, materials, asset files for your own types, clips and animators.
 - An Assets panel with one or two columns, search by name and type, favorites, and tiles of any size.
   Deleted files go to the trash of the system.
+- An Inspector with a lock, a Debug mode, and a preview of assets that can be turned and resized.
+  Extensions can add previews for their own assets and components.
 - Play, pause, step and inspect the game in its own process.
 - Export of games for Linux, Windows and macOS.
 - Changed files from Git, and merging of scenes.

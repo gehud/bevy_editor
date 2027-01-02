@@ -276,7 +276,7 @@ pub(super) fn open(world: &mut World, column: AssetColumn, key: &Key) {
 }
 
 /// Opens scenes in the editor, and other files in the program for them.
-fn open_asset(world: &mut World, path: &AssetPath<'static>) {
+pub(in crate::ui) fn open_asset(world: &mut World, path: &AssetPath<'static>) {
     let Some(place) = Key::Asset(path.clone()).path() else {
         return;
     };

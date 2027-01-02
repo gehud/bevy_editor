@@ -57,7 +57,17 @@ step next to it. **L** switches between the axes of the world and of the object.
 
 The Inspector shows the components that all selected objects have, and changes them on all of them.
 Drag on a number to change it, or type one and press Enter. **Mixed values** means that
-the objects differ. The menu of a component resets, copies or removes it.
+the objects differ. The menu of a component, also with a right click on its title, resets, copies or
+removes it.
+
+At the top are the name and a checkbox that shows or hides the objects. The lock keeps what the
+Inspector shows while you select something else. The options at the right of its tab filter the
+components by name, and switch to **Debug**, which also shows the components that the engine computes.
+
+The Inspector also shows files that you select in the Assets panel. For images and models, it has import
+settings, which change the asset after **Apply**. A preview is at the bottom. Drag in it to turn a model,
+and use the wheel to zoom. Drag its title bar to resize it, or click the bar to fold it. To rename, move or
+delete files, use their right-click menu in the Assets panel.
 
 Drag rows in the Scene Tree to change the order or the parent. The object stays where it is in the world.
 The filter finds objects by name, and `has:light` finds objects with a component.

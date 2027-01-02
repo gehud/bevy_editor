@@ -23,7 +23,7 @@ const FRAMES: u32 = 45;
 const DEPTH: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Subject {
+pub(in crate::ui) enum Subject {
     #[default]
     Material,
     Mesh,
@@ -31,6 +31,21 @@ pub(super) enum Subject {
     Model,
     /// A scene of the editor.
     Scene,
+}
+
+impl Subject {
+    pub(in crate::ui) fn load(
+        self,
+        server: &AssetServer,
+        path: AssetPath<'static>,
+    ) -> UntypedHandle {
+        match self {
+            Self::Material => server.load::<StandardMaterial>(path).untyped(),
+            Self::Mesh => server.load::<Mesh>(path).untyped(),
+            Self::Model => server.load::<WorldAsset>(path).untyped(),
+            Self::Scene => server.load::<DynamicWorld>(path).untyped(),
+        }
+    }
 }
 
 /// The art of a tile. It starts with an icon, which the picture replaces.
@@ -93,13 +108,13 @@ impl Thumbnails {
 
 /// The assets that a picture is made from.
 #[derive(bevy::ecs::system::SystemParam)]
-pub(super) struct Sources<'w> {
-    server: Res<'w, AssetServer>,
+pub(in crate::ui) struct Sources<'w> {
+    pub server: Res<'w, AssetServer>,
     models: Res<'w, Assets<WorldAsset>>,
     scenes: Res<'w, Assets<DynamicWorld>>,
-    meshes: ResMut<'w, Assets<Mesh>>,
+    pub meshes: ResMut<'w, Assets<Mesh>>,
     bind_poses: Res<'w, Assets<SkinnedMeshInverseBindposes>>,
-    images: ResMut<'w, Assets<Image>>,
+    pub images: ResMut<'w, Assets<Image>>,
 }
 
 pub(super) fn update(
@@ -120,13 +135,7 @@ pub(super) fn update(
     }
     while let Some((slot, layer)) = thumbnails.next(&slots) {
         thumbnails.outdated.remove(&slot.path);
-        let path = slot.path.clone();
-        let handle = match slot.subject {
-            Subject::Material => sources.server.load::<StandardMaterial>(path).untyped(),
-            Subject::Mesh => sources.server.load::<Mesh>(path).untyped(),
-            Subject::Model => sources.server.load::<WorldAsset>(path).untyped(),
-            Subject::Scene => sources.server.load::<DynamicWorld>(path).untyped(),
-        };
+        let handle = slot.subject.load(&sources.server, slot.path.clone());
         thumbnails.jobs.push(Job {
             slot,
             layer,
@@ -165,7 +174,7 @@ pub(super) fn update(
                 &mut commands,
                 &mut sources.images,
                 job.layer,
-                SIZE,
+                UVec2::splat(SIZE),
                 Color::NONE,
             );
             job.state = State::Rendering {
@@ -206,7 +215,8 @@ fn show(slot: Entity, image: &Handle<Image>, commands: &mut Commands) {
         .insert(ImageNode::new(image.clone()));
 }
 
-fn stage(
+/// Everything that a picture of an asset shows. A material is shown on `sphere`.
+pub(in crate::ui) fn stage(
     handle: &UntypedHandle,
     subject: Subject,
     sphere: &mut Option<Handle<Mesh>>,

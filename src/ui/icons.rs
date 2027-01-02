@@ -39,6 +39,8 @@ icons! {
     GIT_PULL_REQUEST_ARROW = "git-pull-request-arrow.svg";
     GRIP_VERTICAL = "grip-vertical.svg";
     LIGHTBULB = "lightbulb.svg";
+    LOCK = "lock.svg";
+    LOCK_OPEN = "lock-open.svg";
     MAGNET = "magnet.svg";
     MINUS = "minus.svg";
     MOVE_3D = "move-3d.svg";

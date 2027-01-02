@@ -30,6 +30,8 @@ pub(super) fn fit(
     numbers: Query<(), With<FeathersNumberInput>>,
     placeholders: Query<&Children, Added<FeathersTextInputPlaceholder>>,
     mut labels: Query<&mut LineHeight, Without<FeathersTextInput>>,
+    containers: Query<&Children>,
+    mut axes: Query<&mut Node, Without<FeathersTextInput>>,
 ) {
     for (computed, parent, mut node, mut text, mut line, mut cursor) in &mut inputs {
         line.set_if_neq(LineHeight::Px(LINE));
@@ -45,6 +47,13 @@ pub(super) fn fit(
         }
         // Number fields fill their container, so that all of it can be dragged.
         if numbers.contains(parent.parent()) {
+            // The letter of an axis leaves more room for the digits.
+            let axis = containers.get(parent.parent()).ok();
+            if let Some(mut axis) = axis.and_then(|all| axes.get_mut(all[0]).ok())
+                && axis.padding == UiRect::horizontal(px(6))
+            {
+                axis.padding = UiRect::horizontal(px(3));
+            }
             let height = computed.size.y * computed.inverse_scale_factor;
             let space = ((height - LINE) / 2.0).max(0.0);
             let padding = UiRect::vertical(px(space));

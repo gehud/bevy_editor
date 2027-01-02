@@ -9,11 +9,10 @@ use std::{
 use bevy::{
     a11y::AccessibilityNode,
     asset::AssetPath,
-    input_focus::{InputFocus, tab_navigation::TabIndex},
+    input_focus::InputFocus,
     picking::events::PointerDragDrop,
     prelude::*,
     tasks::{IoTaskPool, Task, futures::check_ready},
-    ui_widgets::Activate,
 };
 
 use super::{
@@ -22,11 +21,11 @@ use super::{
         show_in_panel, show_new, stem, target_folder,
     },
     hierarchy::{RowEntity, SceneTreeState},
-    icons,
-    inspector::{AssetSelection, AssetTarget, asset_roots, replace_shown_asset, selected_file},
+    inspector::{
+        AssetSelection, AssetTarget, Target, asset_roots, replace_shown_asset, selected_file,
+    },
     picker,
     style::{HoverBackground, colors},
-    widgets::wide_button,
 };
 use crate::{
     editing::Selection,
@@ -314,37 +313,6 @@ pub(super) fn drop_on_favorites(
     {
         drop.propagate(false);
         browser.add_favorite_folder(folder.clone());
-    }
-}
-
-#[derive(Component, Clone, Copy)]
-struct FileButton(fn(&mut World));
-
-/// The buttons for the file shown in the Inspector.
-pub(super) fn buttons() -> Vec<Box<dyn Scene>> {
-    [
-        ("Rename", FileButton(rename_asset)),
-        ("Move…", FileButton(move_assets)),
-        ("Delete…", FileButton(delete_assets)),
-    ]
-    .into_iter()
-    .map(|(title, button)| -> Box<dyn Scene> {
-        Box::new(bsn! { @wide_button(icons::FILE, title) button TabIndex(0) on(press) })
-    })
-    .collect()
-}
-
-fn press(event: On<Activate>, buttons: Query<&FileButton>, mut commands: Commands) {
-    if let Ok(&FileButton(run)) = buttons.get(event.entity) {
-        commands.queue(move |world: &mut World| {
-            // The button is about the shown file, whatever else is marked.
-            if let Some(shown) = world.resource::<AssetSelection>().path().cloned() {
-                let mut marks = world.resource_mut::<MarkedAssets>();
-                let column = marks.column;
-                marks.set(Some(Key::Asset(shown)), column);
-            }
-            run(world);
-        });
     }
 }
 
@@ -1039,6 +1007,19 @@ fn apply(
     };
     if let Some(path) = shown.as_ref().and_then(new_place) {
         replace_shown_asset(world, path);
+    }
+    // A locked Inspector may show another file.
+    let locked = world
+        .get_resource::<Target>()
+        .filter(|target| target.locked);
+    let locked = locked.and_then(|target| target.asset.as_ref());
+    if let Some(path) = locked
+        .and_then(|asset| RootPath::of(asset, world.get_resource()))
+        .and_then(|old| new_place(&old))
+    {
+        let mut target = world.resource_mut::<Target>();
+        target.locked = path.is_some();
+        target.asset = path.map(|path| path.asset());
     }
     world
         .resource_mut::<AssetBrowserState>()

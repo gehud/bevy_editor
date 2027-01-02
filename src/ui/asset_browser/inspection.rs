@@ -58,10 +58,33 @@ pub(in crate::ui) struct FileLabels {
     pub(in crate::ui) root_type: &'static str,
     pub(super) tile_thumbnail: Option<Handle<Image>>,
     pub(in crate::ui) thumbnail: Option<Handle<Image>>,
-    pub(in crate::ui) preview_scene: Option<AssetPath<'static>>,
+    pub(super) preview_scene: Option<AssetPath<'static>>,
     pub(in crate::ui) dimensions: Option<UVec2>,
     pub(in crate::ui) labels: Vec<(String, &'static str, TypeId)>,
     pub(in crate::ui) root_type_id: TypeId,
+}
+
+impl FileLabels {
+    /// The type of the asset with this path. A model file stands for its scene.
+    pub(in crate::ui) fn subject(
+        &self,
+        path: &AssetPath<'static>,
+    ) -> Option<(TypeId, AssetPath<'static>)> {
+        if let Some(label) = path.label() {
+            let find = |label: &str| self.labels.iter().find(|(name, _, _)| name == label);
+            // The material of a model file has one that can be drawn.
+            let material = format!("{label}/std");
+            if let Some((_, _, kind)) = find(&material) {
+                return Some((*kind, path.clone().with_label(material)));
+            }
+            let (_, _, kind) = find(label)?;
+            return Some((*kind, path.clone()));
+        }
+        Some(match &self.preview_scene {
+            Some(scene) => (TypeId::of::<WorldAsset>(), scene.clone()),
+            None => (self.root_type_id, path.clone()),
+        })
+    }
 }
 
 #[derive(TypePath)]

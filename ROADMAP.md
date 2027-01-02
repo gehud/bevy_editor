@@ -172,7 +172,10 @@ Code: [editor_camera.rs](src/editor_camera.rs), [scene_selection.rs](src/scene_s
 - [x] Edits any reflected component: numbers, booleans, text, vectors, rotations in degrees,
   enums, asset references, lists, maps and sets.
 - [x] Edits numbers, booleans and text on several entities at once, and shows mixed values.
-- [x] Component filter, collapsible cards, and add, reset and remove.
+- [x] Component filter, collapsible sections, and add, reset and remove.
+- [x] A header with the name, a visibility checkbox and a lock, and a Debug mode with the components
+  that the engine computes.
+- [x] A preview pane for assets and components. Extensions can fill it.
 
 Code: [inspector.rs](src/ui/inspector.rs), [field.rs](src/scene_edit/field.rs)
 

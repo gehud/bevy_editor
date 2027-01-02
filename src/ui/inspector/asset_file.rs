@@ -12,8 +12,9 @@ use bevy_editor_runtime::asset_file::AssetFile;
 
 use super::{
     FieldCx, FieldShape, collect_field_shapes,
-    import::{AssetSelection, place_for_new_files, wrapped_label},
+    import::{place_for_new_files, wrapped_label},
     struct_fields,
+    target::Target,
 };
 use crate::{
     asset_file::{self, OpenAsset},
@@ -45,7 +46,10 @@ pub(super) fn content(path: &AssetPath<'static>) -> impl Scene {
     let body = AssetFileBody(path.clone());
     bsn! {
         body
-        Node { flex_direction: FlexDirection::Column, row_gap: px(4), flex_shrink: 0.0 }
+        Node {
+            flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0,
+            padding: UiRect::axes(px(10), px(8)),
+        }
     }
 }
 
@@ -120,6 +124,7 @@ pub(in crate::ui) fn sync_asset_fields(
         selection: &[draft],
         map_keys: Vec::new(),
         overrides: Vec::new(),
+        indent: 0,
     };
     let mut fields = struct_fields(value, ".0", &cx, 0);
     fields.push(Box::new(wrapped_label(
@@ -217,8 +222,8 @@ pub(super) fn can_copy(
 }
 
 /// Makes a file with the values of the selected asset.
-pub(super) fn copy_asset(_: On<Activate>, selection: Res<AssetSelection>, mut commands: Commands) {
-    let Some(path) = selection.path().cloned() else {
+pub(super) fn copy_asset(_: On<Activate>, target: Res<Target>, mut commands: Commands) {
+    let Some(path) = target.asset.clone() else {
         return;
     };
     commands.queue(move |world: &mut World| {

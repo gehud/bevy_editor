@@ -1120,29 +1120,41 @@ pub(crate) fn save_part(
     Ok(())
 }
 
-pub(crate) fn discard_derived_scene_components(
-    builder: DynamicWorldBuilder<'_>,
-) -> DynamicWorldBuilder<'_> {
-    builder
-        .deny_component::<GlobalTransform>()
-        .deny_component::<InheritedVisibility>()
-        .deny_component::<ViewVisibility>()
-        .deny_component::<VisibilityClass>()
-        .deny_component::<bevy::render::camera::CameraRenderGraph>()
-        .deny_component::<bevy::camera::CameraMainTextureUsages>()
-        .deny_component::<bevy::camera::primitives::Aabb>()
-        .deny_component::<bevy::camera::primitives::Frustum>()
-        .deny_component::<bevy::camera::visibility::VisibleEntities>()
-        .deny_component::<bevy::ui::ComputedNode>()
-        .deny_component::<bevy::ui::ComputedUiTargetCamera>()
-        .deny_component::<bevy::ui::ComputedUiRenderTargetInfo>()
-        .deny_component::<bevy::ui::UiGlobalTransform>()
-        .deny_component::<bevy::ui::ComputedStackIndex>()
-        .deny_component::<bevy::ui::ContentSize>()
-        .deny_component::<bevy::ui::widget::TextNodeFlags>()
-        .deny_component::<bevy::transform::components::TransformTreeChanged>()
-        .deny_component::<bevy::text::ComputedTextBlock>()
-        .deny_component::<bevy::text::TextLayoutInfo>()
+macro_rules! derived_components {
+    ($($component:ty),* $(,)?) => {
+        pub(crate) fn discard_derived_scene_components(
+            builder: DynamicWorldBuilder<'_>,
+        ) -> DynamicWorldBuilder<'_> {
+            builder$(.deny_component::<$component>())*
+        }
+
+        /// The components that the engine computes from others.
+        pub(crate) fn derived_components() -> impl Iterator<Item = std::any::TypeId> {
+            [$(std::any::TypeId::of::<$component>()),*].into_iter()
+        }
+    };
+}
+
+derived_components! {
+    GlobalTransform,
+    InheritedVisibility,
+    ViewVisibility,
+    VisibilityClass,
+    bevy::render::camera::CameraRenderGraph,
+    bevy::camera::CameraMainTextureUsages,
+    bevy::camera::primitives::Aabb,
+    bevy::camera::primitives::Frustum,
+    bevy::camera::visibility::VisibleEntities,
+    bevy::ui::ComputedNode,
+    bevy::ui::ComputedUiTargetCamera,
+    bevy::ui::ComputedUiRenderTargetInfo,
+    bevy::ui::UiGlobalTransform,
+    bevy::ui::ComputedStackIndex,
+    bevy::ui::ContentSize,
+    bevy::ui::widget::TextNodeFlags,
+    bevy::transform::components::TransformTreeChanged,
+    bevy::text::ComputedTextBlock,
+    bevy::text::TextLayoutInfo,
 }
 
 /// Sprites and tilemaps bake their render geometry after loading. Their authored
