@@ -45,6 +45,9 @@ pub struct ProjectSettings {
     /// Convert assets with Bevy's asset processor, as their `.meta` files say.
     #[serde(skip_serializing_if = "Clone::clone")]
     pub process_assets: bool,
+    /// What the editor changes when assets are moved or renamed.
+    #[serde(skip_serializing_if = "is_default")]
+    pub update_references: UpdateReferences,
     /// How the editor makes a version of the game for players.
     #[serde(skip_serializing_if = "is_default")]
     pub export: ExportSettings,
@@ -141,8 +144,30 @@ pub struct ExportSettings {
     pub all_assets: bool,
 }
 
-fn is_default(settings: &ExportSettings) -> bool {
-    *settings == ExportSettings::default()
+/// Where the editor puts the new paths of assets that are moved or renamed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateReferences {
+    /// Scenes, asset files, glTF models and the startup scene.
+    pub assets: bool,
+    /// The imports of WESL shaders.
+    pub shaders: bool,
+    /// Whole asset paths in the strings of Rust code.
+    pub code: bool,
+}
+
+impl Default for UpdateReferences {
+    fn default() -> Self {
+        Self {
+            assets: true,
+            shaders: true,
+            code: true,
+        }
+    }
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 pub const MAX_GAME_INSTANCES: u8 = 8;
@@ -162,6 +187,7 @@ impl Default for ProjectSettings {
             game_instances: 1,
             mipmaps: false,
             process_assets: true,
+            update_references: UpdateReferences::default(),
             export: ExportSettings::default(),
             extensions: BTreeMap::new(),
         }

@@ -5,7 +5,7 @@ use bevy::{
     tasks::{IoTaskPool, Task, futures::check_ready},
 };
 
-use super::{inspector::selected_file, project_menu::show_console};
+use super::{asset_files::code_line, inspector::selected_file, project_menu::show_console};
 use crate::project_assets::AssetUses;
 
 type Then = Box<dyn FnOnce(&mut World, AssetUses) + Send + Sync>;
@@ -70,9 +70,8 @@ pub(crate) fn find_uses(world: &mut World) {
     };
     scan(world, move |world, uses| {
         let root = project_folder(world);
-        let names: Vec<_> = uses
-            .of(&asset)
-            .into_iter()
+        let users = uses.of(&asset).into_iter().chain(uses.importers(&asset));
+        let names: Vec<_> = users
             .map(|user| {
                 user.strip_prefix(&root)
                     .unwrap_or(user)
@@ -82,10 +81,18 @@ pub(crate) fn find_uses(world: &mut World) {
             .collect();
         let name = &asset;
         let mut text = if names.is_empty() {
-            format!("No scene, material or model uses {name}. Code can still load it by its path.")
+            format!("No scene, material, model or shader uses {name}.")
         } else {
             format!("{name} is used by:\n\n{}", list(&names))
         };
+        let code = uses.in_code(&asset);
+        let code: Vec<_> = code.iter().map(|line| code_line(line, &root)).collect();
+        text.push_str(&match code.is_empty() {
+            true => {
+                "\n\nNo line of code has its path. Code can still put the path together.".into()
+            }
+            false => format!("\n\nLines of code that may refer to it:\n{}", list(&code)),
+        });
         text.push_str(&unreadable_note(&uses));
         crate::dialog::message(world, "Find Uses", text);
     });

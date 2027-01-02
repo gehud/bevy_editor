@@ -123,6 +123,7 @@ read:
 | `export` | What an [exported game](#export-the-game) contains: `name`, `all_assets` and `include`. |
 | `mipmaps` | `true` makes smaller versions of 8-bit textures when they load, so that distant surfaces do not flicker. Off by default. Files that contain mipmaps, such as KTX2, keep their own. |
 | `process_assets` | `false` turns off [asset processing](#process-assets). On by default. |
+| `update_references` | What changes when you move or rename assets in the editor: `assets`, `shaders` and `code`. All are `true` by default. |
 
 Change them in **Project → Project Settings**. Asset roots, the startup scene, mipmaps and
 asset processing take effect when the project reopens. The other settings apply to the next Play.
@@ -328,13 +329,22 @@ drag them onto another folder, also in another asset folder. New and imported fi
 folder. Only `embedded`, with the assets that code embeds, is read-only.
 
 When you move or rename files, the editor also changes what refers to them: scenes, asset files,
-glTF models and the startup scene. It asks first if other files change. Files that are still in use
-cannot be deleted. Some references are yours to change:
+glTF models, the startup scene, the imports of WESL shaders, and Rust code. It asks first if other files
+change, and lists them. Files that scenes, assets or models still use cannot be deleted.
 
-- Paths in Rust code.
-- Imports in WESL shaders. The editor lists shaders that seem to import a moved one.
+In Rust code, the editor changes strings that are the whole path of an asset with its asset folder,
+such as `"project://textures/a.png"`. Build the game again afterwards. Some references are yours to
+change, and the editor lists the lines and shaders:
 
-**Find Uses** shows what refers to a file. **Project → Report Unused and Missing Assets** lists the
+- Paths without an asset folder (`"textures/a.png"`), paths of files (`include_bytes!`), names of moved
+  folders, and strings with placeholders (`format!("project://levels/{name}.bsn")`).
+- Imports that WESL cannot write for the new place. `super::` and `package::` do not lead from one asset
+  folder to another, except to `project`.
+
+To keep the references of one kind as they are, turn off the switch for it in **Project → Project
+Settings**. Moves outside of the editor change no references.
+
+**Find Uses** shows what refers to a file, also in shaders and code. **Project → Report Unused and Missing Assets** lists the
 files nothing refers to, and the references to files that do not exist.
 
 Changed files are loaded again when you save them, also from other programs. Shader errors appear in

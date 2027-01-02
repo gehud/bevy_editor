@@ -27,7 +27,7 @@ use super::{
 use crate::{
     editing::Selection,
     project::{PROJECT_ASSET_SOURCE, ProjectSettings},
-    project_assets::{AssetChange, AssetChangeContext, RootPath},
+    project_assets::{AssetChange, AssetChangeContext, Mention, RootPath},
 };
 
 type Error = Box<dyn std::error::Error>;
@@ -538,12 +538,26 @@ fn list(message: &mut String, title: &str, paths: &[impl ToString]) {
     }
 }
 
+/// A line of code with its place, short enough for a dialog.
+pub(super) fn code_line(mention: &Mention, root: &Path) -> String {
+    const LONGEST: usize = 70;
+    let file = mention.file.strip_prefix(root).unwrap_or(&mention.file);
+    let mut text: String = mention.text.chars().take(LONGEST).collect();
+    if text.len() < mention.text.len() {
+        text.push('…');
+    }
+    format!("{}:{}: {text}", file.display(), mention.line)
+}
+
 fn confirm(world: &mut World, plan: AssetChange, changes: Changes) {
     let deleting = changes.iter().any(|(_, to)| to.is_none());
     let harmless = plan.documents.is_empty()
         && plan.models.is_empty()
         && plan.unreadable.is_empty()
         && plan.shaders.is_empty()
+        && plan.shaders_by_hand.is_empty()
+        && plan.code.is_empty()
+        && plan.code_by_hand.is_empty()
         && plan.open_tabs.is_empty();
     // Moving something back is easy, so ask only if other files change with it.
     if !deleting && harmless {
@@ -578,8 +592,24 @@ fn confirm(world: &mut World, plan: AssetChange, changes: Changes) {
         list(&mut message, "Selected", &paths);
     }
     let (documents, models) = (short(&plan.documents), short(&plan.models));
-    list(&mut message, "Files that refer to them", &documents);
-    list(&mut message, "Models that refer to them", &models);
+    let keeps = !deleting && !plan.updates.assets;
+    let title = |updated, kept| if keeps { kept } else { updated };
+    list(
+        &mut message,
+        title(
+            "Files that refer to them",
+            "Files that refer to them, and keep the old paths",
+        ),
+        &documents,
+    );
+    list(
+        &mut message,
+        title(
+            "Models that refer to them",
+            "Models that refer to them, and keep the old paths",
+        ),
+        &models,
+    );
     list(
         &mut message,
         "These files could not be read. They do not mention the assets and stay unchanged",
@@ -587,9 +617,31 @@ fn confirm(world: &mut World, plan: AssetChange, changes: Changes) {
     );
     list(
         &mut message,
-        "These shaders seem to import them. Change their imports yourself",
+        "Shaders that import them",
         &short(&plan.shaders),
     );
+    list(
+        &mut message,
+        "Shaders whose imports you have to change yourself",
+        &short(&plan.shaders_by_hand),
+    );
+    let lines = |lines: &[Mention]| -> Vec<String> {
+        lines.iter().map(|line| code_line(line, &root)).collect()
+    };
+    list(
+        &mut message,
+        "Lines of code that change",
+        &lines(&plan.code),
+    );
+    let title = match (deleting, plan.updates.code) {
+        (true, _) => "Lines of code that may refer to them",
+        (false, true) => "Lines of code that may refer to them. Check them yourself",
+        (false, false) => "Lines of code that may refer to them, and stay as they are",
+    };
+    list(&mut message, title, &lines(&plan.code_by_hand));
+    if !plan.code.is_empty() {
+        message.push_str("\n\nBuild the game again afterwards. The paths are in the program.");
+    }
     if plan.blocked {
         message.push_str("\n\nRemove these references before you delete the assets.");
         return crate::dialog::message(world, "Assets are in use", message);

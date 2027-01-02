@@ -50,6 +50,9 @@ enum Field {
 enum Switch {
     Mipmaps,
     ProcessAssets,
+    UpdateAssets,
+    UpdateShaders,
+    UpdateCode,
     AllAssets,
 }
 
@@ -245,6 +248,25 @@ fn form(settings: &ProjectSettings) -> Vec<Box<dyn Scene>> {
         ),
         note(
             "Converts assets as their import settings say. The export also compresses the textures of materials and models.",
+        ),
+        heading("Update references to moved and renamed assets"),
+        switch(
+            Switch::UpdateAssets,
+            "In scenes, asset files and models",
+            settings.update_references.assets,
+        ),
+        switch(
+            Switch::UpdateShaders,
+            "In the imports of shaders",
+            settings.update_references.shaders,
+        ),
+        switch(
+            Switch::UpdateCode,
+            "In Rust code",
+            settings.update_references.code,
+        ),
+        note(
+            "What is off stays as it is, and the editor lists it. In code, it changes whole paths such as \"project://textures/a.png\".",
         ),
         heading("Export"),
         text_row(
@@ -577,6 +599,9 @@ fn read_form(world: &mut World, mut settings: ProjectSettings) -> ProjectResult<
         match switch {
             Switch::Mipmaps => settings.mipmaps = on,
             Switch::ProcessAssets => settings.process_assets = on,
+            Switch::UpdateAssets => settings.update_references.assets = on,
+            Switch::UpdateShaders => settings.update_references.shaders = on,
+            Switch::UpdateCode => settings.update_references.code = on,
             Switch::AllAssets => settings.export.all_assets = on,
         }
     }
@@ -722,6 +747,8 @@ mod tests {
         world.spawn((Field::ExportName, input("")));
         world.spawn((Switch::Mipmaps, Checked));
         world.spawn(Switch::ProcessAssets);
+        world.spawn((Switch::UpdateAssets, Checked));
+        world.spawn(Switch::UpdateCode);
         let roots = world.spawn(List::AssetRoots).id();
         let row = |world: &mut World, list, name: &str, path: &str| {
             let row = world.spawn(ChildOf(list)).id();
@@ -747,6 +774,8 @@ mod tests {
         assert_eq!(settings.export.include, [PathBuf::from("assets/voices")]);
         assert_eq!(settings.export.name, None);
         assert!(settings.mipmaps && !settings.process_assets);
+        let updates = settings.update_references;
+        assert!(updates.assets && updates.shaders && !updates.code);
 
         let twice = row(&mut world, roots, "shared", "other");
         assert!(read_form(&mut world, original.clone()).is_err());

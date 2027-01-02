@@ -1,6 +1,8 @@
 //! Project asset changes and their on-disk scene references.
 
+mod code;
 pub(crate) mod gltf;
+mod shaders;
 
 use std::{
     any::TypeId,
@@ -18,10 +20,17 @@ use bevy::{
 
 use bevy_editor_runtime::asset_file::AssetFile;
 
+pub(crate) use code::Mention;
+use code::{Code, CodeChange};
+use shaders::{Shaders, is_shader};
+
 use crate::{
     ProjectRoot,
     extensions::Importer,
-    project::{PROJECT_ASSET_SOURCE, PROJECT_FILE, ProjectSettings, is_left_out, settings_text},
+    project::{
+        PROJECT_ASSET_SOURCE, PROJECT_FILE, ProjectSettings, UpdateReferences, is_left_out,
+        settings_text,
+    },
     scene_file::{SceneDocuments, rewrite_asset_paths},
 };
 
@@ -486,8 +495,16 @@ pub(crate) struct AssetChange {
     pub(crate) models: Vec<PathBuf>,
     /// Files that could not be parsed, but do not mention the assets.
     pub(crate) unreadable: Vec<PathBuf>,
-    /// Shaders that seem to import the assets. Their imports name modules, so they are not changed.
+    /// Shaders that import the assets.
     pub(crate) shaders: Vec<PathBuf>,
+    /// Shaders whose imports the user has to change.
+    pub(crate) shaders_by_hand: Vec<PathBuf>,
+    /// Lines of Rust code that get new paths.
+    pub(crate) code: Vec<Mention>,
+    /// Lines of Rust code that may refer to the assets, and stay as they are.
+    pub(crate) code_by_hand: Vec<Mention>,
+    /// What is changed along with the assets.
+    pub(crate) updates: UpdateReferences,
     pub(crate) open_tabs: Vec<u64>,
     reload: BTreeSet<String>,
     /// Whether deleted assets are still referred to.
@@ -562,6 +579,8 @@ impl AssetChangeContext {
             Ok(place.asset())
         };
 
+        let mut settings = ProjectSettings::load(&project).map_err(|error| error as Error)?;
+        let updates = settings.update_references;
         let tabs = &self.tabs;
         let mut documents = Vec::new();
         let mut unreadable = Vec::new();
@@ -598,15 +617,25 @@ impl AssetChangeContext {
             let rewritten = match result {
                 Ok(rewritten) => rewritten,
                 // A moved model needs its own relative paths updated.
-                Err(error) if (is_model && target.is_some()) || mapper.may_be_in(&original) => {
+                Err(error)
+                    if (updates.assets || deleting)
+                        && ((is_model && target.is_some()) || mapper.may_be_in(&original)) =>
+                {
                     return Err(format!("Could not index {}: {error}", path.display()).into());
                 }
                 Err(_) => {
-                    unreadable.push(path);
+                    let list = match mapper.may_be_in(&original) {
+                        true => &mut documents,
+                        false => &mut unreadable,
+                    };
+                    list.push(path);
                     continue;
                 }
             };
-            if mapper.matched && (deleting || rewritten.is_some()) {
+            let outdated = rewritten.is_some();
+            let rewritten = rewritten.filter(|_| updates.assets);
+            // Without updates, a moved model loses the files next to it.
+            if (mapper.matched && (deleting || outdated)) || (outdated && rewritten.is_none()) {
                 let list = if is_model {
                     &mut models
                 } else {
@@ -641,13 +670,12 @@ impl AssetChangeContext {
             }
         }
 
-        let mut settings = ProjectSettings::load(&project).map_err(|error| error as Error)?;
         if let Some(startup) = &settings.startup_scene
             && let Some(target) = moving(&project.join(startup))
         {
             let path = project.join(PROJECT_FILE);
             documents.push(path.clone());
-            if let Some(target) = target
+            if let Some(target) = target.as_ref().filter(|_| updates.assets)
                 && let Ok(target) = target.strip_prefix(&project)
             {
                 let parts: Vec<_> = target.iter().map(|part| part.to_string_lossy()).collect();
@@ -661,30 +689,79 @@ impl AssetChangeContext {
             }
         }
 
-        let mut shaders = Vec::new();
-        let modules: Vec<_> = moves
-            .keys()
-            .filter(|path| is_shader(path))
-            .filter_map(|path| path.file_stem()?.to_str())
-            .collect();
-        if !modules.is_empty() {
+        let mut importers = Vec::new();
+        let mut shaders_by_hand = Vec::new();
+        if moves.keys().any(|path| is_shader(path)) {
             let mut paths = BTreeSet::new();
             roots.collect_files(&mut paths, &is_shader)?;
-            for path in paths {
-                if moving(&path) != Some(&None) && imports_any(&fs::read(&path)?, &modules) {
-                    shaders.push(path);
+            let shaders = Shaders {
+                roots: &roots,
+                moves: &moves,
+                files: &paths,
+            };
+            for path in &paths {
+                let original = fs::read(path)?;
+                let Ok(text) = std::str::from_utf8(&original) else {
+                    continue;
+                };
+                let change = shaders.change(path, text);
+                if change.by_hand || (!updates.shaders && change.text.is_some()) {
+                    shaders_by_hand.push(path.clone());
+                } else if change.uses {
+                    importers.push(path.clone());
+                }
+                let Some(new) = change.text.filter(|_| updates.shaders) else {
+                    continue;
+                };
+                let after = Some(new.into_bytes());
+                if let Some(Some(target)) = moving(path) {
+                    rewritten_files.insert(path.clone());
+                    files.push(FileChange {
+                        path: target.clone(),
+                        before: None,
+                        after,
+                    });
+                    removed.push(FileChange {
+                        path: path.clone(),
+                        before: Some(original),
+                        after: None,
+                    });
+                } else {
+                    if let Ok(asset) = asset(path) {
+                        reload.insert(asset.to_string());
+                    }
+                    files.push(FileChange {
+                        path: path.clone(),
+                        before: Some(original),
+                        after,
+                    });
                 }
             }
         }
+
+        let CodeChange {
+            files: code_files,
+            changed: code,
+            by_hand: code_by_hand,
+        } = Code::read(&project)?.change(&mut mapper, &moves, &old_folders, updates.code);
+        files.extend(
+            code_files
+                .into_iter()
+                .map(|(path, before, after)| FileChange {
+                    path,
+                    before: Some(before.into_bytes()),
+                    after: Some(after.into_bytes()),
+                }),
+        );
 
         renames.retain(|(from, _)| !rewritten_files.contains(from));
         files.extend(removed);
         let open_tabs = tabs
             .iter()
             .filter(|tab| {
-                tab.path
-                    .as_ref()
-                    .is_some_and(|path| documents.contains(path) || moving(path).is_some())
+                tab.path.as_ref().is_some_and(|path| {
+                    (updates.assets && documents.contains(path)) || moving(path).is_some()
+                })
             })
             .map(|tab| tab.id)
             .collect();
@@ -706,7 +783,11 @@ impl AssetChangeContext {
             documents,
             models,
             unreadable,
-            shaders,
+            shaders: importers,
+            shaders_by_hand,
+            code,
+            code_by_hand,
+            updates,
             open_tabs,
             reload,
             blocked,
@@ -880,6 +961,7 @@ pub(crate) struct AssetUses {
     files: BTreeSet<PathBuf>,
     /// Files that could not be read, so their references are unknown.
     pub unreadable: Vec<PathBuf>,
+    code: Code,
 }
 
 impl AssetUses {
@@ -892,7 +974,14 @@ impl AssetUses {
         let roots = Roots::read(&project, world.get_resource::<ProjectSettings>())?;
         let registry = world.resource::<AppTypeRegistry>().clone();
         let project = project.0.canonicalize()?;
-        Ok(move || Self::read(&project, roots, &registry).map_err(|error| error.to_string()))
+        Ok(move || {
+            let read = || -> Result<Self, Error> {
+                let mut uses = Self::read(&project, roots, &registry)?;
+                uses.code = Code::read(&project)?;
+                Ok(uses)
+            };
+            read().map_err(|error| error.to_string())
+        })
     }
 
     /// Scans a project right away. `project` must be canonical.
@@ -968,6 +1057,45 @@ impl AssetUses {
         users.into_iter().flatten().map(PathBuf::as_path).collect()
     }
 
+    /// The lines of Rust code that may refer to an asset.
+    pub fn in_code(&self, asset: &RootPath) -> Vec<Mention> {
+        let file = self.roots.file(&asset.asset());
+        file.map_or_else(Vec::new, |file| {
+            self.code.mentions(&self.roots, &[&file], &[])
+        })
+    }
+
+    /// The shaders that import a shader.
+    pub fn importers(&self, asset: &RootPath) -> Vec<&Path> {
+        let Some(file) = self
+            .roots
+            .file(&asset.asset())
+            .filter(|file| is_shader(file))
+        else {
+            return Vec::new();
+        };
+        let files = self
+            .files
+            .iter()
+            .filter(|file| is_shader(file))
+            .cloned()
+            .collect();
+        let shaders = Shaders {
+            roots: &self.roots,
+            moves: &[(file, None)].into(),
+            files: &files,
+        };
+        let uses = |path: &&PathBuf| {
+            let text = fs::read_to_string(path);
+            is_shader(path) && text.is_ok_and(|text| shaders.change(path, &text).uses)
+        };
+        self.files
+            .iter()
+            .filter(uses)
+            .map(PathBuf::as_path)
+            .collect()
+    }
+
     /// The assets nothing refers to. Scenes are left out, because they are used on their own.
     pub fn unused(&self) -> Vec<RootPath> {
         self.files
@@ -1007,22 +1135,6 @@ fn rewrite_asset_file(
 }
 
 pub(crate) use bevy_editor_runtime::check::is_scene;
-
-fn is_shader(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension == "wesl")
-}
-
-/// Whether a shader has an import statement with one of these names in it.
-fn imports_any(bytes: &[u8], modules: &[&str]) -> bool {
-    String::from_utf8_lossy(bytes)
-        .split(';')
-        .filter_map(|statement| statement.trim_start().split_once("import "))
-        .any(|(_, path)| {
-            path.split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-                .any(|word| modules.contains(&word))
-        })
-}
 
 pub(crate) fn collect_files(
     root: &Path,
@@ -1079,6 +1191,10 @@ fn stage(path: &Path, bytes: Option<&[u8]>) -> io::Result<Option<tempfile::Named
             let mut file = tempfile::Builder::new()
                 .prefix(".bevy-editor-asset-")
                 .tempfile_in(parent)?;
+            // Temporary files are private, but the one that they replace may not be.
+            if let Ok(old) = fs::metadata(path) {
+                file.as_file().set_permissions(old.permissions())?;
+            }
             file.write_all(bytes)?;
             file.as_file().sync_all()?;
             Ok(file)
@@ -1525,10 +1641,135 @@ mod tests {
     }
 
     #[test]
-    fn finds_shader_imports_by_module_name() {
-        let shader = b"import super::noise::{fbm, value};\n// light\nfn main() {}";
-        assert!(imports_any(shader, &["noise"]));
-        assert!(!imports_any(shader, &["light", "main"]));
+    fn references_in_shaders_and_code_are_updated_unless_the_settings_say_no() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
+        write("assets/fx/noise.wesl", "fn fbm() {}");
+        write("assets/fx/main.wesl", "import super::noise::fbm;");
+        write("assets/fx/a.png", "image");
+        write("assets/lib/b.png", "image");
+        let code = "load(\"project://fx/a.png#X\");\n// \"project://fx/a.png\"\n\
+                    load(\"fx/a.png\"); f(\"ü project://fx/a.png\");\n\
+                    include_bytes!(\"../assets/fx/a.png\");\n\
+                    format!(\"project://fx/{name}.png\");\nload(\"project://lib/b.png\");\n";
+        write("src/main.rs", code);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file = root.join("src/main.rs");
+            fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+
+        let mut app = App::new();
+        crate::project::register_asset_source(&mut app, &root);
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_resource::<SceneDocuments>()
+            .insert_resource(ProjectRoot(root.clone()));
+        let world = app.world();
+        let prepare = |changes: &[(&str, Option<&str>)]| {
+            let changes: Vec<_> = changes
+                .iter()
+                .map(|(from, to)| ((*from).into(), to.map(RootPath::from)))
+                .collect();
+            let context = AssetChangeContext::capture(world).unwrap();
+            context.prepare(&changes).unwrap()
+        };
+        let moves = [
+            ("fx/noise.wesl", Some("lib/noise.wesl")),
+            ("fx/a.png", Some("lib/a.png")),
+        ];
+        let lines = |mentions: &[Mention]| -> Vec<usize> {
+            mentions.iter().map(|mention| mention.line).collect()
+        };
+
+        let uses = AssetUses::scan(world).unwrap()().unwrap();
+        assert_eq!(lines(&uses.in_code(&"fx/a.png".into())), [1, 3, 4, 5]);
+        let importers = uses.importers(&"fx/noise.wesl".into());
+        assert_eq!(importers, [root.join("assets/fx/main.wesl")]);
+
+        write(
+            PROJECT_FILE,
+            "(update_references: (shaders: false, code: false))",
+        );
+        let change = prepare(&moves);
+        assert!(change.code.is_empty() && change.shaders.is_empty());
+        assert_eq!(lines(&change.code_by_hand), [1, 3, 4, 5]);
+        assert_eq!(change.shaders_by_hand.len(), 1);
+        assert_eq!(change.files.len(), 0);
+
+        // Deleting is possible, because code may not mean the file at all.
+        let deletion = prepare(&[("fx/a.png", None)]);
+        assert!(!deletion.blocked && deletion.code.is_empty());
+        assert_eq!(deletion.code_by_hand.len(), 4);
+
+        fs::remove_file(root.join(PROJECT_FILE)).unwrap();
+        let change = prepare(&moves);
+        assert_eq!(lines(&change.code), [1]);
+        assert_eq!(lines(&change.code_by_hand), [3, 4, 5]);
+        assert_eq!((change.shaders.len(), change.shaders_by_hand.len()), (1, 0));
+        change.commit(world).unwrap();
+        assert_eq!(
+            read("assets/fx/main.wesl"),
+            "import super::super::lib::noise::fbm;"
+        );
+        assert_eq!(
+            read("src/main.rs"),
+            code.replacen("project://fx/a.png", "project://lib/a.png", 1)
+        );
+        assert!(root.join("assets/lib/a.png").is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(root.join("src/main.rs"))
+                .unwrap()
+                .permissions();
+            assert_eq!(mode.mode() & 0o777, 0o644);
+        }
+
+        // Code that changed since the question is not overwritten.
+        let change = prepare(&[("lib/a.png", Some("fx/a.png"))]);
+        write("src/main.rs", "// new");
+        assert!(change.commit(world).is_err());
+        assert_eq!(read("src/main.rs"), "// new");
+        assert!(root.join("assets/lib/a.png").is_file());
+    }
+
+    #[test]
+    fn references_in_assets_stay_if_the_settings_say_so() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        fs::create_dir(root.join("assets")).unwrap();
+        fs::write(root.join("assets/a.png"), b"image").unwrap();
+        let model = root.join("assets/ship.gltf");
+        fs::write(&model, r#"{"images":[{"uri":"a.png"}]}"#).unwrap();
+        fs::write(
+            root.join(PROJECT_FILE),
+            "(update_references: (assets: false))",
+        )
+        .unwrap();
+        let mut app = App::new();
+        crate::project::register_asset_source(&mut app, &root);
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_resource::<SceneDocuments>()
+            .insert_resource(ProjectRoot(root.clone()));
+        let world = app.world();
+        let prepare = |to: Option<&str>| {
+            let context = AssetChangeContext::capture(world).unwrap();
+            let change = ("a.png".into(), to.map(RootPath::from));
+            context.prepare(&[change]).unwrap()
+        };
+        assert!(prepare(None).blocked);
+        let change = prepare(Some("b.png"));
+        assert_eq!(change.models, std::slice::from_ref(&model));
+        change.commit(world).unwrap();
+        assert!(root.join("assets/b.png").is_file());
+        assert!(fs::read_to_string(&model).unwrap().contains("a.png"));
     }
 
     #[test]
