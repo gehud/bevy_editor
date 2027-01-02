@@ -31,6 +31,7 @@ use crate::{
     },
     editing::Selection,
     extensions::{EditorAppExt, edit_scene_field},
+    project_assets::RootPath,
     scene_edit::{ComponentAction, grouped, is_authored, set_component},
 };
 
@@ -1830,7 +1831,7 @@ fn choose_clip(world: &mut World) {
 /// An animation in a picker. Files are only loaded once they are chosen.
 pub(super) enum ClipChoice {
     Imported(Handle<AnimationClip>),
-    File(String),
+    File(RootPath),
 }
 
 impl ClipChoice {
@@ -1838,8 +1839,7 @@ impl ClipChoice {
         match self {
             Self::Imported(clip) => ClipSource::Imported(clip.clone()),
             Self::File(file) => {
-                let path = format!("{}://{file}", crate::project::PROJECT_ASSET_SOURCE);
-                ClipSource::Clip(world.resource::<AssetServer>().load(path))
+                ClipSource::Clip(world.resource::<AssetServer>().load(file.asset()))
             }
         }
     }
@@ -1856,9 +1856,9 @@ pub(super) fn clip_choices(
         choices.push((item, ClipChoice::Imported(clip)));
     }
     for file in project_files(world, ".clip") {
-        let name = file.rsplit('/').next().unwrap_or(&file);
-        let name = name.trim_end_matches(".clip").to_owned();
-        choices.push((picker::Item::new(name, &file), ClipChoice::File(file)));
+        let name = file.path.file_stem().unwrap_or_default().to_string_lossy();
+        let item = picker::Item::new(name, file.to_string());
+        choices.push((item, ClipChoice::File(file)));
     }
     choices.into_iter().unzip()
 }

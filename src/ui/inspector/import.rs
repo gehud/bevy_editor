@@ -37,6 +37,7 @@ use super::EntityInspector;
 use crate::{
     editing::Selection,
     project::{PROJECT_ASSET_SOURCE, ProjectRoot, ProjectSettings},
+    project_assets::{RootPath, Roots},
     ui::{
         asset_browser::{
             AssetBrowserState, AssetDetails, inspection_request, reload_asset_inspection,
@@ -159,24 +160,26 @@ fn start_import(world: &mut World) {
         return;
     }
     let sources = std::mem::take(&mut world.resource_mut::<ImportQueue>().0);
-    let root = match project_assets_folder(world) {
+    let folder = world.resource::<AssetBrowserState>().target_folder();
+    let root = asset_roots(world).and_then(|roots| {
+        let root = roots.folder(&folder.root)?;
+        fs::create_dir_all(root)?;
+        Ok(root.to_owned())
+    });
+    let root = match root {
         Ok(root) => root,
         Err(error) => return import_error(world, error.to_string()),
     };
     let project = world.resource::<ProjectRoot>().0.clone();
-    let folder = world
-        .resource::<AssetBrowserState>()
-        .project_folder()
-        .unwrap_or_default();
     let importers = world
         .resource::<crate::extensions::Extensions>()
         .importers
         .clone();
     let task = IoTaskPool::get().spawn(async move {
-        let files = crate::project_assets::import(&sources, &root, &folder, &importers)
+        let files = crate::project_assets::import(&sources, &root, &folder.path, &importers)
             .map_err(|error| error.to_string())?;
         let first = files.into_iter().next().ok_or("The folder is empty")?;
-        Ok(crate::project_assets::asset_path(first).with_source(PROJECT_ASSET_SOURCE))
+        Ok(RootPath::new(folder.root, first).asset())
     });
     world.insert_resource(SourceImport {
         task,
@@ -245,7 +248,7 @@ pub(in crate::ui) fn refresh_asset_preview(
     body: Query<Entity, With<PreviewBody>>,
     mut shown: Local<Option<(Entity, AssetPath<'static>, String)>>,
     extensions: Res<crate::extensions::Extensions>,
-    registry: Res<AppTypeRegistry>,
+    (registry, settings): (Res<AppTypeRegistry>, Option<Res<ProjectSettings>>),
     mut events: MessageReader<AssetEvent<AssetDetails>>,
     mut commands: Commands,
 ) {
@@ -312,7 +315,7 @@ pub(in crate::ui) fn refresh_asset_preview(
             children.push(draw(&server, path.clone()));
         }
         if let Some((kind, path)) = preview
-            && super::asset_file::can_copy(&registry.read(), kind, &path)
+            && super::asset_file::can_copy(&registry.read(), settings.as_deref(), kind, &path)
         {
             children.push(Box::new(bsn! {
                 @wide_button(icons::PLUS, "New Asset from This…")
@@ -414,9 +417,7 @@ impl Draft {
         settings: Option<&ProjectSettings>,
         path: &AssetPath,
     ) -> Result<Self, String> {
-        if path.source().as_str() != Some(PROJECT_ASSET_SOURCE) {
-            return Err("This asset source is read-only.".into());
-        }
+        let place = RootPath::of(path, settings).ok_or("This asset is read-only.")?;
         let project = project.ok_or("No project is open.")?;
         let extension = path
             .path()
@@ -428,15 +429,13 @@ impl Draft {
             ext if ImageLoader::SUPPORTED_FILE_EXTENSIONS.contains(&ext) => true,
             _ => return Err("No import settings are available for this file type.".into()),
         };
-        let root = project
-            .assets(settings)
-            .canonicalize()
-            .map_err(|err| err.to_string())?;
+        let roots = Roots::read(project, settings).map_err(|err| err.to_string())?;
+        let root = (roots.folder(&place.root)).map_err(|err| err.to_string())?;
         let source = root
             .join(path.path())
             .canonicalize()
             .map_err(|err| err.to_string())?;
-        if !source.starts_with(&root) || source != root.join(path.path()) {
+        if !source.starts_with(root) || source != root.join(path.path()) {
             return Err("Import settings require a regular project asset path.".into());
         }
         let file = source.with_extension(format!("{}.meta", extension));
@@ -595,10 +594,10 @@ pub(in crate::ui) fn sync_import_settings(
                 }),
             );
         }
-        if path.source().as_str() == Some(PROJECT_ASSET_SOURCE) {
+        if RootPath::of(path, settings.as_deref()).is_some() {
             scenes.extend(crate::ui::asset_files::buttons());
         }
-        if super::asset_file::editable(&registry.read(), path).is_some() {
+        if super::asset_file::editable(&registry.read(), settings.as_deref(), path).is_some() {
             scenes.push(Box::new(super::asset_file::content(path)));
         }
         match Draft::read(project.as_deref(), settings.as_deref(), path) {
@@ -645,7 +644,9 @@ pub(in crate::ui) fn sync_import_settings(
                     data: draft,
                 });
             }
-            Err(_) if super::asset_file::editable(&registry.read(), path).is_some() => {}
+            Err(_)
+                if super::asset_file::editable(&registry.read(), settings.as_deref(), path)
+                    .is_some() => {}
             Err(message) => scenes.push(Box::new(wrapped_label(message, ink::DIM))),
         }
         scenes.push(Box::new(
@@ -924,10 +925,10 @@ fn apply_settings(
     };
 }
 
-/// The selected file of the project, relative to its assets folder.
-pub(crate) fn selected_project_asset(world: &World) -> Option<PathBuf> {
+/// The selected file of the project.
+pub(crate) fn selected_file(world: &World) -> Option<RootPath> {
     let path = world.resource::<AssetSelection>().path()?;
-    (path.source().as_str() == Some(PROJECT_ASSET_SOURCE)).then(|| path.path().to_owned())
+    RootPath::of(path, world.get_resource::<ProjectSettings>())
 }
 
 /// Selects the asset under the pointer and opens its menu.
@@ -957,11 +958,9 @@ pub(in crate::ui) fn asset_menu(
 }
 
 /// Shows another asset, or nothing, in place of the shown one.
-pub(in crate::ui) fn replace_shown_asset(world: &mut World, path: Option<PathBuf>) {
-    let path =
-        path.map(|path| crate::project_assets::asset_path(path).with_source(PROJECT_ASSET_SOURCE));
+pub(in crate::ui) fn replace_shown_asset(world: &mut World, path: Option<RootPath>) {
     match path {
-        Some(path) => show_asset(world, path),
+        Some(path) => show_asset(world, path.asset()),
         None => world.resource_mut::<AssetSelection>().0 = None,
     }
 }
@@ -972,30 +971,47 @@ pub(crate) fn show_asset(world: &mut World, path: AssetPath<'static>) {
     world.resource_mut::<AssetSelection>().set(path, tick);
 }
 
-/// The assets folder of the project, which is created if it is missing.
-pub(in crate::ui) fn project_assets_folder(
-    world: &World,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+/// The asset folders of the project. Its main one is created if it is missing.
+pub(in crate::ui) fn asset_roots(world: &World) -> Result<Roots, Box<dyn std::error::Error>> {
     let project = world
         .get_resource::<ProjectRoot>()
         .ok_or("No project is open")?;
     let settings = world.get_resource::<ProjectSettings>();
     fs::create_dir_all(project.assets(settings))?;
-    Ok(crate::project_assets::asset_root(project, settings)?)
+    Ok(Roots::read(project, settings)?)
+}
+
+/// The asset folders, and the full path of the folder where new files go: the one that is open in
+/// the Assets panel.
+pub(in crate::ui) fn place_for_new_files(
+    world: &World,
+) -> Result<(Roots, PathBuf), Box<dyn std::error::Error>> {
+    let roots = asset_roots(world)?;
+    let open = world.get_resource::<AssetBrowserState>();
+    let folder = match open.map(AssetBrowserState::target_folder) {
+        Some(open) => roots.folder(&open.root)?.join(&open.path),
+        None => roots.folder(PROJECT_ASSET_SOURCE)?.to_owned(),
+    };
+    let folder = if folder.is_dir() {
+        folder
+    } else {
+        roots.folder(PROJECT_ASSET_SOURCE)?.to_owned()
+    };
+    Ok((roots, folder))
 }
 
 pub(in crate::ui) fn create_scene_asset(_: On<Activate>, mut commands: Commands) {
-    use crate::project_assets::{asset_file, create_scene, relative_to};
+    use crate::project_assets::create_scene;
 
     fn show(world: &mut World, error: &str) {
         crate::dialog::message(world, "Could not create scene asset", error);
     }
     fn create(
         world: &mut World,
-        root: &Path,
+        roots: &Roots,
         path: &Path,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let path = asset_file(root, &relative_to(root, path)?)?;
+        let path = roots.full(&roots.locate(path)?)?;
         if !path.to_string_lossy().ends_with(".bsn") {
             return Err("Give the scene a .bsn extension".into());
         }
@@ -1005,18 +1021,18 @@ pub(in crate::ui) fn create_scene_asset(_: On<Activate>, mut commands: Commands)
     }
 
     commands.queue(|world: &mut World| {
-        let root = match project_assets_folder(world) {
-            Ok(root) => root,
+        let (roots, folder) = match place_for_new_files(world) {
+            Ok(place) => place,
             Err(error) => return show(world, &error.to_string()),
         };
         let picker = rfd::AsyncFileDialog::new()
             .set_title("Create reusable scene")
-            .set_directory(&root)
+            .set_directory(folder)
             .set_file_name("New Scene.bsn")
             .add_filter("Bevy scene", &["bsn"]);
         crate::dialog::save_file(world, picker, move |world, path| {
             if let Some(path) = path
-                && let Err(error) = create(world, &root, &path)
+                && let Err(error) = create(world, &roots, &path)
             {
                 show(world, &error.to_string());
             }

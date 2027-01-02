@@ -5,7 +5,7 @@ use bevy::{
     tasks::{IoTaskPool, Task, futures::check_ready},
 };
 
-use super::{inspector::selected_project_asset, project_menu::show_console};
+use super::{inspector::selected_file, project_menu::show_console};
 use crate::project_assets::AssetUses;
 
 type Then = Box<dyn FnOnce(&mut World, AssetUses) + Send + Sync>;
@@ -64,7 +64,7 @@ fn unreadable_note(uses: &AssetUses) -> String {
 }
 
 pub(crate) fn find_uses(world: &mut World) {
-    let Some(asset) = selected_project_asset(world) else {
+    let Some(asset) = selected_file(world) else {
         let text = "Select a file of the project in the Assets panel first.";
         return crate::dialog::message(world, "Find Uses", text);
     };
@@ -80,7 +80,7 @@ pub(crate) fn find_uses(world: &mut World) {
                     .to_string()
             })
             .collect();
-        let name = asset.display();
+        let name = &asset;
         let mut text = if names.is_empty() {
             format!("No scene, material or model uses {name}. Code can still load it by its path.")
         } else {
@@ -107,11 +107,7 @@ pub(crate) fn report_assets(world: &mut World) {
                 })
             })
             .collect();
-        let unused: Vec<_> = uses
-            .unused()
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect();
+        let unused: Vec<_> = uses.unused().iter().map(ToString::to_string).collect();
         for problem in &missing {
             crate::console::append_log(world, &format!("ERROR {problem}"));
         }

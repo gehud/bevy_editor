@@ -534,9 +534,9 @@ pub fn run_editor_command(world: &mut World, id: &str) -> bool {
     true
 }
 
-/// The file that is selected in the Assets panel, relative to the project's assets folder.
-pub fn selected_asset(world: &World) -> Option<std::path::PathBuf> {
-    crate::ui::selected_project_asset(world)
+/// The file of the project that is selected in the Assets panel, such as `project://a.png`.
+pub fn selected_asset(world: &World) -> Option<AssetPath<'static>> {
+    Some(crate::ui::selected_file(world)?.asset())
 }
 
 /// The settings of an extension in this project. The default if there are none, or if they cannot

@@ -788,14 +788,13 @@ pub(crate) fn save_tab(world: &mut World, path: &Path) -> Result<(), Box<dyn std
     let id = tab.id;
     recovery::Recovery::forget(world, id);
     if let Some(project) = world.get_resource::<ProjectRoot>()
-        && let Ok(root) = crate::project_assets::asset_root(
+        && let Ok(roots) = crate::project_assets::Roots::read(
             project,
             world.get_resource::<crate::project::ProjectSettings>(),
         )
-        && let Ok(relative) = crate::project_assets::relative_to(&root, path)
+        && let Ok(place) = roots.locate(path)
     {
-        let path = crate::project_assets::asset_path(relative)
-            .with_source(crate::project::PROJECT_ASSET_SOURCE);
+        let path = place.asset();
         if world
             .resource::<AssetServer>()
             .get_handle::<DynamicWorld>(path.clone())

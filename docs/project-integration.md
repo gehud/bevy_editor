@@ -115,7 +115,7 @@ read:
 | Setting | Purpose |
 | --- | --- |
 | `version` | Settings format version, currently `1`. |
-| `asset_roots` | The asset folders, by the name that asset paths start with. `project` is required: the editor imports and manages assets there. Others can be browsed and used in scenes. Each can have a [store](#how-the-game-stores-its-assets). |
+| `asset_roots` | The asset folders, by the name that asset paths start with. `project` is required, and is also where paths without a name lead. Each can have a [store](#how-the-game-stores-its-assets). |
 | `startup_scene` | Project-relative scene that the game loads in runtime mode. It is also the scene **Play** runs. |
 | `launch_arguments` | Optional list of arguments that the editor starts the game with. |
 | `game_instances` | How many games **Play** starts at once, 1 to 8. |
@@ -220,7 +220,7 @@ before embedded assets, and those before files.
 - Code that opens files with `std::fs` finds neither packed nor embedded assets. Use the `AssetServer`,
   or put those files into a folder with the store **Files**.
 - Assets that your own code embeds with `embedded_asset!` work as in every Bevy app. They have paths that
-  start with `embedded://`, and the Assets panel shows them.
+  start with `embedded://`. The Assets panel shows them, but they cannot be changed there.
 
 ### Build settings
 
@@ -322,9 +322,10 @@ These are the ways an asset can get into a game:
 | Bundled, packed or embedded | Next to the exported program, in a pack, or in the program | The [store](#how-the-game-stores-its-assets) of the asset folder |
 | Embedded by code | In every build of the program | `embedded_asset!` and `embedded://` paths |
 
-The Assets panel shows the files in the project's assets folder. Ctrl+click and Shift+click select
-several files and folders. Right-click them to create, rename, move or delete, or drag them onto
-another folder.
+The Assets panel shows the project's asset folders by their names in the project settings. Ctrl+click
+and Shift+click select several files and folders. Right-click them to create, rename, move or delete, or
+drag them onto another folder, also in another asset folder. New and imported files go to the open
+folder. Only `embedded`, with the assets that code embeds, is read-only.
 
 When you move or rename files, the editor also changes what refers to them: scenes, asset files,
 glTF models and the startup scene. It asks first if other files change. Files that are still in use

@@ -16,8 +16,8 @@ use crate::{
     ProjectRoot,
     extensions::EditorAppExt,
     git::{self, Change},
-    project::{PROJECT_ASSET_SOURCE, ProjectSettings},
-    project_assets::{asset_path, asset_root, is_scene},
+    project::ProjectSettings,
+    project_assets::{Roots, is_scene},
     scene_file,
     scene_merge::{self, Side, merge},
 };
@@ -165,13 +165,12 @@ fn activate(event: On<Activate>, rows: Query<&ChangeRow>, mut commands: Commands
             Change::Deleted => {}
             _ if is_scene(&path) => scene_file::open_tab(world, &file),
             _ => {
-                let folder = asset_root(&root, world.get_resource::<ProjectSettings>());
-                if let Ok(folder) = folder
+                let roots = Roots::read(&root, world.get_resource::<ProjectSettings>());
+                if let Ok(roots) = roots
                     && let Ok(file) = file.canonicalize()
-                    && let Ok(asset) = file.strip_prefix(folder)
+                    && let Some(place) = roots.find(&file)
                 {
-                    let asset = asset_path(asset).with_source(PROJECT_ASSET_SOURCE);
-                    super::show_asset(world, asset);
+                    super::show_asset(world, place.asset());
                 }
             }
         }

@@ -27,9 +27,140 @@ use crate::{
 
 type Error = Box<dyn std::error::Error>;
 
+/// A file or folder in one of the project's asset folders.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct RootPath {
+    /// The name of the asset folder.
+    pub root: String,
+    /// Relative to the asset folder.
+    pub path: PathBuf,
+}
+
+impl RootPath {
+    pub(crate) fn new(root: impl Into<String>, path: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            path: path.into(),
+        }
+    }
+
+    /// The file that an asset is in. `None` for assets of the engine and of plugins.
+    pub(crate) fn of(asset: &AssetPath, settings: Option<&ProjectSettings>) -> Option<Self> {
+        let root = asset.source().as_str()?;
+        let known = root == PROJECT_ASSET_SOURCE
+            || settings.is_some_and(|settings| settings.asset_roots.contains_key(root));
+        known.then(|| Self::new(root, asset.path()))
+    }
+
+    pub(crate) fn asset(&self) -> AssetPath<'static> {
+        asset_path(&self.path).with_source(self.root.clone())
+    }
+
+    pub(crate) fn join(&self, path: impl AsRef<Path>) -> Self {
+        Self::new(self.root.clone(), self.path.join(path))
+    }
+
+    pub(crate) fn parent(&self) -> Option<Self> {
+        Some(Self::new(self.root.clone(), self.path.parent()?))
+    }
+
+    /// The path of this from `folder`, if it is in there.
+    pub(crate) fn inside(&self, folder: &Self) -> Option<&Path> {
+        let same = self.root == folder.root;
+        self.path.strip_prefix(&folder.path).ok().filter(|_| same)
+    }
+}
+
+impl std::fmt::Display for RootPath {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(formatter, "{}", self.asset())
+    }
+}
+
+/// The project's asset folders by their names, as canonical paths.
+#[derive(Clone, Default)]
+pub(crate) struct Roots(BTreeMap<String, PathBuf>);
+
+impl Roots {
+    pub(crate) fn read(
+        project: &ProjectRoot,
+        settings: Option<&ProjectSettings>,
+    ) -> io::Result<Self> {
+        let project = project.0.canonicalize()?;
+        let defaults = ProjectSettings::default();
+        let roots = &settings.unwrap_or(&defaults).asset_roots;
+        let roots = roots.iter().map(|(name, root)| {
+            let folder = project.join(&root.path);
+            let folder = match folder.canonicalize() {
+                // References into a missing folder are still found.
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound && name != PROJECT_ASSET_SOURCE =>
+                {
+                    folder
+                }
+                result => result?,
+            };
+            Ok((name.clone(), folder))
+        });
+        Ok(Self(roots.collect::<io::Result<_>>()?))
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &String> {
+        self.0.keys()
+    }
+
+    pub(crate) fn folder(&self, name: &str) -> Result<&Path, Error> {
+        let folder = self.0.get(name).map(PathBuf::as_path);
+        folder.ok_or_else(|| format!("The project has no asset folder named {name}").into())
+    }
+
+    /// The full path of a file or folder, which may not exist yet. See [`asset_file`].
+    pub(crate) fn full(&self, path: &RootPath) -> Result<PathBuf, Error> {
+        asset_file(self.folder(&path.root)?, &path.path)
+    }
+
+    /// The full path of an asset. The default source is the project's assets folder.
+    fn file(&self, asset: &AssetPath) -> Option<PathBuf> {
+        let name = asset.source().as_str().unwrap_or(PROJECT_ASSET_SOURCE);
+        Some(self.0.get(name)?.join(asset.path()))
+    }
+
+    /// The place of a full, canonical path. If one asset folder is inside of another, the inner one
+    /// counts.
+    pub(crate) fn find(&self, file: &Path) -> Option<RootPath> {
+        self.0
+            .iter()
+            .filter_map(|(name, folder)| Some((name, folder, file.strip_prefix(folder).ok()?)))
+            .max_by_key(|(name, folder, _)| {
+                (folder.components().count(), *name == PROJECT_ASSET_SOURCE)
+            })
+            .map(|(name, _, path)| RootPath::new(name, path))
+    }
+
+    /// The place of a file that may not exist yet, but its folder must. Paths from file pickers can
+    /// be written differently from canonical ones, on Windows especially.
+    pub(crate) fn locate(&self, path: &Path) -> Result<RootPath, Error> {
+        let name = path.file_name().ok_or("Choose a file")?;
+        let folder = path.parent().ok_or("Choose a file")?.canonicalize()?;
+        let place = self.find(&folder.join(name));
+        Ok(place.ok_or("Choose a place inside one of the project's asset folders")?)
+    }
+
+    fn collect_files(
+        &self,
+        paths: &mut BTreeSet<PathBuf>,
+        matches: &dyn Fn(&Path) -> bool,
+    ) -> io::Result<()> {
+        (self.0.values())
+            .filter(|folder| folder.is_dir())
+            .try_for_each(|folder| collect_files(folder, paths, matches))
+    }
+}
+
 pub(crate) struct AssetPathChange {
     paths: HashMap<Uuid, AssetPath<'static>>,
-    /// Where files go, both relative to the assets folder. `None` means that the file is deleted.
+    roots: Roots,
+    /// Where files go, as full paths. `None` means that the file is deleted.
     moves: BTreeMap<PathBuf, Option<PathBuf>>,
     matched: bool,
     replaced: bool,
@@ -38,8 +169,9 @@ pub(crate) struct AssetPathChange {
 }
 
 impl AssetPathChange {
-    fn new(moves: BTreeMap<PathBuf, Option<PathBuf>>) -> Self {
+    fn new(roots: Roots, moves: BTreeMap<PathBuf, Option<PathBuf>>) -> Self {
         Self {
+            roots,
             paths: HashMap::new(),
             moves,
             matched: false,
@@ -79,13 +211,17 @@ impl AssetPathChange {
 
     pub(crate) fn rewrite(&mut self, path: &AssetPath<'static>) -> Option<AssetPath<'static>> {
         self.seen.push(path.clone());
-        // The default source is the project's asset folder too.
-        if !matches!(path.source().as_str(), None | Some(PROJECT_ASSET_SOURCE)) {
-            return None;
-        }
-        let destination = self.moves.get(path.path())?;
+        let destination = self.moves.get(&self.roots.file(path)?)?;
         self.matched = true;
-        let mut new = asset_path(destination.clone()?).with_source(path.source().clone_owned());
+        let destination = destination.as_deref()?;
+        // Paths keep their source if the file stays in the same asset folder.
+        let source = path.source().as_str().unwrap_or(PROJECT_ASSET_SOURCE);
+        let inside = self.roots.0.get(source);
+        let inside = inside.and_then(|folder| destination.strip_prefix(folder).ok());
+        let mut new = match inside {
+            Some(inside) => asset_path(inside).with_source(path.source().clone_owned()),
+            None => self.roots.find(destination)?.asset(),
+        };
         self.replaced = true;
         if let Some(label) = path.label() {
             new = new.with_label(label.to_owned());
@@ -107,16 +243,6 @@ impl LoadFromPath for AssetPathChange {
     }
 }
 
-pub(crate) fn asset_root(
-    project: &ProjectRoot,
-    settings: Option<&ProjectSettings>,
-) -> io::Result<PathBuf> {
-    project.assets(settings).canonicalize()
-}
-
-/// The path of a file inside `root`, a canonical folder. The file may not exist yet, but its folder
-/// must. Paths from file pickers can be written differently from canonical ones, on Windows
-/// especially.
 /// The asset path of a file in an assets folder. It has forward slashes on every system.
 pub(crate) fn asset_path(file: impl AsRef<Path>) -> AssetPath<'static> {
     let file = file.as_ref();
@@ -125,15 +251,6 @@ pub(crate) fn asset_path(file: impl AsRef<Path>) -> AssetPath<'static> {
     }
     let parts: Vec<_> = file.iter().map(|part| part.to_string_lossy()).collect();
     AssetPath::from_path_buf(parts.join("/").into())
-}
-
-pub(crate) fn relative_to(root: &Path, path: &Path) -> Result<PathBuf, Error> {
-    let name = path.file_name().ok_or("Choose a file")?;
-    let folder = path.parent().ok_or("Choose a file")?.canonicalize()?;
-    let relative = folder
-        .strip_prefix(root)
-        .map_err(|_| "Choose a place inside the project's assets folder")?;
-    Ok(relative.join(name))
 }
 
 /// Resolve regular paths under the project root and reject symlinked ancestors.
@@ -147,7 +264,7 @@ pub(crate) fn asset_file(root: &Path, path: &Path) -> Result<PathBuf, Error> {
         })
         || path.extension().is_some_and(|ext| ext == "meta")
     {
-        return Err("Choose a regular asset path inside the project assets folder".into());
+        return Err("Choose a regular asset path inside the asset folder".into());
     }
     let full = root.join(path);
     let parent = full.parent().ok_or("Missing asset directory")?;
@@ -359,8 +476,9 @@ pub(crate) struct AssetChange {
     new_folders: Vec<PathBuf>,
     /// Folders to remove, parents first.
     old_folders: Vec<PathBuf>,
+    /// Assets by their full paths.
     moves: BTreeMap<PathBuf, Option<PathBuf>>,
-    root: PathBuf,
+    roots: Roots,
     project: PathBuf,
     tabs: Vec<DocumentState>,
     /// Scenes, asset files and settings that refer to the assets.
@@ -400,7 +518,7 @@ fn document_state(world: &World) -> Vec<DocumentState> {
 
 pub(crate) struct AssetChangeContext {
     project: ProjectRoot,
-    root: PathBuf,
+    roots: Roots,
     registry: AppTypeRegistry,
     tabs: Vec<DocumentState>,
 }
@@ -416,7 +534,7 @@ impl AssetChangeContext {
             return Err("Save or close unsaved scene edits before changing project assets".into());
         }
         Ok(Self {
-            root: asset_root(&project, world.get_resource::<ProjectSettings>())?,
+            roots: Roots::read(&project, world.get_resource::<ProjectSettings>())?,
             project,
             registry: world.resource::<AppTypeRegistry>().clone(),
             tabs,
@@ -424,22 +542,25 @@ impl AssetChangeContext {
     }
 
     /// Checks a move of files and folders to new paths, or their deletion where the new path is
-    /// `None`. All paths are relative to the assets folder.
+    /// `None`.
     pub(crate) fn prepare(
         self,
-        changes: &[(PathBuf, Option<PathBuf>)],
+        changes: &[(RootPath, Option<RootPath>)],
     ) -> Result<AssetChange, Error> {
-        let root = self.root;
+        let roots = self.roots;
         let project = self.project.0.canonicalize()?;
         let Expanded {
             moves,
             mut renames,
             new_folders,
             old_folders,
-        } = expand(&root, changes, &self.registry.read())?;
+        } = expand(&roots, changes, &self.registry.read())?;
         let deleting = moves.values().any(Option::is_none);
-        let moving = |path: &Path| moves.get(path.strip_prefix(&root).ok()?);
-        let asset = |path: PathBuf| asset_path(path).with_source(PROJECT_ASSET_SOURCE);
+        let moving = |path: &Path| moves.get(path);
+        let asset = |path: &Path| -> Result<AssetPath<'static>, Error> {
+            let place = roots.find(path).ok_or("The file is in no asset folder")?;
+            Ok(place.asset())
+        };
 
         let tabs = &self.tabs;
         let mut documents = Vec::new();
@@ -453,9 +574,9 @@ impl AssetChangeContext {
             is_scene(path) || AssetFile::find(&self.registry.read(), path).is_some()
         })?;
         paths.extend(tabs.iter().filter_map(|tab| tab.path.clone()));
-        collect_files(&root, &mut paths, &gltf::is_model)?;
+        roots.collect_files(&mut paths, &gltf::is_model)?;
         let mut models = Vec::new();
-        let mut mapper = AssetPathChange::new(moves.clone());
+        let mut mapper = AssetPathChange::new(roots.clone(), moves.clone());
         let mut rewritten_files = BTreeSet::new();
         for path in paths {
             let target = moving(&path);
@@ -467,9 +588,8 @@ impl AssetChangeContext {
             let is_model = gltf::is_model(&path);
             let format = AssetFile::find(&self.registry.read(), &path);
             let result = if is_model {
-                let old = path.strip_prefix(&root)?.to_owned();
-                let new = target.cloned().flatten().unwrap_or_else(|| old.clone());
-                gltf::rewrite(&original, &asset(old), &asset(new), &mut mapper)
+                let new = target.and_then(Option::as_ref).unwrap_or(&path);
+                gltf::rewrite(&original, &asset(&path)?, &asset(new)?, &mut mapper)
             } else if let Some(format) = &format {
                 rewrite_asset_file(format, &self.registry, &original, &mut mapper)
             } else {
@@ -500,7 +620,7 @@ impl AssetChangeContext {
             if let Some(Some(target)) = target {
                 rewritten_files.insert(path.clone());
                 files.push(FileChange {
-                    path: root.join(target),
+                    path: target.clone(),
                     before: None,
                     after: Some(bytes),
                 });
@@ -510,8 +630,8 @@ impl AssetChangeContext {
                     after: None,
                 });
             } else {
-                if let Ok(relative) = path.strip_prefix(&root) {
-                    reload.insert(asset(relative.to_owned()).to_string());
+                if let Ok(asset) = asset(&path) {
+                    reload.insert(asset.to_string());
                 }
                 files.push(FileChange {
                     path,
@@ -528,7 +648,7 @@ impl AssetChangeContext {
             let path = project.join(PROJECT_FILE);
             documents.push(path.clone());
             if let Some(target) = target
-                && let Ok(target) = root.join(target).strip_prefix(&project)
+                && let Ok(target) = target.strip_prefix(&project)
             {
                 let parts: Vec<_> = target.iter().map(|part| part.to_string_lossy()).collect();
                 settings.startup_scene = Some(parts.join("/").into());
@@ -549,7 +669,7 @@ impl AssetChangeContext {
             .collect();
         if !modules.is_empty() {
             let mut paths = BTreeSet::new();
-            collect_files(&root, &mut paths, &is_shader)?;
+            roots.collect_files(&mut paths, &is_shader)?;
             for path in paths {
                 if moving(&path) != Some(&None) && imports_any(&fs::read(&path)?, &modules) {
                     shaders.push(path);
@@ -580,7 +700,7 @@ impl AssetChangeContext {
             new_folders,
             old_folders,
             moves,
-            root,
+            roots,
             project: self.project.0,
             tabs: self.tabs,
             documents,
@@ -597,7 +717,7 @@ impl AssetChangeContext {
 /// The files that a change of files and folders affects.
 #[derive(Default)]
 struct Expanded {
-    /// Assets by their paths relative to the assets folder.
+    /// Assets by their full paths.
     moves: BTreeMap<PathBuf, Option<PathBuf>>,
     /// All files, with their settings files, by their full paths.
     renames: Vec<(PathBuf, Option<PathBuf>)>,
@@ -606,81 +726,88 @@ struct Expanded {
 }
 
 fn expand(
-    root: &Path,
-    changes: &[(PathBuf, Option<PathBuf>)],
+    roots: &Roots,
+    changes: &[(RootPath, Option<RootPath>)],
     registry: &TypeRegistry,
 ) -> Result<Expanded, Error> {
     let format = |path: &Path| AssetFile::find(registry, path).map(|file| file.type_id);
     let mut all = Expanded::default();
     let mut targets = BTreeSet::new();
-    for (source, destination) in changes {
+    let changes = changes
+        .iter()
+        .map(|(from, to)| {
+            let to = to.as_ref().map(|to| roots.full(to)).transpose()?;
+            Ok((from, roots.full(from)?, to))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    for (source, from, to) in &changes {
         // A folder includes what is in it.
         if changes
             .iter()
-            .any(|(other, _)| other != source && source.starts_with(other))
+            .any(|(_, other, _)| other != from && from.starts_with(other))
         {
             continue;
         }
-        let from = asset_file(root, source)?;
-        let to = destination
-            .as_ref()
-            .map(|path| asset_file(root, path))
-            .transpose()?;
-        if let Some(to) = &to {
+        if let Some(to) = to {
             let exists = |path: &Path| fs::symlink_metadata(path).is_ok();
-            if exists(to) || exists(&sidecar(to)) || !targets.insert(to.clone()) {
+            if exists(to) || exists(&sidecar(to)) || !targets.insert(to) {
                 return Err(format!("{} already exists", to.display()).into());
             }
         }
-        let kind = fs::symlink_metadata(&from)
-            .map_err(|error| format!("{}: {error}", source.display()))?;
+        let kind = fs::symlink_metadata(from).map_err(|error| format!("{source}: {error}"))?;
         if kind.is_dir() {
-            if to.as_ref().is_some_and(|to| to.starts_with(&from)) {
-                return Err(format!("{} cannot be moved into itself", source.display()).into());
+            if let Some((name, _)) = roots.0.iter().find(|(_, root)| root.starts_with(from)) {
+                return Err(format!(
+                    "{source} has the asset folder {name} in it. Change its place in Project Settings."
+                )
+                .into());
             }
-            expand_folder(root, source, destination.as_deref(), &mut all)?;
+            if to.as_ref().is_some_and(|to| to.starts_with(from)) {
+                return Err(format!("{source} cannot be moved into itself").into());
+            }
+            let root = roots.folder(&source.root)?;
+            expand_folder(root, from, to.as_deref(), &mut all)?;
         } else if kind.is_file() {
-            if destination.as_ref().is_some_and(|to| {
-                source.extension() != to.extension()
-                    || is_scene(source) != is_scene(to)
-                    || format(source) != format(to)
+            if to.as_ref().is_some_and(|to| {
+                from.extension() != to.extension()
+                    || is_scene(from) != is_scene(to)
+                    || format(from) != format(to)
             }) {
                 return Err("Keep the asset's file extension".into());
             }
-            all.moves.insert(source.clone(), destination.clone());
-            if fs::symlink_metadata(sidecar(&from)).is_ok() {
+            all.moves.insert(from.clone(), to.clone());
+            if fs::symlink_metadata(sidecar(from)).is_ok() {
                 all.renames
-                    .push((sidecar(&from), to.as_deref().map(sidecar)));
+                    .push((sidecar(from), to.as_deref().map(sidecar)));
             }
-            all.renames.push((from, to));
+            all.renames.push((from.clone(), to.clone()));
         } else {
-            return Err(format!("{} is not a regular file", source.display()).into());
+            return Err(format!("{source} is not a regular file").into());
         }
     }
     Ok(all)
 }
 
+/// Adds a folder, given by its full path, and everything in it.
 fn expand_folder(
     root: &Path,
     source: &Path,
     destination: Option<&Path>,
     all: &mut Expanded,
 ) -> Result<(), Error> {
-    all.old_folders.push(root.join(source));
-    all.new_folders
-        .extend(destination.map(|path| root.join(path)));
-    for entry in fs::read_dir(root.join(source))? {
+    all.old_folders.push(source.to_owned());
+    all.new_folders.extend(destination.map(Path::to_owned));
+    for entry in fs::read_dir(source)? {
         let entry = entry?;
-        let from = source.join(entry.file_name());
+        let from = entry.path();
         let to = destination.map(|path| path.join(entry.file_name()));
         let kind = entry.file_type()?;
         if kind.is_dir() {
             expand_folder(root, &from, to.as_deref(), all)?;
         } else if kind.is_file() {
-            let full = (root.join(&from), to.as_ref().map(|to| root.join(to)));
-            all.renames.push(full);
+            all.renames.push((from.clone(), to.clone()));
             if from.extension().is_none_or(|ext| ext != "meta") {
-                asset_file(root, &from)?;
+                asset_file(root, from.strip_prefix(root)?)?;
                 all.moves.insert(from, to);
             }
         } else {
@@ -693,8 +820,7 @@ fn expand_folder(
 impl AssetChange {
     /// Where a file goes, by its full path. `Some(None)` means that it is deleted.
     pub(crate) fn target(&self, path: &Path) -> Option<Option<PathBuf>> {
-        let target = self.moves.get(path.strip_prefix(&self.root).ok()?)?;
-        Some(target.as_ref().map(|target| self.root.join(target)))
+        self.moves.get(path).cloned()
     }
 
     pub(crate) fn file_count(&self) -> usize {
@@ -723,7 +849,7 @@ impl AssetChange {
                 created.push(folder);
                 Ok(())
             })
-            .and_then(|()| commit_files(self.files, &self.renames, &self.root));
+            .and_then(|()| commit_files(self.files, &self.renames, &self.roots));
         if let Err(error) = result {
             for folder in created.into_iter().rev() {
                 let _ = fs::remove_dir(folder);
@@ -747,10 +873,10 @@ impl AssetChange {
 /// Which files refer to which assets, by their absolute paths.
 #[derive(Default)]
 pub(crate) struct AssetUses {
-    root: PathBuf,
+    roots: Roots,
     /// The files that refer to each asset, which may not exist.
     users: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
-    /// The files in the project's assets folder.
+    /// The files in the project's asset folders.
     files: BTreeSet<PathBuf>,
     /// Files that could not be read, so their references are unknown.
     pub unreadable: Vec<PathBuf>,
@@ -763,16 +889,10 @@ impl AssetUses {
             .get_resource::<ProjectRoot>()
             .ok_or("No project is open")?
             .clone();
-        let settings = world
-            .get_resource::<ProjectSettings>()
-            .cloned()
-            .unwrap_or_default();
-        let root = asset_root(&project, Some(&settings))?;
+        let roots = Roots::read(&project, world.get_resource::<ProjectSettings>())?;
         let registry = world.resource::<AppTypeRegistry>().clone();
         let project = project.0.canonicalize()?;
-        Ok(move || {
-            Self::read(&project, root, &settings, &registry).map_err(|error| error.to_string())
-        })
+        Ok(move || Self::read(&project, roots, &registry).map_err(|error| error.to_string()))
     }
 
     /// Scans a project right away. `project` must be canonical.
@@ -781,19 +901,14 @@ impl AssetUses {
         settings: &ProjectSettings,
         registry: &AppTypeRegistry,
     ) -> crate::project::ProjectResult<Self> {
-        let root = asset_root(&ProjectRoot(project.to_owned()), Some(settings))
+        let roots = Roots::read(&ProjectRoot(project.to_owned()), Some(settings))
             .map_err(|error| error.to_string())?;
-        Self::read(project, root, settings, registry).map_err(|error| error.to_string().into())
+        Self::read(project, roots, registry).map_err(|error| error.to_string().into())
     }
 
-    fn read(
-        project: &Path,
-        root: PathBuf,
-        settings: &ProjectSettings,
-        registry: &AppTypeRegistry,
-    ) -> Result<Self, Error> {
-        let mut uses = Self { root, ..default() };
-        collect_files(&uses.root, &mut uses.files, &|_| true)?;
+    fn read(project: &Path, roots: Roots, registry: &AppTypeRegistry) -> Result<Self, Error> {
+        let mut uses = Self { roots, ..default() };
+        uses.roots.collect_files(&mut uses.files, &|_| true)?;
         let mut sources = BTreeSet::new();
         collect_files(project, &mut sources, &|path| {
             is_scene(path) || AssetFile::find(&registry.read(), path).is_some()
@@ -805,12 +920,15 @@ impl AssetUses {
                 .cloned(),
         );
         for file in sources {
-            let mut mapper = AssetPathChange::new(BTreeMap::new());
+            let mut mapper = AssetPathChange::new(Roots::default(), BTreeMap::new());
             let bytes = fs::read(&file)?;
             let format = AssetFile::find(&registry.read(), &file);
             let result = if gltf::is_model(&file) {
-                let path =
-                    asset_path(file.strip_prefix(&uses.root)?).with_source(PROJECT_ASSET_SOURCE);
+                let path = uses
+                    .roots
+                    .find(&file)
+                    .ok_or("Missing asset folder")?
+                    .asset();
                 gltf::rewrite(&bytes, &path, &path, &mut mapper)
             } else if let Some(format) = &format {
                 rewrite_asset_file(format, registry, &bytes, &mut mapper)
@@ -822,11 +940,9 @@ impl AssetUses {
                 continue;
             }
             for path in mapper.seen {
-                let source = path.source().as_str().unwrap_or(PROJECT_ASSET_SOURCE);
-                let Some(folder) = settings.asset_roots.get(source) else {
+                let Some(target) = uses.roots.file(&path) else {
                     continue;
                 };
-                let target = project.join(&folder.path).join(path.path());
                 let target = target.canonicalize().unwrap_or(target);
                 uses.users.entry(target).or_default().insert(file.clone());
             }
@@ -845,15 +961,15 @@ impl AssetUses {
         result
     }
 
-    /// The files that refer to an asset, given relative to the assets folder.
-    pub fn of(&self, asset: &Path) -> Vec<&Path> {
-        let users = self.users.get(&self.root.join(asset));
+    /// The files that refer to an asset.
+    pub fn of(&self, asset: &RootPath) -> Vec<&Path> {
+        let file = self.roots.file(&asset.asset());
+        let users = file.and_then(|file| self.users.get(&file));
         users.into_iter().flatten().map(PathBuf::as_path).collect()
     }
 
-    /// The assets nothing refers to, relative to the assets folder. Scenes are left out, because
-    /// they are used on their own.
-    pub fn unused(&self) -> Vec<&Path> {
+    /// The assets nothing refers to. Scenes are left out, because they are used on their own.
+    pub fn unused(&self) -> Vec<RootPath> {
         self.files
             .iter()
             .filter(|file| {
@@ -861,7 +977,7 @@ impl AssetUses {
                     && file.extension().is_none_or(|ext| ext != "meta")
                     && !self.users.contains_key(*file)
             })
-            .filter_map(|file| file.strip_prefix(&self.root).ok())
+            .filter_map(|file| self.roots.find(file))
             .collect()
     }
 
@@ -1019,7 +1135,7 @@ type Applied = Vec<(FileChange, Option<tempfile::NamedTempFile>)>;
 fn commit_files(
     ready: Vec<StagedChange>,
     renames: &[(PathBuf, Option<PathBuf>)],
-    root: &Path,
+    roots: &Roots,
 ) -> Result<(), Error> {
     let mut applied = Applied::new();
     for StagedChange {
@@ -1043,19 +1159,31 @@ fn commit_files(
         applied.push((change, backup));
     }
 
-    // Deleted files wait here until everything else has worked.
-    let trash = match tempfile::Builder::new()
-        .prefix(".bevy-editor-asset-")
-        .tempdir_in(root)
-    {
-        Ok(trash) => trash,
-        Err(error) => return Err(failure(error, restore(applied))),
-    };
+    // Deleted files wait here until everything else has worked. Each asset folder has its own, because
+    // files cannot be renamed to another drive.
+    let mut trash = BTreeMap::new();
+    for (from, _) in renames.iter().filter(|(_, to)| to.is_none()) {
+        let Some(root) = roots.find(from).map(|place| place.root) else {
+            let error = io::Error::other(format!("{} is in no asset folder", from.display()));
+            return Err(failure(error, restore(applied)));
+        };
+        if trash.contains_key(&root) {
+            continue;
+        }
+        let folder = tempfile::Builder::new()
+            .prefix(".bevy-editor-asset-")
+            .tempdir_in(&roots.0[&root]);
+        match folder {
+            Ok(folder) => trash.insert(root, folder),
+            Err(error) => return Err(failure(error, restore(applied))),
+        };
+    }
     let mut moved = Vec::new();
     for (index, (from, to)) in renames.iter().enumerate() {
-        let to = to
-            .clone()
-            .unwrap_or_else(|| trash.path().join(index.to_string()));
+        let to = to.clone().unwrap_or_else(|| {
+            let place = roots.find(from).unwrap_or_default();
+            trash[&place.root].path().join(index.to_string())
+        });
         if let Err(error) = rename(from, &to) {
             let error = io::Error::other(format!("{}: {error}", from.display()));
             let mut failures = Vec::new();
@@ -1065,8 +1193,10 @@ fn commit_files(
                 }
             }
             if !failures.is_empty() {
-                let kept = trash.keep();
-                failures.push(format!("deleted files are in {}", kept.display()));
+                for folder in trash.into_values() {
+                    let kept = folder.keep();
+                    failures.push(format!("deleted files are in {}", kept.display()));
+                }
             }
             failures.extend(restore(applied));
             return Err(failure(error, failures));
@@ -1118,8 +1248,17 @@ fn restore(applied: Applied) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::extensions::{EditorAppExt, Extensions};
     use bevy::world_serialization::{DynamicEntity, WorldSerializationPlugin};
+
+    impl From<&str> for RootPath {
+        fn from(path: &str) -> Self {
+            let path = AssetPath::parse(path);
+            let root = path.source().as_str().unwrap_or(PROJECT_ASSET_SOURCE);
+            Self::new(root, path.path())
+        }
+    }
 
     #[test]
     fn move_rewrites_labeled_scene_handles_and_relative_gltf_dependencies() {
@@ -1223,7 +1362,7 @@ mod tests {
         let prepare = |from: &str, to: Option<&str>| {
             AssetChangeContext::capture(world)
                 .unwrap()
-                .prepare(&[(from.into(), to.map(PathBuf::from))])
+                .prepare(&[(from.into(), to.map(RootPath::from))])
         };
         let deletion = prepare("old.png", None).unwrap();
         assert!(deletion.commit(world).is_err());
@@ -1247,13 +1386,10 @@ mod tests {
             let names = paths.iter().filter_map(|path| path.file_name()?.to_str());
             names.map(str::to_owned).collect()
         };
+        assert_eq!(names(uses.of(&"new.png".into())), ["ship.gltf", "wall.mat"]);
         assert_eq!(
-            names(uses.of(Path::new("new.png"))),
-            ["ship.gltf", "wall.mat"]
-        );
-        assert_eq!(
-            names(uses.unused()),
-            ["broken.mat", "ship.gltf", "spare.png", "wall.mat"]
+            uses.unused(),
+            ["broken.mat", "ship.gltf", "spare.png", "wall.mat"].map(RootPath::from)
         );
         assert_eq!(
             names(uses.missing().map(|(path, _)| path).collect()),
@@ -1264,8 +1400,15 @@ mod tests {
 
     #[test]
     fn moves_update_paths_with_and_without_the_project_source() {
-        let moves = [("a.png".into(), Some("b/c.png".into()))];
-        let mut change = AssetPathChange::new(moves.into());
+        let roots = [("project", "/game/assets"), ("art", "/game/art")];
+        let roots = Roots(roots.map(|(name, path)| (name.into(), path.into())).into());
+        let moves = [
+            ("/game/assets/a.png", "/game/assets/b/c.png"),
+            ("/game/assets/x.png", "/game/art/x.png"),
+            ("/game/art/y.png", "/game/art/z.png"),
+        ];
+        let moves = moves.map(|(from, to)| (from.into(), Some(to.into())));
+        let mut change = AssetPathChange::new(roots, moves.into());
         let mut rewrite = |path: &str| {
             let path = AssetPath::parse(path).into_owned();
             change.rewrite(&path).map(|path| path.to_string())
@@ -1277,6 +1420,9 @@ mod tests {
         );
         assert_eq!(rewrite("embedded://a.png"), None);
         assert_eq!(rewrite("other.png"), None);
+        assert_eq!(rewrite("x.png#A").as_deref(), Some("art://x.png#A"));
+        assert_eq!(rewrite("art://y.png").as_deref(), Some("art://z.png"));
+        assert_eq!(rewrite("art://a.png"), None);
     }
 
     #[test]
@@ -1445,7 +1591,7 @@ mod tests {
         ];
         let staged = stage_changes(changes).unwrap();
         fs::write(&source, b"external edit").unwrap();
-        assert!(commit_files(staged, &[], directory.path()).is_err());
+        assert!(commit_files(staged, &[], &Roots::default()).is_err());
         assert!(!destination.exists());
         assert_eq!(fs::read(document).unwrap(), b"old reference");
         assert_eq!(fs::read(source).unwrap(), b"external edit");
@@ -1497,7 +1643,7 @@ mod tests {
         let prepare = |changes: &[(&str, Option<&str>)]| {
             let changes: Vec<_> = changes
                 .iter()
-                .map(|(from, to)| (PathBuf::from(from), to.map(PathBuf::from)))
+                .map(|&(from, to)| (from.into(), to.map(RootPath::from)))
                 .collect();
             AssetChangeContext::capture(world)
                 .unwrap()
@@ -1553,5 +1699,73 @@ mod tests {
             left.map(|entry| entry.file_name())
                 .all(|name| !name.to_string_lossy().starts_with('.'))
         );
+    }
+
+    #[test]
+    fn files_of_every_asset_folder_can_change_and_move_to_another_one() {
+        let project = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = project.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let read = |path: &str| fs::read_to_string(project.path().join(path)).unwrap();
+        write("art/tex/hull.png", "hull");
+        write("art/tex/hull.png.meta", "settings");
+        write("art/ship.gltf", r#"{"images":[{"uri":"tex/hull.png"}]}"#);
+        write(
+            "assets/wall.mat",
+            r#"(base_color_texture: Some(Path("art://tex/hull.png")))"#,
+        );
+        let mut settings = ProjectSettings::default();
+        let roots = [("art", "art"), ("deep", "art/deep"), ("gone", "gone")];
+        let roots = roots.map(|(name, path)| (name.into(), path.into()));
+        settings.asset_roots.extend(roots);
+        write("art/deep/a.png", "a");
+
+        let mut app = App::new();
+        crate::project::register_asset_sources(&mut app, project.path(), &settings);
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .register_asset_reflect::<Image>()
+            .register_asset_reflect::<StandardMaterial>()
+            .init_resource::<SceneDocuments>()
+            .insert_resource(settings)
+            .insert_resource(ProjectRoot(project.path().into()));
+        bevy_editor_runtime::material::register(&mut app);
+        let world = app.world();
+        let prepare = |from: &str, to: Option<&str>| {
+            AssetChangeContext::capture(world)
+                .unwrap()
+                .prepare(&[(from.into(), to.map(RootPath::from))])
+        };
+        let change = |from: &str, to: Option<&str>| prepare(from, to)?.commit(world);
+
+        change("art://tex/hull.png", Some("art://tex/skin.png")).unwrap();
+        assert!(read("assets/wall.mat").contains("art://tex/skin.png"));
+        assert!(read("art/ship.gltf").contains("\"tex/skin.png\""));
+
+        // The model keeps finding its texture, whichever of them moves.
+        change("art://tex/skin.png", Some("project://skin.png")).unwrap();
+        assert_eq!(read("assets/skin.png.meta"), "settings");
+        assert!(read("assets/wall.mat").contains("project://skin.png"));
+        assert!(read("art/ship.gltf").contains("\"project://skin.png\""));
+        change("art://ship.gltf", Some("project://ship.gltf")).unwrap();
+        assert!(read("assets/ship.gltf").contains("project://skin.png"));
+        let uses = AssetUses::scan(world).unwrap()().unwrap();
+        assert_eq!(uses.of(&"skin.png".into()).len(), 2);
+        // The inner asset folder counts.
+        assert!(uses.unused().contains(&"deep://a.png".into()));
+
+        // Moving or deleting an asset folder would break the settings.
+        change("art://deep", Some("art://shallow")).unwrap_err();
+        change("art://deep", None).unwrap_err();
+        change("other://a.png", None).unwrap_err();
+        change("project://skin.png", None).unwrap_err();
+        change("art://tex", None).unwrap();
+        assert!(!project.path().join("art/tex").exists());
+        let left = fs::read_dir(project.path().join("art")).unwrap().flatten();
+        assert_eq!(left.count(), 1);
     }
 }

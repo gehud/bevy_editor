@@ -7,11 +7,11 @@ mod thumbnails;
 use std::{
     any::TypeId,
     collections::{BTreeMap, BTreeSet, HashSet},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use bevy::{
-    asset::AssetPath,
+    asset::{AssetPath, io::embedded::EMBEDDED},
     input_focus::tab_navigation::TabIndex,
     picking::events::{PointerClick, PointerState},
     prelude::*,
@@ -42,6 +42,7 @@ use super::{
 };
 use crate::{
     project::PROJECT_ASSET_SOURCE,
+    project_assets::RootPath,
     scene_file::open_tab,
     scene_instance::{SceneAsset, scene_asset_file},
 };
@@ -193,12 +194,10 @@ impl AssetBrowserState {
         self.hidden_column != Some(column)
     }
 
-    /// The open folder, relative to the project's assets.
-    pub(super) fn project_folder(&self) -> Option<std::path::PathBuf> {
-        match &self.folder {
-            Folder::Asset(Source::Project, path) => Some(path.clone()),
-            _ => None,
-        }
+    /// The open folder, or the project's assets folder if files cannot be added to the open one.
+    pub(super) fn target_folder(&self) -> RootPath {
+        let folder = self.folder.editable();
+        folder.unwrap_or_else(|| RootPath::new(PROJECT_ASSET_SOURCE, ""))
     }
 
     fn limit(&self, folder: &Folder) -> usize {
@@ -825,11 +824,11 @@ fn folder_tiles(
 
 /// Opens the `many` folder of the project's assets, for the benchmark.
 pub(crate) fn show_project_assets(world: &mut World) {
-    show_project_folder(world, Path::new("many"));
+    show_folder(world, RootPath::new(PROJECT_ASSET_SOURCE, "many"));
 }
 
-pub(super) fn show_project_folder(world: &mut World, path: &Path) {
-    let folder = Folder::Asset(Source::Project, path.to_owned());
+pub(super) fn show_folder(world: &mut World, folder: RootPath) {
+    let folder = Folder::Asset(Source::from_name(&folder.root), folder.path);
     if world.resource::<AssetBrowserState>().folder == folder {
         return;
     }
@@ -839,7 +838,7 @@ pub(super) fn show_project_folder(world: &mut World, path: &Path) {
 }
 
 fn folder_button(folder: Folder, toggle: bool) -> impl Scene {
-    let target = project_folder_path(&folder).map(|path| {
+    let target = folder.editable().map(|path| {
         let target = FolderTarget(path);
         bsn! { target on(drop_on_folder) }
     });
@@ -855,24 +854,20 @@ fn folder_button(folder: Folder, toggle: bool) -> impl Scene {
     }
 }
 
-fn project_folder_path(folder: &Folder) -> Option<PathBuf> {
-    match folder {
-        Folder::Asset(Source::Project, path) => Some(path.clone()),
-        _ => None,
-    }
-}
-
 /// The file or folder of the project that an entry stands for.
 fn browser_item(entry: &Entry) -> Option<BrowserItem> {
     let (path, folder) = match &entry.kind {
-        EntryKind::Folder(folder) => (project_folder_path(folder)?, true),
-        EntryKind::File(path) if path.source().as_str() == Some(PROJECT_ASSET_SOURCE) => {
-            (path.path().to_owned(), false)
+        EntryKind::Folder(folder) => (folder.editable()?, true),
+        EntryKind::File(path) => {
+            let source = path
+                .source()
+                .as_str()
+                .filter(|source| *source != EMBEDDED)?;
+            (RootPath::new(source, path.path()), false)
         }
-        EntryKind::File(_) => return None,
     };
-    // The assets folder itself stays where it is.
-    (path != Path::new("")).then_some(BrowserItem { path, folder })
+    // The asset folders themselves stay where they are.
+    (path.path != Path::new("")).then_some(BrowserItem { path, folder })
 }
 
 fn entry_button(entry: &Entry, expandable: bool) -> Option<Box<dyn Scene>> {

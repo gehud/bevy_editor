@@ -88,11 +88,12 @@ pub(super) use value_editor::update as update_custom_fields;
 
 pub(crate) use asset_file::new_asset;
 pub(super) use asset_file::{new_asset_button, new_file, sync_asset_fields};
-pub(crate) use import::selected_project_asset;
+pub(crate) use import::selected_file;
 pub(super) use import::{
-    AssetSelection, AssetTarget, ImportQueue, activate_asset, asset_menu, create_scene_asset,
-    finish_source_import, import_dropped_files, import_source, project_assets_folder,
-    refresh_asset_preview, replace_shown_asset, select_asset, sync_import_settings,
+    AssetSelection, AssetTarget, ImportQueue, activate_asset, asset_menu, asset_roots,
+    create_scene_asset, finish_source_import, import_dropped_files, import_source,
+    place_for_new_files, refresh_asset_preview, replace_shown_asset, select_asset,
+    sync_import_settings,
 };
 pub(crate) use import::{
     import_files, import_folder, read_settings as read_import_settings, show_asset,

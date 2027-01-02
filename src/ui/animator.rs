@@ -1786,14 +1786,12 @@ fn choose(world: &mut World) {
     let files = project_files(world, ".animator");
     let mut items = vec![picker::Item::new("New Animator…", "")];
     items.extend(files.iter().map(|file| {
-        let name = file.rsplit('/').next().unwrap_or(file);
-        picker::Item::new(name.trim_end_matches(".animator"), file)
+        let name = file.path.file_stem().unwrap_or_default().to_string_lossy();
+        picker::Item::new(name, file.to_string())
     }));
     picker::open(world, "Animator to play", items, move |world, index| {
         if let Some(index) = index.checked_sub(1) {
-            let file = &files[index];
-            let path = format!("{}://{file}", crate::project::PROJECT_ASSET_SOURCE);
-            let animator = world.resource::<AssetServer>().load(path);
+            let animator = world.resource::<AssetServer>().load(files[index].asset());
             return set_animator(world, entity, animator);
         }
         let animator = Animator {

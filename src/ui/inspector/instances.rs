@@ -13,7 +13,6 @@ use bevy::{
 };
 
 use crate::{
-    project::PROJECT_ASSET_SOURCE,
     scene_edit::{self, SceneEdit, cancel_previews, change_overrides, grouped},
     scene_file::{SceneDocuments, apply_override_to_source, try_open_tab},
     scene_instance::{
@@ -681,15 +680,13 @@ fn save_scene(
     name: &str,
     write: impl FnOnce(&mut World, &Path, AssetPath<'static>) -> SceneResult + Send + Sync + 'static,
 ) {
-    use crate::project_assets::{asset_file, relative_to};
-
-    let root = match super::project_assets_folder(world) {
-        Ok(root) => root,
+    let (roots, folder) = match super::place_for_new_files(world) {
+        Ok(place) => place,
         Err(error) => return crate::dialog::message(world, error_title, error.to_string()),
     };
     let picker = rfd::AsyncFileDialog::new()
         .set_title(title)
-        .set_directory(&root)
+        .set_directory(folder)
         .set_file_name(format!("{name}.bsn"))
         .add_filter("Bevy scene", &["bsn"]);
     crate::dialog::save_file(world, picker, move |world, path| {
@@ -700,11 +697,8 @@ fn save_scene(
             path.as_mut_os_string().push(".bsn");
         }
         let result = (|| {
-            let relative = relative_to(&root, &path)?;
-            let file = asset_file(&root, &relative)?;
-            let asset =
-                crate::project_assets::asset_path(relative).with_source(PROJECT_ASSET_SOURCE);
-            write(world, &file, asset)
+            let place = roots.locate(&path)?;
+            write(world, &roots.full(&place)?, place.asset())
         })();
         if let Err(error) = result {
             crate::dialog::message(world, error_title, error.to_string());

@@ -83,7 +83,7 @@ pub(crate) use hierarchy::{
     delete_selection, rename_selection, select_all, toggle_selected_visibility,
 };
 pub use inspector::ValueEditorContext;
-pub(crate) use inspector::selected_project_asset;
+pub(crate) use inspector::selected_file;
 pub(crate) use inspector::{
     extract_scene, import_files, import_folder, new_asset, new_variant, pick_component,
     read_import_settings, show_asset, unpack_link,

@@ -7,6 +7,7 @@ use std::{
 };
 
 use bevy::{
+    asset::AssetPath,
     ecs::change_detection::Tick,
     input_focus::tab_navigation::TabIndex,
     picking::events::{PointerClick, PointerDragDrop},
@@ -18,60 +19,57 @@ use bevy::{
 use super::{
     asset_browser::AssetBrowserState,
     context_menu, icons,
-    inspector::{
-        AssetSelection, AssetTarget, project_assets_folder, replace_shown_asset,
-        selected_project_asset,
-    },
+    inspector::{AssetSelection, AssetTarget, asset_roots, replace_shown_asset, selected_file},
     picker,
     style::colors,
     widgets::wide_button,
 };
 use crate::{
     editing::Selection,
-    project_assets::{AssetChange, AssetChangeContext, asset_file},
+    project::{PROJECT_ASSET_SOURCE, ProjectSettings},
+    project_assets::{AssetChange, AssetChangeContext, RootPath},
 };
 
 type Error = Box<dyn std::error::Error>;
 
-/// Files and folders with their new paths, or `None` to delete them. All paths are relative to the
-/// assets folder.
-type Changes = Vec<(PathBuf, Option<PathBuf>)>;
+/// Files and folders with their new paths, or `None` to delete them.
+type Changes = Vec<(RootPath, Option<RootPath>)>;
 
-/// An entry of the Assets panel, by its path relative to the assets folder.
+/// An entry of the Assets panel.
 #[derive(Component, Clone, Default)]
 pub(super) struct BrowserItem {
-    pub path: PathBuf,
+    pub path: RootPath,
     pub folder: bool,
 }
 
 /// A folder that entries can be dropped on.
 #[derive(Component, Clone, Default)]
-pub(super) struct FolderTarget(pub PathBuf);
+pub(super) struct FolderTarget(pub RootPath);
 
 /// The files and folders that commands for assets work on.
 #[derive(Resource, Default)]
 pub(super) struct MarkedAssets {
-    paths: BTreeSet<PathBuf>,
+    paths: BTreeSet<RootPath>,
     /// Where a range starts.
-    anchor: Option<PathBuf>,
+    anchor: Option<RootPath>,
     /// When the entity selection last changed. Selecting an entity clears the marks.
     entities: Option<Tick>,
     /// The asset the Inspector showed last.
-    shown: Option<PathBuf>,
+    shown: Option<RootPath>,
 }
 
 impl MarkedAssets {
-    fn set(&mut self, path: Option<PathBuf>) {
+    fn set(&mut self, path: Option<RootPath>) {
         self.paths = path.iter().cloned().collect();
         self.anchor = path;
     }
 
     /// The marked entries if this is one of them, otherwise only this one.
-    fn with(&self, path: &Path) -> Vec<PathBuf> {
+    fn with(&self, path: &RootPath) -> Vec<RootPath> {
         if self.paths.contains(path) {
             self.paths.iter().cloned().collect()
         } else {
-            vec![path.to_owned()]
+            vec![path.clone()]
         }
     }
 
@@ -88,7 +86,7 @@ impl MarkedAssets {
         }
         let path = asset
             .map(|asset| asset.0.path())
-            .or_else(|| item.map(|item| item.path.as_path()))?;
+            .or_else(|| item.map(|item| item.path.path.as_path()))?;
         asset
             .and_then(|asset| asset.0.label())
             .or_else(|| path.file_name()?.to_str())
@@ -140,7 +138,7 @@ pub(super) fn mark_item(
                 (paths.len() > 1).then_some(paths)
             })
             .unwrap_or_default();
-        let position = |path: &PathBuf| siblings.iter().position(|sibling| *sibling == path);
+        let position = |path: &RootPath| siblings.iter().position(|sibling| *sibling == path);
         let anchor = marks.anchor.as_ref().and_then(position);
         if let Some((from, to)) = anchor.zip(position(&item.path)) {
             let range = &siblings[from.min(to)..=from.max(to)];
@@ -165,6 +163,7 @@ pub(super) fn mark_item(
 pub(super) fn follow_selection(
     shown: Res<AssetSelection>,
     entities: Res<Selection>,
+    settings: Option<Res<ProjectSettings>>,
     mut marks: ResMut<MarkedAssets>,
 ) {
     let tick = entities.last_changed();
@@ -179,8 +178,7 @@ pub(super) fn follow_selection(
     }
     let path = shown
         .path()
-        .filter(|path| path.source().as_str() == Some(crate::project::PROJECT_ASSET_SOURCE))
-        .map(|path| path.path().to_owned());
+        .and_then(|path| RootPath::of(path, settings.as_deref()));
     // Clicks mark their entry themselves. This is for assets shown by other means.
     if path == marks.shown {
         return;
@@ -294,7 +292,7 @@ fn press(event: On<Activate>, buttons: Query<&FileButton>, mut commands: Command
     if let Ok(&FileButton(run)) = buttons.get(event.entity) {
         commands.queue(move |world: &mut World| {
             // The button is about the shown file, whatever else is marked.
-            let shown = selected_project_asset(world);
+            let shown = selected_file(world);
             world.resource_mut::<MarkedAssets>().set(shown);
             run(world);
         });
@@ -302,10 +300,10 @@ fn press(event: On<Activate>, buttons: Query<&FileButton>, mut commands: Command
 }
 
 /// The marked files and folders, or the file in the Inspector.
-fn selected(world: &mut World) -> Option<Vec<PathBuf>> {
+fn selected(world: &mut World) -> Option<Vec<RootPath>> {
     let marks = &world.resource::<MarkedAssets>().paths;
     let paths: Vec<_> = if marks.is_empty() {
-        selected_project_asset(world).into_iter().collect()
+        selected_file(world).into_iter().collect()
     } else {
         marks.iter().cloned().collect()
     };
@@ -319,36 +317,38 @@ fn selected(world: &mut World) -> Option<Vec<PathBuf>> {
     Some(paths)
 }
 
-/// The files of the project whose names end with `ending`, relative to its assets folder.
-pub(super) fn project_files(world: &World, ending: &str) -> Vec<String> {
-    let Ok(root) = project_assets_folder(world) else {
+/// The files of the project whose names end with `ending`.
+pub(super) fn project_files(world: &World, ending: &str) -> Vec<RootPath> {
+    let Ok(roots) = asset_roots(world) else {
         return Vec::new();
     };
-    let mut found = Vec::new();
-    let mut folders = vec![root.clone()];
+    let mut found = BTreeSet::new();
+    let mut folders: Vec<_> = (roots.names().filter_map(|name| roots.folder(name).ok()))
+        .map(Path::to_owned)
+        .collect();
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             let path = entry.path();
             // Links could lead back to a folder above.
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 folders.push(path);
-            } else if let Some(path) = path.strip_prefix(&root).ok().and_then(Path::to_str)
-                && path.ends_with(ending)
-            {
-                found.push(path.replace('\\', "/"));
+            } else if path.to_str().is_some_and(|path| path.ends_with(ending)) {
+                found.extend(roots.find(&path));
             }
         }
     }
-    found.sort();
-    found
+    found.into_iter().collect()
 }
 
 /// Marks an entry, for screenshots.
 pub(crate) fn mark(world: &mut World, path: &str) {
-    let folder = Path::new(path).parent().unwrap_or(Path::new(""));
-    super::asset_browser::show_project_folder(world, folder);
-    let mut marks = world.resource_mut::<MarkedAssets>();
-    marks.paths.insert(path.into());
+    let path = AssetPath::parse(path);
+    let root = path.source().as_str().unwrap_or(PROJECT_ASSET_SOURCE);
+    let path = RootPath::new(root, path.path());
+    if let Some(folder) = path.parent() {
+        super::asset_browser::show_folder(world, folder);
+    }
+    world.resource_mut::<MarkedAssets>().paths.insert(path);
 }
 
 fn show_error(world: &mut World, error: impl ToString) {
@@ -365,20 +365,20 @@ fn check_name(name: &str) -> Result<(), Error> {
 
 /// Creates a folder in the marked folder, or in the open one.
 pub(crate) fn new_folder(world: &mut World) {
-    let root = match project_assets_folder(world) {
-        Ok(root) => root,
+    let roots = match asset_roots(world) {
+        Ok(roots) => roots,
         Err(error) => return show_error(world, error),
     };
     let marks = &world.resource::<MarkedAssets>().paths;
     let marked = marks.first().filter(|_| marks.len() == 1);
     let parent = marked
-        .filter(|path| root.join(path).is_dir())
+        .filter(|path| roots.full(path).is_ok_and(|path| path.is_dir()))
         .cloned()
-        .or_else(|| world.resource::<AssetBrowserState>().project_folder())
-        .unwrap_or_default();
+        .unwrap_or_else(|| world.resource::<AssetBrowserState>().target_folder());
     crate::dialog::prompt(world, "New Folder", "", "Create", move |world, name| {
         let result = check_name(&name).and_then(|()| {
-            let path = asset_file(&root, &parent.join(&name))?;
+            fs::create_dir_all(roots.folder(&parent.root)?)?;
+            let path = roots.full(&parent.join(&name))?;
             fs::create_dir(path).map_err(|error| format!("{name}: {error}").into())
         });
         if let Err(error) = result {
@@ -395,7 +395,7 @@ pub(crate) fn rename_asset(world: &mut World) {
         return show_error(world, "Select only one file or folder to rename.");
     };
     let path = path.clone();
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = path.path.file_name().unwrap_or_default().to_string_lossy();
     let old = name.clone().into_owned();
     crate::dialog::prompt(
         world,
@@ -409,7 +409,7 @@ pub(crate) fn rename_asset(world: &mut World) {
             if let Err(error) = check_name(&name) {
                 return show_error(world, error);
             }
-            let target = path.with_file_name(name);
+            let target = RootPath::new(path.root.clone(), path.path.with_file_name(name));
             change(world, vec![(path, Some(target))]);
         },
     );
@@ -420,24 +420,26 @@ pub(crate) fn move_assets(world: &mut World) {
     let Some(paths) = selected(world) else {
         return;
     };
-    let folders = project_assets_folder(world).and_then(|root| {
-        let mut folders = vec![PathBuf::new()];
+    let folders = asset_roots(world).and_then(|roots| {
+        let mut folders: Vec<_> = roots
+            .names()
+            .filter(|name| roots.folder(name).is_ok_and(Path::is_dir))
+            .map(|name| RootPath::new(name, ""))
+            .collect();
         let mut next = 0;
         while let Some(folder) = folders.get(next).cloned() {
-            let mut found = Vec::new();
-            for entry in fs::read_dir(root.join(&folder))? {
+            for entry in fs::read_dir(roots.folder(&folder.root)?.join(&folder.path))? {
                 let entry = entry?;
                 let path = folder.join(entry.file_name());
                 // A folder cannot move into itself.
                 if entry.file_type()?.is_dir() && !paths.contains(&path) {
-                    found.push(path);
+                    folders.push(path);
                 }
             }
-            found.sort();
-            folders.extend(found);
             next += 1;
         }
-        folders.sort();
+        // The project's assets folder comes first.
+        folders.sort_by_cached_key(|folder| (folder.root != PROJECT_ASSET_SOURCE, folder.clone()));
         Ok(folders)
     });
     let folders = match folders {
@@ -446,22 +448,28 @@ pub(crate) fn move_assets(world: &mut World) {
     };
     let items = folders
         .iter()
-        .map(|folder| match folder.to_str() {
-            Some("") => picker::Item::new("Project Assets", ""),
-            _ => picker::Item::new(folder.display().to_string(), ""),
-        })
+        .map(|folder| picker::Item::new(tree_path(folder), ""))
         .collect();
     picker::open(world, "Move to folder…", items, move |world, index| {
         move_into(world, paths, &folders[index]);
     });
 }
 
-fn move_into(world: &mut World, paths: Vec<PathBuf>, folder: &Path) {
+/// The path as the tree of the Assets panel shows it, such as `project/textures`.
+fn tree_path(folder: &RootPath) -> String {
+    let parts = folder.path.iter().map(|part| part.to_string_lossy());
+    let parts: Vec<_> = std::iter::once(folder.root.as_str().into())
+        .chain(parts)
+        .collect();
+    parts.join("/")
+}
+
+fn move_into(world: &mut World, paths: Vec<RootPath>, folder: &RootPath) {
     let changes: Changes = paths
         .into_iter()
-        .filter(|path| path.parent() != Some(folder) && path != folder)
+        .filter(|path| path.parent().as_ref() != Some(folder) && path != folder)
         .filter_map(|path| {
-            let target = folder.join(path.file_name()?);
+            let target = folder.join(path.path.file_name()?);
             Some((path, Some(target)))
         })
         .collect();
@@ -517,13 +525,13 @@ pub(super) fn finish(world: &mut World) {
 /// How many paths a dialog lists.
 const LISTED: usize = 12;
 
-fn list(message: &mut String, title: &str, paths: &[PathBuf]) {
+fn list(message: &mut String, title: &str, paths: &[impl ToString]) {
     if paths.is_empty() {
         return;
     }
     message.push_str(&format!("\n\n{title}:"));
     for path in &paths[..paths.len().min(LISTED)] {
-        message.push_str(&format!("\n{}", path.display()));
+        message.push_str(&format!("\n{}", path.to_string()));
     }
     if paths.len() > LISTED {
         message.push_str(&format!("\nand {} more", paths.len() - LISTED));
@@ -542,8 +550,8 @@ fn confirm(world: &mut World, plan: AssetChange, changes: Changes) {
         return finish_change(world, plan, changes);
     }
     let mut message = match changes.as_slice() {
-        [(from, Some(to))] => format!("Move {} to {}?", from.display(), to.display()),
-        [(from, None)] => format!("Permanently delete {}?", from.display()),
+        [(from, Some(to))] => format!("Move {from} to {to}?"),
+        [(from, None)] => format!("Permanently delete {from}?"),
         _ if deleting => format!("Permanently delete {} files?", plan.file_count()),
         _ => format!("Move {} files?", plan.file_count()),
     };
@@ -554,14 +562,19 @@ fn confirm(world: &mut World, plan: AssetChange, changes: Changes) {
         .get_resource::<crate::ProjectRoot>()
         .and_then(|root| root.0.canonicalize().ok())
         .unwrap_or_default();
-    let short = |paths: &[PathBuf]| -> Vec<PathBuf> {
+    let short = |paths: &[PathBuf]| -> Vec<String> {
         let paths = paths.iter();
         paths
-            .map(|path| path.strip_prefix(&root).unwrap_or(path).to_owned())
+            .map(|path| {
+                path.strip_prefix(&root)
+                    .unwrap_or(path)
+                    .display()
+                    .to_string()
+            })
             .collect()
     };
     if deleting && changes.len() > 1 {
-        let paths: Vec<_> = changes.iter().map(|(path, _)| path.clone()).collect();
+        let paths: Vec<_> = changes.iter().map(|(path, _)| path).collect();
         list(&mut message, "Selected", &paths);
     }
     let (documents, models) = (short(&plan.documents), short(&plan.models));
@@ -626,7 +639,7 @@ fn apply(world: &mut World, plan: AssetChange, changes: Changes) -> Result<(), E
     // The tab opened last becomes the active one.
     reopen.sort_by_key(|(id, _)| *id == active);
     let close = plan.open_tabs.clone();
-    let shown = selected_project_asset(world);
+    let shown = selected_file(world);
     plan.commit(world)?;
     for id in close {
         close_tab(world, id);
@@ -639,7 +652,7 @@ fn apply(world: &mut World, plan: AssetChange, changes: Changes) -> Result<(), E
     // Keep showing the file, wherever it is now.
     let moved = shown.and_then(|shown| {
         changes.iter().find_map(|(from, to)| {
-            let rest = shown.strip_prefix(from).ok()?;
+            let rest = shown.inside(from)?;
             Some(to.as_ref().map(|to| {
                 let inside = rest != Path::new("");
                 if inside { to.join(rest) } else { to.clone() }
@@ -649,7 +662,7 @@ fn apply(world: &mut World, plan: AssetChange, changes: Changes) -> Result<(), E
     if let Some(path) = moved {
         replace_shown_asset(world, path);
     }
-    let shown = selected_project_asset(world);
+    let shown = selected_file(world);
     let mut marks = world.resource_mut::<MarkedAssets>();
     marks.set(None);
     marks.shown = shown;
@@ -665,10 +678,8 @@ mod tests {
     use crate::{
         ProjectRoot,
         dialog::{Dialogs, answer_prompt_with, answer_with},
-        project::PROJECT_ASSET_SOURCE,
         scene_file::SceneDocuments,
     };
-    use bevy::asset::AssetPath;
 
     /// Waits until the references are read.
     fn settle(app: &mut App) {
@@ -680,7 +691,7 @@ mod tests {
         }
     }
 
-    fn marked(app: &App) -> Vec<PathBuf> {
+    fn marked(app: &App) -> Vec<RootPath> {
         let marks = &app.world().resource::<MarkedAssets>().paths;
         marks.iter().cloned().collect()
     }
@@ -723,16 +734,16 @@ mod tests {
         let shown = AssetPath::from("a.png").with_source(PROJECT_ASSET_SOURCE);
         crate::ui::show_asset(app.world_mut(), shown);
         app.update();
-        assert_eq!(marked(&app), [PathBuf::from("a.png")]);
-        move_into(app.world_mut(), vec!["a.png".into()], Path::new("textures"));
+        assert_eq!(marked(&app), ["a.png".into()]);
+        move_into(app.world_mut(), vec!["a.png".into()], &"textures".into());
         settle(&mut app);
         assert!(assets.join("textures/a.png").exists());
-        let shown = selected_project_asset(app.world()).unwrap();
-        assert_eq!(shown, Path::new("textures/a.png"));
+        let shown = selected_file(app.world()).unwrap();
+        assert_eq!(shown, "textures/a.png".into());
 
         // The model that uses the other one changes too, so the editor asks first.
         let paths = vec!["b.png".into()];
-        move_into(app.world_mut(), paths, Path::new("textures"));
+        move_into(app.world_mut(), paths, &"textures".into());
         settle(&mut app);
         assert!(assets.join("b.png").exists());
         answer_with(app.world_mut(), "Move");
@@ -749,9 +760,9 @@ mod tests {
         answer_prompt_with(app.world_mut(), "images");
         settle(&mut app);
         answer_with(app.world_mut(), "Move");
-        assert_eq!(marked(&app), [PathBuf::from("images")]);
-        let shown = selected_project_asset(app.world()).unwrap();
-        assert_eq!(shown, Path::new("images/a.png"));
+        assert_eq!(marked(&app), ["images".into()]);
+        let shown = selected_file(app.world()).unwrap();
+        assert_eq!(shown, "images/a.png".into());
 
         delete_assets(app.world_mut());
         settle(&mut app);
@@ -764,6 +775,6 @@ mod tests {
         answer_with(app.world_mut(), "Delete");
         assert!(!app.world().resource::<Dialogs>().is_busy());
         assert!(!assets.join("images").exists());
-        assert!(selected_project_asset(app.world()).is_none());
+        assert!(selected_file(app.world()).is_none());
     }
 }

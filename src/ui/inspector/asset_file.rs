@@ -12,13 +12,14 @@ use bevy_editor_runtime::asset_file::AssetFile;
 
 use super::{
     FieldCx, FieldShape, collect_field_shapes,
-    import::{AssetSelection, project_assets_folder, show_asset, wrapped_label},
+    import::{AssetSelection, place_for_new_files, show_asset, wrapped_label},
     struct_fields,
 };
 use crate::{
     asset_file::{self, OpenAsset},
-    project::PROJECT_ASSET_SOURCE,
-    ui::{asset_browser::AssetBrowserState, picker, style::ink},
+    project::ProjectSettings,
+    project_assets::RootPath,
+    ui::{picker, style::ink},
 };
 
 /// Holds the fields of an asset file.
@@ -26,8 +27,12 @@ use crate::{
 pub(in crate::ui) struct AssetFileBody(AssetPath<'static>);
 
 /// The format of a file of the project that the Inspector can edit.
-pub(super) fn editable(registry: &TypeRegistry, path: &AssetPath) -> Option<AssetFile> {
-    let in_project = path.source().as_str() == Some(PROJECT_ASSET_SOURCE) && path.label().is_none();
+pub(super) fn editable(
+    registry: &TypeRegistry,
+    settings: Option<&ProjectSettings>,
+    path: &AssetPath,
+) -> Option<AssetFile> {
+    let in_project = path.label().is_none() && RootPath::of(path, settings).is_some();
     AssetFile::find(registry, path.path()).filter(|_| in_project)
 }
 
@@ -64,7 +69,7 @@ pub(in crate::ui) fn sync_asset_fields(
     let draft = match open {
         Some(draft) => draft,
         None => {
-            let Some(kind) = editable(&registry, &path) else {
+            let Some(kind) = editable(&registry, world.get_resource(), &path) else {
                 return;
             };
             let server = world.resource::<AssetServer>();
@@ -200,8 +205,14 @@ pub(crate) fn new_asset(world: &mut World) {
 
 /// Whether an asset that is not a file of its own can be copied to one, such as a material of a
 /// model.
-pub(super) fn can_copy(registry: &TypeRegistry, asset_type: TypeId, path: &AssetPath) -> bool {
-    registry.get_type_data::<AssetFile>(asset_type).is_some() && editable(registry, path).is_none()
+pub(super) fn can_copy(
+    registry: &TypeRegistry,
+    settings: Option<&ProjectSettings>,
+    asset_type: TypeId,
+    path: &AssetPath,
+) -> bool {
+    registry.get_type_data::<AssetFile>(asset_type).is_some()
+        && editable(registry, settings, path).is_none()
 }
 
 /// Makes a file with the values of the selected asset.
@@ -264,17 +275,10 @@ fn create_then(
     name: &str,
     then: impl FnOnce(&mut World, AssetPath<'static>) + Send + Sync + 'static,
 ) {
-    use crate::project_assets::{asset_file as file_in, relative_to};
-    let root = match project_assets_folder(world) {
-        Ok(root) => root,
+    let (roots, folder) = match place_for_new_files(world) {
+        Ok(place) => place,
         Err(error) => return show(world, &error.to_string()),
     };
-    let folder = world
-        .get_resource::<AssetBrowserState>()
-        .and_then(AssetBrowserState::project_folder)
-        .map(|folder| root.join(folder))
-        .filter(|folder| folder.is_dir())
-        .unwrap_or_else(|| root.clone());
     let picker = rfd::AsyncFileDialog::new()
         .set_title("Create asset")
         .set_directory(folder)
@@ -286,10 +290,10 @@ fn create_then(
         };
         let result = (|| -> Result<_, String> {
             let path = kind.with_extension(&path);
-            let relative = relative_to(&root, &path).map_err(|error| error.to_string())?;
-            let file = file_in(&root, &relative).map_err(|error| error.to_string())?;
+            let place = roots.locate(&path).map_err(|error| error.to_string())?;
+            let file = roots.full(&place).map_err(|error| error.to_string())?;
             asset_file::create(world, &kind, &file, value.as_ref())?;
-            Ok(crate::project_assets::asset_path(relative).with_source(PROJECT_ASSET_SOURCE))
+            Ok(place.asset())
         })();
         match result {
             Ok(path) => then(world, path),

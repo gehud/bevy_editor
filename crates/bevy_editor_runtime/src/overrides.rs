@@ -5,7 +5,7 @@ use std::{any::TypeId, collections::HashMap};
 use bevy::{
     asset::{
         EphemeralHandleBehavior, HandleDeserializeProcessor, HandleSerializeProcessor,
-        LoadFromPath, ReflectHandle,
+        LoadFromPath, ReflectHandle, io::embedded::EMBEDDED,
     },
     prelude::*,
     reflect::{
@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize, de::DeserializeSeed};
 use crate::{
     field::{MapKey, clone_value, field_value, read_field, set_value, write_field},
     instance::SourceEntity,
-    project::PROJECT_ASSET_SOURCE,
 };
 
 #[derive(Component, Reflect, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -195,10 +194,12 @@ pub fn source_path(
     Some(path)
 }
 
+/// Whether the linked scene is a file in one of the project's asset folders.
 pub fn is_project_link(root: &DynamicWorldRoot) -> bool {
     root.0
         .path()
-        .is_some_and(|path| path.source().as_str() == Some(PROJECT_ASSET_SOURCE))
+        .and_then(|path| path.source().as_str())
+        .is_some_and(|source| source != EMBEDDED)
 }
 
 /// The override that gives a field this value.

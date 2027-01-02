@@ -18,7 +18,7 @@ use bevy::{
 
 use bevy_editor_runtime::processing::Processing;
 
-use crate::{ProjectRoot, project::PROJECT_ASSET_SOURCE};
+use crate::{ProjectRoot, project::PROJECT_ASSET_SOURCE, project_assets::RootPath};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Source {
@@ -28,7 +28,7 @@ pub(super) enum Source {
 }
 
 impl Source {
-    fn from_name(name: &str) -> Self {
+    pub(super) fn from_name(name: &str) -> Self {
         match name {
             PROJECT_ASSET_SOURCE => Self::Project,
             EMBEDDED => Self::Embedded,
@@ -36,15 +36,8 @@ impl Source {
         }
     }
 
-    fn name(&self) -> String {
-        match self {
-            Self::Project => "Project Assets".into(),
-            Self::Embedded => "Embedded Assets (read-only)".into(),
-            Self::Named(name) => format!("{name} (read-only)"),
-        }
-    }
-
-    fn asset_name(&self) -> &str {
+    /// The start of asset paths.
+    fn name(&self) -> &str {
         match self {
             Self::Project => PROJECT_ASSET_SOURCE,
             Self::Embedded => EMBEDDED,
@@ -64,9 +57,18 @@ impl Folder {
     pub(super) fn name(&self) -> String {
         match self {
             Self::Sources => "Assets".into(),
-            Self::Asset(source, path) => path
-                .file_name()
-                .map_or_else(|| source.name(), |name| name.to_string_lossy().into_owned()),
+            Self::Asset(source, path) => path.file_name().map_or_else(
+                || source.name().to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+        }
+    }
+
+    /// The place of a folder that can be changed: one that is not embedded in the editor.
+    pub(super) fn editable(&self) -> Option<RootPath> {
+        match self {
+            Self::Sources | Self::Asset(Source::Embedded, _) => None,
+            Self::Asset(source, path) => Some(RootPath::new(source.name(), path.clone())),
         }
     }
 
@@ -231,7 +233,7 @@ pub(super) fn refresh_catalog(
                     .collect();
                 for file in changed {
                     let path = crate::project_assets::asset_path(file.clone())
-                        .with_source(source.asset_name().to_owned());
+                        .with_source(source.name().to_owned());
                     // An asset that is processed first is loaded again when that is done.
                     if (processing.as_ref())
                         .is_some_and(|processing| processing.file_changed(&path))
@@ -407,7 +409,7 @@ fn scan_project(
                 stamp_file(root, &file, snapshot);
                 files.push(file.clone());
                 if file.extension().is_none_or(|ext| ext != "meta") {
-                    entries.push(Entry::file(file, source.asset_name()));
+                    entries.push(Entry::file(file, source.name()));
                 }
             }
         }
